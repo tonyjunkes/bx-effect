@@ -22,7 +22,7 @@ Paths in the implementation column are relative to `models/effect/`.
 | Acquisition, finalizers, local lifetimes | `Scope.bx`, runtime | [resources](docs/resources.md); `tests/specs/resources/`, especially `AcquisitionSpec.bx` |
 | Service provisioning, Layer sharing | `context/`, `internal/LayerMemo.bx` | [services-and-layers](docs/services-and-layers.md); `tests/specs/context/` |
 | Application-lived services | `ManagedRuntime.bx` | [managed-runtime](docs/managed-runtime.md); `tests/specs/runtime/` |
-| Futures, Fibers, coordination | `Fiber.bx`, `Deferred.bx`, `Semaphore.bx`, `Queue.bx`, `PubSub.bx`, `internal/FiberControl.bx` | [concurrency](docs/concurrency.md); `tests/specs/async/`, `tests/specs/stress/` |
+| Futures, Fibers, coordination | `Fiber.bx`, `FiberSet.bx`, `Deferred.bx`, `Semaphore.bx`, `Queue.bx`, `PubSub.bx`, `internal/FiberControl.bx` | [concurrency](docs/concurrency.md); `tests/specs/async/`, `tests/specs/stress/` |
 | Retry, repeat, timeout, deterministic time | `Schedule.bx`, `Clock.bx`, `testing/TestClock.bx` | [schedules](docs/schedules.md); `tests/specs/schedule/` |
 | Stream sources, operators, consumers | `Stream.bx`, `internal/StreamCursor.bx`, `internal/ConcurrentMapCursor.bx`, `internal/MergeCursor.bx` | [streams](docs/streams.md); `tests/specs/stream/` |
 | Runtime diagnostics | runtime, `observability/` | [observability](docs/observability.md); `tests/specs/observability/` |
