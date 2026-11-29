@@ -896,7 +896,7 @@ class {
 				// A failed release prevents replacement acquisition and retains the
 				// original pull Cause followed by the cleanup Cause.
 				if ( closeExit.isFailure() ) {
-					return Effect::haltInstruction( Cause::sequential( pullCause, closeExit.cause() ) );
+					return Effect::haltInstruction( Cause::sequential( pullCause, closeExit.cause().asCleanup() ) );
 				}
 				return Effect::suspend( () => recoveryHandler( pullCause ).openCursor() ).flatMap(
 					( recoveryCursor ) => {
