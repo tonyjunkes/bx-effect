@@ -23,6 +23,18 @@ needs the complete `Exit`. If cleanup fails, BX Effect retains that failure: it
 replaces a prior success or is appended sequentially to the program Cause. The
 retained leaves report `isCleanup()`; see [error model](error-model.md#inspecting-a-cause).
 
+Use `onInterrupt( cleanup )` when work is needed only for cancellation, such as
+logging a client disconnect or application reinit that stopped a long report.
+It is `onExit` that checks `cause().isInterrupted()`, so the cleanup runs for a
+Cause containing an interruption and is skipped for success, expected failure,
+and defects. It keeps `onExit` ordering and retains a failing cleanup after the
+interruption in the same way:
+
+```boxlang
+report = buildReport( reportId )
+	.onInterrupt( Effect::sync( () => writeLog( "report #reportId# cancelled" ) ) );
+```
+
 Use `Effect::scoped(program)` when several acquisitions and forked children
 should share a shorter lifetime than the entire runtime run:
 

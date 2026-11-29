@@ -368,6 +368,7 @@ class {
 								effect : successFrame.effect,
 								schedule : successFrame.schedule,
 								recurrence : successFrame.recurrence,
+								startedAt : successFrame.startedAt,
 								scheduledAt : isNull( successFrame.scheduledAt )
 									? variables.clock.now()
 									: successFrame.scheduledAt
@@ -381,7 +382,8 @@ class {
 									successFrame.recurrence,
 									current.value,
 									successFrame.scheduledAt,
-									variables.clock.now()
+									variables.clock.now(),
+									successFrame.startedAt
 								);
 								if ( repeatDecision.continue ) {
 									continuations.addLast( {
@@ -389,6 +391,7 @@ class {
 										effect : successFrame.effect,
 										schedule : successFrame.schedule,
 										recurrence : successFrame.recurrence + 1,
+										startedAt : successFrame.startedAt,
 										scheduledAt : repeatDecision.nextScheduledAt
 									} );
 									current = {
@@ -499,7 +502,8 @@ class {
 									failureFrame.recurrence,
 									current.cause.error(),
 									failureFrame.scheduledAt,
-									variables.clock.now()
+									variables.clock.now(),
+									failureFrame.startedAt
 								);
 								if ( retryDecision.continue ) {
 									notifyObserver( "retry:scheduled", {
@@ -512,6 +516,7 @@ class {
 										effect : failureFrame.effect,
 										schedule : failureFrame.schedule,
 										recurrence : failureFrame.recurrence + 1,
+										startedAt : failureFrame.startedAt,
 										scheduledAt : retryDecision.nextScheduledAt
 									} );
 									current = {
@@ -866,6 +871,17 @@ class {
 					}
 					break;
 
+				case "AccessServiceOption":
+					try {
+						current = {
+							kind : "Succeed",
+							value : runtimeContext.has( current.tag ) ? attempt( runtimeContext.get( current.tag ) ) : attempt()
+						};
+					} catch ( any error ) {
+						current = interruptionOrDefectInstruction( error, arguments.controlState );
+					}
+					break;
+
 					case "ProvideContext":
 					continuations.addLast( {
 						kind : "RestoreContext",
@@ -1036,12 +1052,14 @@ class {
 
 				case "Retry":
 				case "Repeat":
+					var startedAtMillis = variables.clock.now();
 					continuations.addLast( {
 						kind : current.kind,
 						effect : current.effect,
 						schedule : current.schedule,
 						recurrence : 0,
-						scheduledAt : variables.clock.now()
+						startedAt : startedAtMillis,
+						scheduledAt : startedAtMillis
 					} );
 					current = current.effect.instructionNode();
 					break;
