@@ -232,10 +232,10 @@ class extends="testbox.system.BaseSpec" {
 				var releases = new AtomicInteger( 0 );
 				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
 					( value ) => Effect::sync( () => releases.incrementAndGet() ) ) );
-				var localProgram = Effect::scoped( Effect::all( [ Effect::service( tag ).provide( serviceLayer ), Effect::service( tag ).provide( serviceLayer ) ] ) );
-				var program = Effect::service( tag ).provide( serviceLayer ).flatMap( ( first ) => localProgram.flatMap( ( localValues ) =>
+				var localProgram = Effect::scoped( Effect::all( [ Effect::service( tag ).provide( serviceLayer ), Effect::service( tag ).provide( serviceLayer ) ] ).provide( serviceLayer ) );
+				var program = Effect::service( tag ).flatMap( ( first ) => localProgram.flatMap( ( localValues ) =>
 					Effect::service( tag ).provide( serviceLayer ).map( ( after ) => [ first, localValues, after, releases.get() ] )
-				) );
+				) ).provide( serviceLayer );
 				expect( Effect::runSync( program ) ).toBe( [ 1, [ 2, 2 ], 1, 1 ] );
 				expect( builds.get() ).toBe( 2 );
 				expect( releases.get() ).toBe( 2 );

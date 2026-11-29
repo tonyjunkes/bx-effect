@@ -14,8 +14,10 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
  *
  * Managed services remain private and live through active run finalization;
  * close releases them only after those runs terminate. Every run receives its
- * own root Scope for local resources and child Fibers. Failed initial builds
- * clean partial resources before a later run may retry.
+ * own root Scope for local resources and child Fibers. Each run forks the
+ * private application memo, so its Layer provides reuse application builds
+ * and release only their own. Failed initial builds clean partial resources
+ * before a later run may retry.
  */
 class {
 
@@ -24,6 +26,7 @@ class {
 	variables.state = "Open";
 	variables.lock = new java.util.concurrent.locks.ReentrantLock();
 	variables.managedScope = null;
+	variables.managedMemo = null;
 	variables.buildFiber = null;
 	variables.buildOutcomeFuture = null;
 	variables.activeRuns = new java.util.concurrent.ConcurrentHashMap();
@@ -205,9 +208,11 @@ class {
 			var dependentBuild = buildAccess.outcomeFuture.then(
 				( buildExit ) => buildExit
 			);
+			// A per-run fork reuses application builds without publishing run-owned builds.
+			var runMemo = buildAccess.layerMemo.fork();
 			return Effect::fromBoxFuture( () => dependentBuild ).flatMap(
 				( buildExit ) => buildExit.isSuccess()
-					? programToRun.provide( buildExit.value() )
+					? Effect::useLayerMemoInstruction( programToRun.provide( buildExit.value() ), runMemo )
 					: Effect::haltInstruction( buildExit.cause() )
 			);
 		} );
@@ -223,7 +228,7 @@ class {
 				return { closed: true };
 			}
 			if ( !isNull( variables.buildOutcomeFuture ) ) {
-				return { closed: false, outcomeFuture: variables.buildOutcomeFuture };
+				return { closed: false, outcomeFuture: variables.buildOutcomeFuture, layerMemo: variables.managedMemo };
 			}
 
 			var buildScope = new Scope();
@@ -237,6 +242,7 @@ class {
 			);
 			var buildOutcome = futureNew();
 			variables.managedScope = buildScope;
+			variables.managedMemo = buildMemo;
 			variables.buildFiber = buildFiber;
 			variables.buildOutcomeFuture = buildOutcome;
 			// Publish the attempt before attaching a callback that may run inline.
@@ -250,7 +256,7 @@ class {
 				}
 				return null;
 			} );
-			return { closed: false, outcomeFuture: buildOutcome };
+			return { closed: false, outcomeFuture: buildOutcome, layerMemo: buildMemo };
 		} finally {
 			variables.lock.unlock();
 		}
@@ -286,6 +292,7 @@ class {
 			}
 			if ( buildExit.isFailure() ) {
 				variables.managedScope = null;
+				variables.managedMemo = null;
 				variables.buildFiber = null;
 				variables.buildOutcomeFuture = null;
 			}
@@ -331,6 +338,7 @@ class {
 			variables.lock.lock();
 			try {
 				var scopeToClose = variables.managedScope;
+				var memoToClose = variables.managedMemo;
 				if ( !isNull( variables.failedBuildCleanup ) ) {
 					runCleanup = isNull( runCleanup ) ? variables.failedBuildCleanup : Cause::sequential( runCleanup, variables.failedBuildCleanup );
 				}
@@ -338,6 +346,9 @@ class {
 				variables.lock.unlock();
 			}
 			var closeExit = isNull( runCleanup ) ? Exit::success( null ) : Exit::failure( runCleanup );
+			if ( !isNull( memoToClose ) ) {
+				memoToClose.close();
+			}
 			if ( !isNull( scopeToClose ) ) {
 				closeExit = variables.runtime.closeScopeWithExit( closeExit, scopeToClose );
 			}
@@ -350,6 +361,7 @@ class {
 		try {
 			variables.state = "Closed";
 			variables.managedScope = null;
+			variables.managedMemo = null;
 			variables.buildFiber = null;
 			variables.buildOutcomeFuture = null;
 			variables.failedBuildCleanup = null;

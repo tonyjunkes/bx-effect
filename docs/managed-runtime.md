@@ -33,7 +33,9 @@ try {
 ```
 
 Construction is lazy: the Layer starts on the first run. Concurrent first runs
-share one build, and later runs reuse its private Context. A failed build closes
+share one build, and later runs reuse its private Context. Each run forks the
+application memo, so a run that provides the application Layer, or one of its
+merged Layers, reuses the application build instead of rebuilding it. A failed build closes
 partial acquisitions and a later run retries. Each run still owns a separate
 Scope, so request-local `acquireRelease`, finalizers, and child Fibers finish
 without closing application services.

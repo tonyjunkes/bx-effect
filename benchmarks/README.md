@@ -41,7 +41,7 @@ The scripts cover:
 - Java Flight Recorder profiles for prebuilt `map` and `flatMap` graphs through
   `EffectRuntimeProfile.bxm`;
 - delayed async execution and concurrency scaling;
-- runtime-local Layer sharing;
+- nested Layer reuse and sibling Layer builds;
 - repeated `ManagedRuntime` boundaries with one application Layer build and release;
 - 100,000-value Stream mapping, 10,000 repeated pulls, Queue consumption,
   early interruption, and an indicative retained-memory reading;

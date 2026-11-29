@@ -331,16 +331,36 @@ class {
 	}
 
 	/**
-	 * Builds runtime-private Layer provisioning with Context restoration.
+	 * Builds runtime-private Layer provisioning that forks the memo, releases its own builds on exit, and restores Context.
 	 *
 	 * @program Effect to execute within this operation's boundary.
 	 * @layer Layer recipe participating in runtime-local build sharing.
+	 * @options Provide options; local: true ignores enclosing builds and starts from an empty memo.
 	 */
-	static Effect function provideLayerInstruction( required Effect program, required any layer ) {
+	static Effect function provideLayerInstruction(
+		required Effect program,
+		required any layer,
+		struct options = {}
+	) {
 		return new Effect( {
 			kind : "ProvideLayer",
 			effect : arguments.program,
-			layer : arguments.layer
+			layer : arguments.layer,
+			local : normalizeProvideOptions( arguments.options )
+		} );
+	}
+
+	/**
+	 * Runs a program with a runtime-private Layer memo and restores the previous memo afterward.
+	 *
+	 * @program Effect to execute within this operation's boundary.
+	 * @layerMemo Internal memo whose builds the program's provides may reuse.
+	 */
+	static Effect function useLayerMemoInstruction( required Effect program, required any layerMemo ) {
+		return new Effect( {
+			kind : "UseLayerMemo",
+			effect : arguments.program,
+			layerMemo : arguments.layerMemo
 		} );
 	}
 
@@ -821,15 +841,23 @@ class {
 
 	/**
 	 * Supplies a Context or Layer for this program and restores the previous Context afterward.
+	 * A Layer provide reuses enclosing builds, builds the rest privately, and releases them when the program exits.
 	 *
 	 * @provisioning Context or Layer supplying local service bindings.
+	 * @options Layer options; local: true builds the whole Layer subtree without reusing enclosing builds.
 	 */
-	Effect function provide( required any provisioning ) {
+	Effect function provide( required any provisioning, struct options = {} ) {
 		if ( isContext( arguments.provisioning ) ) {
+			if ( normalizeProvideOptions( arguments.options ) ) {
+				throw(
+					type: "bxeffect.InvalidProvisionException",
+					message: "Effect.provide() option [local] applies only to a Layer"
+				);
+			}
 			return provideContext( arguments.provisioning );
 		}
 		if ( isLayer( arguments.provisioning ) ) {
-			return arguments.provisioning.provide( this );
+			return arguments.provisioning.provide( this, arguments.options );
 		}
 
 		throw(
@@ -872,6 +900,32 @@ class {
 			copiedEffects.append( suppliedEffect );
 		}
 		return copiedEffects;
+	}
+
+	/**
+	 * Validates provide options and reads whether the Layer build is local.
+	 *
+	 * @options Caller-supplied provide options.
+	 */
+	private static boolean function normalizeProvideOptions( required struct options ) {
+		for ( var optionName in arguments.options ) {
+			if ( compareNoCase( optionName, "local" ) != 0 ) {
+				throw(
+					type: "bxeffect.InvalidProvisionException",
+					message: "Effect.provide() does not support option [#optionName#]"
+				);
+			}
+		}
+		if ( !structKeyExists( arguments.options, "local" ) ) {
+			return false;
+		}
+		if ( !isBoolean( arguments.options.local ) || isNumeric( arguments.options.local ) ) {
+			throw(
+				type: "bxeffect.InvalidProvisionException",
+				message: "Effect.provide() option [local] must be a boolean"
+			);
+		}
+		return arguments.options.local;
 	}
 
 	/**

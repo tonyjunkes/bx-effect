@@ -48,8 +48,8 @@ Nested scopes close from the inside out. Resources and children already owned
 by an outer Scope keep their outer lifetime; inherited Context bindings remain
 available. Return computed values from a local Scope: a resource acquired
 inside it has already been released by the time following work receives its
-result. Layer builds made inside the local Scope belong to that lifetime;
-see [services and Layers](services-and-layers.md) for provisioning placement.
+result. Layer builds made inside the local Scope belong to their provide and
+are released when it exits; see [services and Layers](services-and-layers.md) for provisioning placement.
 
 Use `Effect::acquireUseRelease(acquire, use, release)` for a shorter lifetime,
 such as one connection per batch item. Release runs before the following Effect

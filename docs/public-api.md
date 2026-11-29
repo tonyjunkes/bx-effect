@@ -26,6 +26,12 @@ unbounded child-Fiber execution. `forEach` defaults to sequential execution
 in the current interpreter without per-item child Fibers. Accumulation waits
 for all selected work and retains Causes in input order.
 
+`Effect.provide(provisioning, options)` accepts a Context or Layer. A Layer
+provide reuses enclosing builds, builds the rest privately, and releases them
+when the program exits; sibling provides build separately. Option `local: true`
+(Layers only) ignores enclosing builds. See
+[services and Layers](services-and-layers.md#layer-sharing).
+
 `Effect::scoped(program)` runs within a fresh local Scope and Layer memo.
 Children and acquired resources finish before following work or outer recovery.
 Bindings inherited from an outer Scope keep their original lifetime. See
@@ -35,8 +41,8 @@ Bindings inherited from an outer Scope keep their original lifetime. See
 
 | Class and import | Supported surface | Ownership contract |
 | --- | --- | --- |
-| `models.effect.EffectRuntime@bxeffect` | Constructor options `executor`, `clock`, `observer`; `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`, `executor`, `clock`. | One root Scope and Layer memo per run; `Effect::scoped` adds local lifetimes with their own memo. Runtime owns no executor or Clock lifecycle. |
-| `models.effect.ManagedRuntime@bxeffect` | `make(layer, options)`; `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`, `close`, `closeFuture`, `isClosed`. | Lazily builds and privately reuses one Layer. `close` interrupts active runs, waits for run finalization, then releases managed services once. Runs after closing starts fail with tagged `ManagedRuntimeClosed`. |
+| `models.effect.EffectRuntime@bxeffect` | Constructor options `executor`, `clock`, `observer`; `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`, `executor`, `clock`. | One root Scope and Layer memo per run; `Effect::scoped` adds local lifetimes with their own memo, and each Layer provide forks the current memo. Runtime owns no executor or Clock lifecycle. |
+| `models.effect.ManagedRuntime@bxeffect` | `make(layer, options)`; `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`, `close`, `closeFuture`, `isClosed`. | Lazily builds and privately reuses one Layer; each run forks its memo, so run provides reuse application builds. `close` interrupts active runs, waits for run finalization, then releases managed services once. Runs after closing starts fail with tagged `ManagedRuntimeClosed`. |
 | `models.effect.Scope@bxeffect` | `addFinalizer`, `addRelease`, `addChild`, `interruptChildren`, `close`, `isClosed`. | Advanced primitive created by the runtime for each run and by `Effect::scoped`; custom integrations and tests may construct one directly. Finalizers are idempotent LIFO entries. Applications should use `acquireRelease`; see [resources](resources.md#the-scope-class). |
 | `models.effect.Fiber@bxeffect` | `await`, `join`, `poll`, `interrupt`, `isDone`, `id`. | Returned by `runFork`/`fork`. Interruption is best effort; `await` preserves an `Exit`, while `join` throws on failure. |
 | `models.effect.Deferred@bxeffect` | `make`; `await`, `complete`, `succeed`, `fail`, `die`, `interrupt`, `poll`, `isDone`. | Mutable one-shot coordination value backed by one BoxFuture. Operations are lazy Effects except inspection. |
@@ -60,7 +66,7 @@ creates or owns an executor pool.
 | --- | --- | --- |
 | `models.effect.context.ServiceTag@bxeffect` | `of`, `key`, `equals`, `hashCode`, `toString`. | Stable service identity. |
 | `models.effect.context.Context@bxeffect` | `empty`, `add`, `get`, `has`, `merge`. | Immutable service map. Missing tags are `bxeffect.context.MissingServiceException` defects with deterministic diagnostics. |
-| `models.effect.context.Layer@bxeffect` | `succeed`, `effect`, `scoped`, `merge`; `build`, `provide`. | Ordered service recipe. Builders are lazy; scoped acquisition belongs to the active runtime Scope. |
+| `models.effect.context.Layer@bxeffect` | `succeed`, `effect`, `scoped`, `merge`, `fresh`; `build`, `provide(program, options)`. | Ordered service recipe. Builders are lazy. Each provide forks the memo: it reuses enclosing builds, builds the rest privately, and releases them when the provided program exits. `fresh` always rebuilds its Layer and subtree; option `local: true` ignores enclosing builds. |
 | `models.effect.Clock@bxeffect` | `now`, `sleep`. | Live runtime Clock. `sleep` returns a native BoxFuture. |
 | `models.effect.testing.TestClock@bxeffect` | `sleep`, `advance`, `now`, `pendingCount`. | Published deterministic test support with no TestBox dependency. |
 | `models.effect.Schedule@bxeffect` | `recurs`, `spaced`, `fixed`, `exponential`, `and`, `or`, `whileInput`, `untilInput`, `maxDelay`, `jittered`, `coerce`, `next`. | Immutable retry/repeat decision policy; `maxDelay` bounds each wait, not total elapsed time. Not cron or BoxLang Scheduler. |
