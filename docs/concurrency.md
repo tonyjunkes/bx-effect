@@ -62,7 +62,8 @@ its child-Fiber execution model even at concurrency 1. Input order determines
 results and accumulated Causes regardless of concurrency.
 
 Use `Effect::all`, `race`, or `firstSuccessOf` for concurrent programs. Branches
-inherit the caller's Context and are owned by its Scope. Cancellation is
+inherit the caller's Context and are owned by its Scope; `forkIn` targets an
+enclosing Scope instead (see [resources](resources.md#forking-into-an-outer-scope)). Cancellation is
 best-effort because BoxFuture executors cannot forcibly stop arbitrary user
 code. An interrupted Fiber requests cancellation of both its outer runtime
 future and the native BoxFuture currently awaited by the interpreter. Scope
@@ -126,7 +127,8 @@ input. Prefer a bounded concurrency limit to control active child work. Larger
 collections consume notifications without repeatedly scanning the active set.
 
 Failed loser cleanup is retained by `race`, `firstSuccessOf`, and fail-fast
-`all`, in sequence after the primary outcome. A successful winner can therefore
+`all`, in sequence after the primary outcome, and its leaves report
+`isCleanup()` (see [error model](error-model.md#inspecting-a-cause)). A successful winner can therefore
 produce a failure when a loser cannot release its resources. Ordinary loser
 errors and interruption alone do not replace a successful winner. Root shutdown
 also retains cleanup failures from unjoined children; see [resources](resources.md).
@@ -180,6 +182,76 @@ or the owning Fiber is interrupted. A Fiber interrupted while waiting does not
 acquire or release a permit. As with all runtime waits, Fiber interruption is
 best effort and relies on the configured BoxLang executor to interrupt the
 waiting runtime thread.
+
+## Ref and SynchronizedRef
+
+`Ref` is shared state without hand-written Java interop. It stores its value in
+a `java.util.concurrent.atomic.AtomicReference` (reachable through
+`atomicReference()`), and every operation is a lazy Effect. `Ref::make( initial )`
+is itself an Effect, so each execution allocates an independent cell.
+
+```boxlang
+import models.effect.Effect@bxeffect;
+import models.effect.Ref@bxeffect;
+
+progress = Effect::runSync(
+	Ref::make( { processed: 0, failed: 0, lastId: 0 } )
+);
+
+batchImport = Effect::forEach( ids, ( id ) => {
+	return loadRecord( id )
+		.flatMap( () => progress.update( ( record ) => {
+			return { processed: record.processed + 1, failed: record.failed, lastId: id };
+		} ) )
+		.catchAll( () => progress.update( ( record ) => {
+			return { processed: record.processed, failed: record.failed + 1, lastId: id };
+		} ) );
+}, { concurrency: 8 } );
+
+Effect::runSync( batchImport );
+status = Effect::runSync( progress.get() );
+```
+
+A status endpoint can call `progress.get()` at any time, and no concurrent
+update is lost. `get`, `set`, `getAndSet`, `update`, `getAndUpdate` and
+`updateAndGet` behave as named; `modify` takes a function returning
+`[ result, next ]` and yields `result`. Updates are atomic compare-and-set loops
+on the native reference, so an update function may run more than once and must
+be pure. Treat stored values as immutable and replace them instead of mutating
+them in place. A throwing update function is a defect and leaves the value
+unchanged.
+
+`SynchronizedRef` adds `updateEffect`, `modifyEffect`, `getAndUpdateEffect` and
+`updateAndGetEffect`, whose functions return an Effect. It reuses the
+`Semaphore` instruction: writes take one permit, so they are serialised, and
+the Effect inside runs exactly once. Waiting for the permit is interruptible.
+A failed, defective, or interrupted update leaves the value unchanged and
+releases the permit. Plain writes such as `set` and `update` take the same
+permit, and `get` never waits.
+
+```boxlang
+import models.effect.Effect@bxeffect;
+import models.effect.SynchronizedRef@bxeffect;
+
+token = Effect::runSync( SynchronizedRef::make( "" ) );
+
+currentToken = token.modifyEffect( ( cached ) => {
+	if ( len( cached ) ) {
+		return Effect::succeed( [ cached, cached ] );
+	}
+	return refreshTokenEffect.map( ( fresh ) => [ fresh, fresh ] );
+} );
+```
+
+Concurrent callers of `currentToken` wait for the permit, and only the first one
+performs the refresh. A caller interrupted while waiting never runs its update.
+
+Native alternatives exist. Raw JDK atomics through interop and the `lock`
+component work, but they block, sit outside Effect composition, are not
+interruptible while waiting, and make a program non-lazy. BoxCache suits shared
+values with expiry or eviction. State that lives for the whole application
+belongs in the `application` scope or in a ManagedRuntime Layer; a Ref is for
+state shared by Fibers within one program or service.
 
 ## Queue
 

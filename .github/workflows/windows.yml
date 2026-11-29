@@ -14,7 +14,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
         with:
           persist-credentials: false
       - uses: ortus-boxlang/setup-boxlang@2be71fb3bf4df3caa99065b17a55e1706571dca4 # 1.6.0

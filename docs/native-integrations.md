@@ -60,6 +60,17 @@ loadedUser = Effect::service( CacheProvider ).flatMap( provider =>
 );
 ```
 
+When the cache is an optional enrichment, read it with `Effect::serviceOption`.
+An absent provider degrades to the loader instead of raising a wiring defect:
+
+```boxlang
+userLookup = Effect::serviceOption( CacheProvider ).flatMap( provider =>
+	provider.isPresent()
+		? Effect::sync( () => provider.get().getOrSet( "user:#userId#", () => loadUser( userId ), 60 ) )
+		: Effect::sync( () => loadUser( userId ) )
+);
+```
+
 For async lookup, use `Effect::fromBoxFuture(() => provider.getAsync(key))` and
 then `Effect::fromAttempt`. `getOrSet` returns the value directly, so it
 belongs inside a lazy `sync` with a synchronous native value loader. Native
@@ -128,6 +139,53 @@ document = FetchJson::get( requestUrl ).retry( Schedule::recurs( 2 ).whileInput(
 		|| ( error._tag == "HttpStatusError" && error.status >= 500 )
 ) );
 ```
+
+### Honoring Retry-After
+
+FetchJson reports status failures as `{ _tag: "HttpStatusError", status }`. To
+retry politely, copy it and carry the server's `Retry-After` seconds on the
+error. BoxLang's HTTP result exposes headers as `responseHeader`:
+
+```boxlang
+retryAfterSeconds = ( response ) => {
+	var headers = response.responseHeader ?: {};
+	var raw = structKeyExists( headers, "Retry-After" ) ? headers[ "Retry-After" ] : "";
+	return isNumeric( raw ) ? raw : 0;
+};
+
+statusFailure = ( response ) => {
+	_tag : "HttpStatusError",
+	status : response.statusCode,
+	retryAfterSeconds : retryAfterSeconds( response )
+};
+```
+
+Use `statusFailure( response )` in place of the status failure in the copied
+recipe. A schedule then adds the requested wait to its own backoff and gives up
+when the total budget is spent:
+
+```boxlang
+import examples.native.FetchJson;
+import models.effect.Schedule@bxeffect;
+
+policy = Schedule::exponential( 200 )
+	.maxDelay( 10, "seconds" )
+	.addDelay( ( recurrence, error ) =>
+		error._tag == "HttpStatusError" && structKeyExists( error, "retryAfterSeconds" )
+			? error.retryAfterSeconds * 1000
+			: 0
+	)
+	.whileInput( error => error._tag == "HttpTransportError"
+		|| ( error._tag == "HttpStatusError" && ( error.status == 429 || error.status >= 500 ) ) )
+	.upTo( 1, "minute" );
+
+document = FetchJson::get( requestUrl ).retry( policy );
+```
+
+The wait is at least the server's `Retry-After`, and no new attempt starts after a
+minute. Use `timeout` as well when an in-flight request needs a hard deadline;
+the budget never interrupts one. Under `TestClock` the same policy runs without
+sleeping.
 
 ## JDBC and transactions
 

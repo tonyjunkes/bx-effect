@@ -19,7 +19,7 @@ class {
 	 * @limit Optional recurrence limit; null permits unbounded recurrence.
 	 * @delay Base delay in timeUnit; defaults to zero.
 	 * @timeUnit Stored delay unit; defaults to milliseconds.
-	 * @decision Callback receiving recurrence, value, scheduledAt, and nowMillis and returning a decision struct.
+	 * @decision Callback receiving recurrence, value, scheduledAt, nowMillis, and startedAt and returning a decision struct.
 	 */
 	Schedule function init(
 		required string scheduleKind,
@@ -90,9 +90,9 @@ class {
 	Schedule function and( required any other ) {
 		var leftSchedule = this;
 		var rightSchedule = Schedule::coerce( arguments.other );
-		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis ) => {
-			var leftDecision = leftSchedule.next( recurrence, value, scheduledAt, nowMillis );
-			var rightDecision = rightSchedule.next( recurrence, value, scheduledAt, nowMillis );
+		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis, startedAt ) => {
+			var leftDecision = leftSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
+			var rightDecision = rightSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
 			return {
 				continue : leftDecision.continue && rightDecision.continue,
 				delay : max(
@@ -113,9 +113,9 @@ class {
 	Schedule function or( required any other ) {
 		var leftSchedule = this;
 		var rightSchedule = Schedule::coerce( arguments.other );
-		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis ) => {
-			var leftDecision = leftSchedule.next( recurrence, value, scheduledAt, nowMillis );
-			var rightDecision = rightSchedule.next( recurrence, value, scheduledAt, nowMillis );
+		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis, startedAt ) => {
+			var leftDecision = leftSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
+			var rightDecision = rightSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
 			var leftDelay = toMillis( leftDecision.delay, leftDecision.unit );
 			var rightDelay = toMillis( rightDecision.delay, rightDecision.unit );
 			var nextDelay = leftDecision.continue && rightDecision.continue
@@ -138,8 +138,8 @@ class {
 	Schedule function whileInput( required function predicate ) {
 		var sourceSchedule = this;
 		var shouldContinue = arguments.predicate;
-		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis ) => {
-			var decision = sourceSchedule.next( recurrence, value, scheduledAt, nowMillis );
+		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis, startedAt ) => {
+			var decision = sourceSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
 			decision.continue = decision.continue && shouldContinue( value );
 			return decision;
 		} );
@@ -153,8 +153,8 @@ class {
 	Schedule function untilInput( required function predicate ) {
 		var sourceSchedule = this;
 		var shouldStop = arguments.predicate;
-		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis ) => {
-			var decision = sourceSchedule.next( recurrence, value, scheduledAt, nowMillis );
+		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis, startedAt ) => {
+			var decision = sourceSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
 			decision.continue = decision.continue && !shouldStop( value );
 			return decision;
 		} );
@@ -172,8 +172,8 @@ class {
 		}
 		var maximumMillis = toMillis( arguments.duration, arguments.unit );
 		var sourceSchedule = this;
-		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis ) => {
-			var decision = sourceSchedule.next( recurrence, value, scheduledAt, nowMillis );
+		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis, startedAt ) => {
+			var decision = sourceSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
 			var originalDelay = toMillis( decision.delay, decision.unit );
 			var cappedDelay = min( originalDelay, maximumMillis );
 			var timingAnchor = structKeyExists( decision, "nextScheduledAt" ) ? decision.nextScheduledAt : null;
@@ -183,6 +183,50 @@ class {
 				unit : "milliseconds",
 				nextScheduledAt : !isNull( timingAnchor ) && cappedDelay < originalDelay
 					? nowMillis + cappedDelay
+					: timingAnchor
+			};
+		} );
+	}
+
+	/**
+	 * Stops scheduling new attempts once the total time budget is spent.
+	 *
+	 * Unlike Effect.timeout(), a budget never interrupts an attempt that is already running;
+	 * it is checked only when the next recurrence is decided. Equivalent to and( during( ... ) ).
+	 *
+	 * @duration Non-negative total time budget in the supplied unit.
+	 * @unit Time unit for the budget; defaults to milliseconds.
+	 */
+	Schedule function upTo( required numeric duration, string unit = "milliseconds" ) {
+		return this.and( Schedule::during( arguments.duration, arguments.unit ) );
+	}
+
+	/**
+	 * Adds a callback-derived number of milliseconds to each recurrence delay, clamped at zero.
+	 *
+	 * @extraDelay Callback receiving recurrence and value and returning extra milliseconds; negative results reduce the delay but never below zero.
+	 */
+	Schedule function addDelay( required function extraDelay ) {
+		var sourceSchedule = this;
+		var deriveExtra = arguments.extraDelay;
+		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis, startedAt ) => {
+			var decision = sourceSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
+			var extraMillis = deriveExtra( recurrence, isNull( value ) ? null : value );
+			if ( isNull( extraMillis ) || !isNumeric( extraMillis ) ) {
+				throw(
+					type: "bxeffect.InvalidScheduleException",
+					message: "Schedule.addDelay() callback must return a number of milliseconds"
+				);
+			}
+			var originalDelay = toMillis( decision.delay, decision.unit );
+			var extendedDelay = max( 0, originalDelay + extraMillis );
+			var timingAnchor = structKeyExists( decision, "nextScheduledAt" ) ? decision.nextScheduledAt : null;
+			return {
+				continue : decision.continue,
+				delay : extendedDelay,
+				unit : "milliseconds",
+				nextScheduledAt : !isNull( timingAnchor ) && extendedDelay != originalDelay
+					? nowMillis + extendedDelay
 					: timingAnchor
 			};
 		} );
@@ -201,10 +245,31 @@ class {
 		var sourceSchedule = this;
 		var minimumFactor = arguments.minimum;
 		var maximumFactor = arguments.maximum;
-		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis ) => {
-			var decision = sourceSchedule.next( recurrence, value, scheduledAt, nowMillis );
+		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis, startedAt ) => {
+			var decision = sourceSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
 			decision.delay *= minimumFactor + ( rand() * ( maximumFactor - minimumFactor ) );
 			return decision;
+		} );
+	}
+
+	/**
+	 * Continues while elapsed Clock time since the first run started is under the budget.
+	 *
+	 * @duration Non-negative total time budget in the supplied unit.
+	 * @unit Time unit for the budget; defaults to milliseconds.
+	 */
+	static Schedule function during( required numeric duration, string unit = "milliseconds" ) {
+		if ( arguments.duration < 0 ) {
+			throw( type: "bxeffect.InvalidScheduleException", message: "Schedule.during() requires a non-negative duration" );
+		}
+		var budgetMillis = toMillis( arguments.duration, arguments.unit );
+		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis, startedAt ) => {
+			return {
+				continue : nowMillis - startedAt < budgetMillis,
+				delay : 0,
+				unit : "milliseconds",
+				nextScheduledAt : null
+			};
 		} );
 	}
 
@@ -233,19 +298,22 @@ class {
 	 * @value Latest expected error for retry, or latest success value for repeat.
 	 * @scheduledAt Previous recurrence start target in Clock milliseconds.
 	 * @nowMillis Current Clock time in milliseconds after the previous run completes.
+	 * @startedAt Clock time in milliseconds when the first run started; defaults to nowMillis.
 	 */
 	struct function next(
 		required numeric recurrence,
 		any value,
 		numeric scheduledAt = 0,
-		numeric nowMillis = 0
+		numeric nowMillis = 0,
+		any startedAt
 	) {
 		if ( !isNull( variables.decision ) ) {
 			return variables.decision(
 				arguments.recurrence,
 				arguments.value,
 				arguments.scheduledAt,
-				arguments.nowMillis
+				arguments.nowMillis,
+				isNull( arguments.startedAt ) ? arguments.nowMillis : arguments.startedAt
 			);
 		}
 		var shouldContinue = isNull( variables.limit ) || arguments.recurrence < variables.limit;
@@ -299,7 +367,7 @@ class {
 	/**
 	 * Stores a composed decision callback as a Schedule.
 	 *
-	 * @decision Callback receiving recurrence, value, scheduledAt, and nowMillis and returning a decision struct.
+	 * @decision Callback receiving recurrence, value, scheduledAt, nowMillis, and startedAt and returning a decision struct.
 	 */
 	private static Schedule function custom( required function decision ) {
 		return new Schedule( scheduleKind: "Custom", decision: arguments.decision );

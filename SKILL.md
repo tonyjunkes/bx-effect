@@ -116,8 +116,10 @@ Context on every exit. Missing services are wiring defects. `Layer::effect`
 builds from an Effect. `Layer::scoped` is its resource-producing alias: pass an
 Effect that registers release with `acquireRelease`; it adds no release itself.
 `Layer::merge` builds in declaration order, allowing later recipes to consume
-earlier services. Reusing a Layer instance within one Scope shares its build;
-separate runtime runs build independently.
+earlier services. Each `provide` reuses builds of enclosing provides and
+releases its own builds when the program exits; sibling provides build
+separately. `provide( layer, { local: true } )` and `Layer::fresh( layer )`
+rebuild. Separate runtime runs build independently.
 
 For services shared across requests or jobs, use an explicitly owned runtime.
 Using `GreetingLive` and `greet` above:
@@ -238,6 +240,8 @@ each source keeps its order, runs at most one value ahead, and every opened
 source closes before following work or recovery. `runCollect` retains all
 outputs; prefer `runForEach` or `runFold` for incremental processing.
 Use Deferred for one-shot signaling, Semaphore `withPermit` for scoped permits,
+Ref for shared state updated by pure functions (SynchronizedRef when the update is
+itself an Effect),
 Queue for FIFO buffering, and PubSub for broadcast. Queues and hubs are explicitly
 application-owned; shut them down at their lifetime boundary. `fromQueue` owns
 no Queue; `fromPubSub` owns only its per-consumer subscription. Their shutdown

@@ -1,6 +1,7 @@
 import examples.native.SaveRecords;
 import models.effect.Effect@bxeffect;
 import tests.resources.NativeDatabase;
+import java.lang.System;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import tests.resources.AsyncTestSupport;
@@ -16,6 +17,10 @@ class extends="testbox.system.BaseSpec" {
 			it( "writes the Derby error log into the isolated BoxLang home", () => {
 				var runtimeHome = getBoxRuntime().getRuntimeHome().toAbsolutePath().toString();
 				expect( fileExists( runtimeHome & "/derby.log" ) ).toBeTrue();
+			} );
+
+			it( "leaves no derby.log in the repository root", () => {
+				expect( fileExists( System::getProperty( "user.dir" ) & "/derby.log" ) ).toBeFalse();
 			} );
 
 			it( "writes lazily and commits a complete native transaction", () => {

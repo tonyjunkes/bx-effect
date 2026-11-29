@@ -34,6 +34,48 @@ sequential/parallel composition. `Cause::mapFailures( mapper )` transforms
 only expected errors and preserves the original defect/interruption tree.
 `Exit` is either a success value or a Cause.
 
+### Inspecting a Cause
+
+`cause.reasons()` flattens the tree into its `Fail`, `Die`, and `Interrupt`
+leaves in left-to-right order. The tree and its accessors are unchanged;
+`reasons()` is a view over the same traversal as `failures()` and `defects()`.
+
+When cleanup fails after a primary outcome, BX Effect retains the cleanup
+failure in sequence after it. Each such leaf reports `isCleanup()`, and
+`cause.hasCleanup()` reports whether any leaf does. This covers finalizers,
+releases, losers of `race`, `firstSuccessOf`, and fail-fast `all`, unjoined
+children at shutdown, ManagedRuntime builds and close, Stream cursor close, and
+concurrent `mapEffect` cleanup. The mark never changes `kind()`, the tree, or
+the values from `failures()` and `defects()`. It survives `mapFailures`,
+composition into larger Causes, and Exit round trips. Accumulated failures from
+`all( effects, { mode: "accumulate" } )` are all primary.
+
+A request logger or ColdBox error handler can write the ordered leaves of a
+failed run and list cleanup failures apart from the primary failure:
+
+```boxlang
+outcome = Effect::runSyncExit( program );
+if ( outcome.isFailure() ) {
+	primary = [];
+	cleanup = [];
+	for ( reason in outcome.cause().reasons() ) {
+		entry = { kind: reason.kind(), error: reason.error(), defect: reason.defect(), fiberId: reason.fiberId() };
+		if ( reason.isCleanup() ) {
+			cleanup.append( entry );
+		} else {
+			primary.append( entry );
+		}
+	}
+	writeLog( text: JSONSerialize( { primary: primary, cleanup: cleanup } ), type: "error", log: "application" );
+}
+```
+
+`failures()` and `defects()` remain the native-style flat arrays of values,
+but they drop interruptions and the order between kinds, and cannot say where a
+failure came from. BoxLang try/catch sees only one exception. `asCleanup()`
+returns a copy with every leaf marked; the runtime applies it at each retention
+site, and application code rarely needs it.
+
 `Effect::fromExit(outcome)` lifts either Exit branch losslessly.
 `Effect::failCause(failureCause)` re-emits a complete Cause from `catchCause`
 without rebuilding it. `Effect::die(defect)` explicitly describes a defect.
@@ -96,6 +138,7 @@ Namespaces describe stable public areas rather than mirroring every directory.
 | Area | Examples |
 | --- | --- |
 | Core and shared exceptions | `bxeffect.InvalidDeferredOutcomeException`, `bxeffect.EffectFailureException`, `bxeffect.ScopeClosedException` |
+| Invalid Ref updates | `bxeffect.InvalidRefModificationException` when a `modify` or `modifyEffect` function does not produce `[ result, next ]`, raised lazily as a defect |
 | Invalid messages | `bxeffect.InvalidQueueValueException`, `bxeffect.InvalidPubSubValueException` for null writes, raised lazily as defects |
 | Context and service tags | `bxeffect.context.MissingServiceException`, `bxeffect.context.InvalidServiceTagException` |
 | Observability | `bxeffect.observability.InvalidLoggingObserverLevelException`, `bxeffect.observability.InvalidLoggingObserverTargetException` |

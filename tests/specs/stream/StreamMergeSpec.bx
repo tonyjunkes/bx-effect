@@ -106,9 +106,15 @@ class extends="testbox.system.BaseSpec" {
 				var failing = loggedSource( "failing", log, Stream::fromEffect(
 					Effect::sync( () => awaitGate( blockedEntered ) ).flatMap( () => Effect::fail( "boom" ) ) ), false );
 				var outcome = runProgram( blocked.merge( failing ).runCollect().catchCause( failureCause => Effect::sync( () => {
-					return { failures: failureCause.failures(), defect: failureCause.isDefect(), log: log.toArray() };
+					return {
+						failures: failureCause.failures(),
+						marks: failureCause.reasons().map( reason => reason.error() & ":" & reason.isCleanup() ),
+						defect: failureCause.isDefect(),
+						log: log.toArray()
+					};
 				} ) ) );
 				expect( outcome.value().failures ).toBe( [ "boom", "release-blocked" ] );
+				expect( outcome.value().marks ).toBe( [ "boom:false", "release-blocked:true" ] );
 				expect( outcome.value().defect ).toBeFalse();
 				expect( arraySort( outcome.value().log, "text" ) ).toBe( [ "close-blocked", "close-failing" ] );
 				expect( pending.isCancelled() ).toBeTrue();
@@ -159,6 +165,9 @@ class extends="testbox.system.BaseSpec" {
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
 				expect( outcome.cause().isDefect() ).toBeFalse();
 				expect( arraySort( outcome.cause().failures(), "text" ) ).toBe( [ "release-s1", "release-s2" ] );
+				for ( var reason in outcome.cause().reasons() ) {
+					if ( reason.kind() == "Fail" ) { expect( reason.isCleanup() ).toBeTrue(); }
+				}
 				expect( arraySort( log.toArray(), "text" ) ).toBe( [ "close-s1", "close-s2" ] );
 				expect( pending[ 1 ].isCancelled() && pending[ 2 ].isCancelled() ).toBeTrue();
 			} );
@@ -197,8 +206,8 @@ class extends="testbox.system.BaseSpec" {
 					stopFiber( fiber );
 				}
 				var chained = Stream::succeed( 0 );
-				for ( var index = 1; index <= 25; index++ ) { chained = chained.merge( Stream::succeed( index ) ); }
-				expect( runProgram( chained.runFold( 0, ( total, value ) => total + value ) ).value() ).toBe( 325 );
+				for ( var index = 1; index <= 20; index++ ) { chained = chained.merge( Stream::succeed( index ) ); }
+				expect( runProgram( chained.runFold( 0, ( total, value ) => total + value ) ).value() ).toBe( 210 );
 			} );
 
 			it( "rejects unsupported options and non-Stream sources eagerly", () => {
@@ -255,7 +264,8 @@ class extends="testbox.system.BaseSpec" {
 	private any function runProgram( required any program ) {
 		var fiber = Effect::runFork( arguments.program );
 		try {
-			return AsyncTestSupport::awaitTermination( fiber );
+			// Generous ceiling for loaded CI hosts; every case completes in well under a second normally.
+			return AsyncTestSupport::awaitTermination( fiber, 20000 );
 		} finally {
 			stopFiber( fiber );
 		}

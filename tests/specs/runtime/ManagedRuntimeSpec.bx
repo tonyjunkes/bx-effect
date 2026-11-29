@@ -55,6 +55,31 @@ class extends="testbox.system.BaseSpec" {
 				expect( runtime.isClosed() ).toBeTrue();
 			} );
 
+			it( "lets each run's provides reuse the one application build and releases it once on close", () => {
+				var repository = ServiceTag::of( "managed/ForkedRepository" );
+				var builds = new AtomicInteger( 0 );
+				var releases = new AtomicInteger( 0 );
+				var applicationLayer = Layer::scoped( repository, Effect::acquireRelease(
+					Effect::sync( () => "repository-#builds.incrementAndGet()#" ),
+					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
+				) );
+				var managed = ManagedRuntime::make( applicationLayer );
+				try {
+					for ( var runIndex = 1; runIndex <= 3; runIndex++ ) {
+						expect( managed.runSync( Effect::service( repository ).provide( applicationLayer ) ) )
+							.toBe( "repository-1" );
+					}
+					// local provides still build privately inside a run.
+					expect( managed.runSync( Effect::service( repository ).provide( applicationLayer, { local: true } ) ) )
+						.toBe( "repository-2" );
+					expect( releases.get() ).toBe( 1 );
+				} finally {
+					expect( managed.close().isSuccess() ).toBeTrue();
+				}
+				expect( builds.get() ).toBe( 2 );
+				expect( releases.get() ).toBe( 2 );
+			} );
+
 			it( "shares a concurrent first build", () => {
 				var builds = new java.util.concurrent.atomic.AtomicInteger( 0 );
 				var entered = new java.util.concurrent.CountDownLatch( 1 );
