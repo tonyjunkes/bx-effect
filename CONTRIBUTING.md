@@ -1,7 +1,8 @@
 # Contributing
 
-Use BoxLang 1.18.0+ and Java 21+ for development. Development uses stable TestBox
-and pinned Derby/ColdBox dependencies; see [box.json](box.json) for their versions.
+BX Effect supports BoxLang 1.18.0 and later with Java 21+. The development
+baseline is BoxLang 1.19.0. Development uses stable TestBox and pinned
+Derby/ColdBox dependencies; see [box.json](box.json) for their versions.
 These development dependencies are excluded from the production package.
 
 ## Prepare and test
@@ -70,11 +71,13 @@ to override port 8951. The normal CLI suite skips HTTP-only cases. The CLI and
 HTTP suites share `tests/boxlang.json`, which keeps CFML compatibility disabled.
 
 PR and release workflows share the reusable `verify.yml` and `windows.yml`
-workflows. Linux CI covers minimum/latest/snapshot runtimes; its latest leg also
-runs `box package show` and installs a staged production package into an
-isolated consumer. A Windows stable-runtime lane checks module activation, real
-framework startup/shutdown, and an installed consumer in a path containing
-spaces. Releases also require a `## <version>` heading in `CHANGELOG.md`, and
+workflows. Linux CI covers minimum/latest/snapshot runtimes; every leg prepares
+the framework dependencies first and also runs the executor override. Its latest
+leg also runs `box package show` and installs a staged production package into
+an isolated consumer, so packaging problems surface on pull requests. A Windows
+stable-runtime lane checks module activation, real framework startup/shutdown,
+and an installed consumer in a path containing spaces; release publishing waits
+for it. Releases also require a `## <version>` heading in `CHANGELOG.md`, and
 `tests/ci/release-workflow-test.sh` asserts the workflow structure. See
 [the workflows](.github/workflows) and [consumer fixture](tests/consumer/Smoke.bxm).
 

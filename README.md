@@ -152,8 +152,9 @@ For AI-assisted application development, copy [SKILL.md](SKILL.md) into your
 agent's skills directory as `bx-effect/SKILL.md`. It covers public API usage,
 failure channels, and resource ownership without requiring this repository.
 
-Start with [Getting started](docs/getting-started.md), then choose a guide for
-the next concern in your application:
+Start with [Getting started](docs/getting-started.md), which also covers
+[adopting incrementally](docs/getting-started.md#adopting-incrementally), then
+choose a guide for the next concern in your application:
 
 | Guide | Learn how to… |
 | --- | --- |
@@ -166,13 +167,12 @@ the next concern in your application:
 | [Schedules and timeouts](docs/schedules.md) | Configure retries, repeats, and timeouts, and test timing with `TestClock`. |
 | [Runtime observability](docs/observability.md) | Observe runtime events and connect an existing logger. |
 | [BoxLang integration recipes](docs/native-integrations.md) | Wrap HTTP, database, file, and asynchronous operations. |
-| [Incremental adoption](docs/migration-from-imperative-code.md) | Introduce Effects into existing application code. |
 | [Public API and compatibility](docs/public-api.md) | Find the supported classes and methods for the 1.x API. |
 
 ## Contributing & Testing
 
 Bug reports and pull requests are welcome through
 [GitHub](https://github.com/tonyjunkes/bx-effect). Include a reproduction and your
-BoxLang/Java versions. See [Contributing](CONTRIBUTING.md) for the BoxLang 1.19.0
-development baseline, dependency preparation, tests, and benchmarks. Production
+BoxLang/Java versions. See [Contributing](CONTRIBUTING.md) for the supported
+runtimes, dependency preparation, tests, and benchmarks. Production
 applications require no TestBox or framework development dependencies.
