@@ -209,7 +209,8 @@ retried = Effect::scoped( program ).retry( policy ).timeout( 5, "seconds" );
 initial attempt. `maxDelay` caps each wait, not total elapsed time; put it after
 modifiers that can increase waits. `spaced` waits after completion; `fixed`
 targets start times and skips missed intervals. Use native Scheduler for calendar
-recurrence. Timeouts request interruption and await cleanup: arbitrary blocking
+recurrence; `Schedule::cron( expression, timezone )` only aligns a retry or repeat
+wait inside one run to a cron fire time. Timeouts request interruption and await cleanup: arbitrary blocking
 code may outlast the deadline. Configure native I/O deadlines separately.
 For deterministic time tests, inject `models.effect.testing.TestClock@bxeffect`
 through `new EffectRuntime( { clock: testClock } )`; it requires no TestBox.

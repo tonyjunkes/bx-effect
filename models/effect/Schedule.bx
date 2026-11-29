@@ -1,3 +1,7 @@
+import java.time.Instant;
+import java.time.ZoneId;
+import ortus.boxlang.runtime.async.CronExpression;
+
 /**
  * A small in-process retry/repetition policy.
  *
@@ -267,6 +271,48 @@ class {
 			return {
 				continue : nowMillis - startedAt < budgetMillis,
 				delay : 0,
+				unit : "milliseconds",
+				nextScheduledAt : null
+			};
+		} );
+	}
+
+	/**
+	 * Waits until the next fire time of a cron expression, computed by BoxLang's native CronExpression.
+	 *
+	 * Only the delay inside one retry or repeat run comes from the calendar. The BoxLang Scheduler still
+	 * owns recurring jobs: this registers nothing, persists nothing, and has no overlap or catch-up policy.
+	 * The recurrence, value and start time do not affect the delay. A fire time equal to the current
+	 * Clock time counts as spent, and an expression with no fire time within the native four-year search
+	 * horizon stops the Schedule. Compose with recurs, upTo or whileInput to bound it.
+	 *
+	 * @expression Five-field Unix or six-field Quartz cron expression accepted by CronExpression.
+	 * @timezone Java ZoneId name for evaluating the calendar; defaults to the system timezone.
+	 */
+	static Schedule function cron( required string expression, string timezone = "" ) {
+		var parsed = null;
+		var zone = null;
+		try {
+			parsed = CronExpression::parse( arguments.expression );
+			zone = len( arguments.timezone ) ? ZoneId::of( arguments.timezone ) : ZoneId::systemDefault();
+		} catch ( any error ) {
+			throw(
+				type: "bxeffect.InvalidScheduleException",
+				message: "Schedule.cron() rejected expression [#arguments.expression#] with timezone [#arguments.timezone#]: #error.message#"
+			);
+		}
+		return Schedule::custom( ( recurrence, value, scheduledAt, nowMillis, startedAt ) => {
+			var currentMillis = javaCast( "long", nowMillis );
+			var localNow = Instant::ofEpochMilli( currentMillis ).atZone( zone ).toLocalDateTime();
+			var nextFire = parsed.nextFireTime( localNow );
+			if ( !nextFire.isPresent() ) {
+				return { continue : false, delay : 0, unit : "milliseconds", nextScheduledAt : null };
+			}
+			// Convert through the zone so a daylight-saving shift counts as real elapsed time.
+			var fireMillis = nextFire.get().atZone( zone ).toInstant().toEpochMilli();
+			return {
+				continue : true,
+				delay : max( 0, fireMillis - currentMillis ),
 				unit : "milliseconds",
 				nextScheduledAt : null
 			};
