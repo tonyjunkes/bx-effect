@@ -44,7 +44,10 @@ increase a previously capped wait. When a fixed schedule's wait is shortened,
 its next timing anchor becomes the actual capped start target; an uncapped wait
 or immediate overrun restart retains the normal fixed-schedule anchor.
 
-`retry` only retries expected failures; defects remain defects. `repeat`
+`retry` follows the [typed recovery rule](error-model.md#typed-recovery): it
+retries the first primary expected failure, including one alongside an
+interruption, and never a Cause with a defect or a retained cleanup failure;
+defects remain defects. `repeat`
 continues after success and returns the final successful value. `timeout` fails
 with `{ _tag: "TimeoutError", duration, unit }` and requests interruption for
 the losing fiber. Delays use the runtime Clock; the default live Clock delegates
