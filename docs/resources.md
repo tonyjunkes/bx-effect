@@ -13,8 +13,8 @@ and retains any cleanup failure alongside the registration defect.
 
 ```boxlang
 connection = Effect::acquireRelease(
-    Effect::sync( () => datasource.getConnection() ),
-    db => Effect::sync( () => db.close() )
+	Effect::sync( () => datasource.getConnection() ),
+	db => Effect::sync( () => db.close() )
 );
 ```
 
@@ -59,9 +59,9 @@ The acquisition handoff and cleanup failure rules above also apply here.
 
 ```boxlang
 saved = Effect::acquireUseRelease(
-    Effect::sync( () => datasource.getConnection() ),
-    db => saveBatch( db ),
-    ( db, useExit ) => Effect::sync( () => db.close() )
+	Effect::sync( () => datasource.getConnection() ),
+	db => saveBatch( db ),
+	( db, useExit ) => Effect::sync( () => db.close() )
 );
 ```
 

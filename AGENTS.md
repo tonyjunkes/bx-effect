@@ -27,6 +27,7 @@ Paths in the implementation column are relative to `models/effect/`.
 | Stream sources, operators, consumers | `Stream.bx`, `internal/StreamCursor.bx`, `internal/ConcurrentMapCursor.bx` | [streams](docs/streams.md); `tests/specs/stream/` |
 | Runtime diagnostics | runtime, `observability/` | [observability](docs/observability.md); `tests/specs/observability/` |
 | Native and framework integration | `examples/` at repository root | [native-integrations](docs/native-integrations.md); `tests/specs/native/`, `tests/specs/frameworks/` |
+| Guide, README, and `SKILL.md` snippets | fenced `boxlang` blocks | `tests/specs/docs/DocSnippetSpec.bx` parses each block and rejects `->` lambdas and space indentation |
 
 ## Invariants to preserve
 

@@ -73,11 +73,14 @@ class extends="testbox.system.BaseSpec" {
 						expect( releases.get() ).toBe( starts.size() );
 						clock.advance( delay );
 					}
-					var outcome = rootFiber.terminationFuture().get( 5000 );
+					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
 					expect( outcome.cause().kind() ).toBe( "Fail" );
 					expect( starts.toArray() ).toBe( [ 0, 10, 25, 40 ] );
 					expect( releases.get() ).toBe( 4 );
-				} finally { rootFiber.interrupt(); rootFiber.terminationFuture().get( 5000 ); }
+				} finally {
+					rootFiber.interrupt();
+					AsyncTestSupport::awaitTermination( rootFiber );
+				}
 			} );
 
 			it( "keeps defect and interruption out of bounded retry", () => {

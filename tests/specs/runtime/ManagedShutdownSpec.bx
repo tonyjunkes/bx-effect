@@ -5,6 +5,7 @@ import models.effect.context.ServiceTag@bxeffect;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -36,7 +37,7 @@ class extends="testbox.system.BaseSpec" {
 				} finally {
 					proceed.countDown();
 					active.interrupt();
-					active.terminationFuture().get( 5000 );
+					AsyncTestSupport::awaitTermination( active );
 					managed.close();
 				}
 			} );
