@@ -7,6 +7,7 @@ workflows="${1:-$root/.github/workflows}"
 workflow="$workflows/release.yml"
 verify="$workflows/verify.yml"
 pr="$workflows/pr.yml"
+windows="$workflows/windows.yml"
 test_parent="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
 test_root="$(mktemp -d "$test_parent/bx-effect-release.XXXXXXXX")"
 cleanup() {
@@ -85,7 +86,7 @@ expect_failure() { if "$@"; then echo 'Expected failure, but command succeeded.'
 main_trigger() {
   awk '/^on:$/ { found=1; next } found && /^[^ ]/ { exit } found { print }' "$workflow" |
     grep -A2 '^  push:$' | grep -Fxq '      - main'
-  grep -Fxq '    needs: tests' "$workflow"
+  grep -Fxq '    needs: [tests, windows]' "$workflow"
   grep -Fxq '  cancel-in-progress: false' "$workflow"
   step 'Read and validate release version' | grep -Fxq '        id: release'
 }
@@ -100,6 +101,26 @@ shared_verification() {
   expect_failure grep -q '^    steps:$' "$pr"
   expect_failure grep -q '^    steps:$' <(job tests "$workflow")
   expect_failure grep -q 'boxlang-version' "$pr" "$workflow"
+  # Both entry points also run the reusable Windows consumer lane; release gates publishing on it.
+  awk '/^on:$/ { found=1; next } found && /^[^ ]/ { exit } found { print }' "$windows" | grep -Fxq '  workflow_call:'
+  job windows "$workflow" | grep -Fxq '    uses: ./.github/workflows/windows.yml'
+  job windows "$workflow" | grep -Fxq "    if: github.ref == 'refs/heads/main'"
+  job windows "$pr" | grep -Fxq '    uses: ./.github/workflows/windows.yml'
+}
+# Every leg rebuilds framework dependencies after install and before any check that loads them.
+framework_preparation() {
+  local file line install prepare first
+  for file in "$verify" "$windows"; do
+    line="$(grep -n 'tests/PrepareFrameworks.bx' "$file")"
+    [[ "$(wc -l <<< "$line")" == 1 ]]
+    grep -Fq -- '--bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/PrepareFrameworks.bx' "$file"
+    prepare="${line%%:*}"
+    install="$(grep -n 'name: Install development dependencies' "$file" | cut -d: -f1)"
+    first="$(grep -n 'tests/RunFrameworks.bx\|BoxLangRunner.bx' "$file" | head -1 | cut -d: -f1)"
+    [[ "$install" -lt "$prepare" && "$prepare" -lt "$first" ]]
+  done
+  [[ -z "$(step 'Prepare native framework dependencies' "$verify" | grep '^        if:')" ]]
+  expect_failure grep -q 'PrepareFrameworks' "$pr" "$workflow"
 }
 verification_matrix() {
   local version
@@ -136,6 +157,7 @@ pinned_actions() {
     return 1
   fi
   grep -Eq '^        uses: ortus-boxlang/setup-boxlang@[0-9a-f]{40} # [0-9]+\.[0-9]+\.[0-9]+$' "$verify"
+  grep -Eq '^      - uses: ortus-boxlang/setup-boxlang@[0-9a-f]{40} # [0-9]+\.[0-9]+\.[0-9]+$' "$windows"
 }
 publication_guards() {
   local name
@@ -200,7 +222,7 @@ malformed_forgebox() { export TEST_FORGEBOX_ENTRY='{"error":"unavailable"}'; exp
 
 count=0
 failures=0
-for test in main_trigger shared_verification verification_matrix latest_leg_checks testbox_gates pinned_actions publication_guards new_version unchanged_version completed_release incomplete_release draft_release tag_push_and_retry immutable_tag unrelated_tag missing_changelog metadata_mismatch non_main github_failure new_package published_package_retry forgebox_failure malformed_forgebox; do
+for test in main_trigger shared_verification framework_preparation verification_matrix latest_leg_checks testbox_gates pinned_actions publication_guards new_version unchanged_version completed_release incomplete_release draft_release tag_push_and_retry immutable_tag unrelated_tag missing_changelog metadata_mismatch non_main github_failure new_package published_package_retry forgebox_failure malformed_forgebox; do
   ((count+=1))
   # Run outside an `if` so errexit remains active inside every test assertion.
   set +e

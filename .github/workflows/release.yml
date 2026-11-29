@@ -23,9 +23,13 @@ jobs:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/verify.yml
 
+  windows:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/windows.yml
+
   publish:
     name: Tag and publish new version
-    needs: tests
+    needs: [tests, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

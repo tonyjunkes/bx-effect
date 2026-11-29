@@ -22,3 +22,6 @@ jobs:
   tests:
     name: Verify
     uses: ./.github/workflows/verify.yml
+
+  windows:
+    uses: ./.github/workflows/windows.yml

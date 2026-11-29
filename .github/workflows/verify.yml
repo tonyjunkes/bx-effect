@@ -38,6 +38,9 @@ jobs:
       - name: Install development dependencies
         run: box install
 
+      - name: Prepare native framework dependencies
+        run: boxlang --bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/PrepareFrameworks.bx
+
       - name: Verify release automation
         if: matrix.boxlang-version == 'latest'
         run: bash tests/ci/release-workflow-test.sh
