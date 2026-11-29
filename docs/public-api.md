@@ -63,7 +63,7 @@ creates or owns an executor pool.
 | `models.effect.context.Layer@bxeffect` | `succeed`, `effect`, `scoped`, `merge`; `build`, `provide`. | Ordered service recipe. Builders are lazy; scoped acquisition belongs to the active runtime Scope. |
 | `models.effect.Clock@bxeffect` | `now`, `sleep`. | Live runtime Clock. `sleep` returns a native BoxFuture. |
 | `models.effect.testing.TestClock@bxeffect` | `sleep`, `advance`, `now`, `pendingCount`. | Published deterministic test support with no TestBox dependency. |
-| `models.effect.Schedule@bxeffect` | `recurs`, `spaced`, `fixed`, `exponential`, `and`, `or`, `whileInput`, `untilInput`, `maxDelay`, `jittered`, `coerce`, `next`. | Immutable retry/repeat decision policy; `maxDelay` bounds each wait, not total elapsed time. Not cron or BoxLang Scheduler. |
+| `models.effect.Schedule@bxeffect` | `recurs`, `spaced`, `fixed`, `exponential`, `during`, `and`, `or`, `whileInput`, `untilInput`, `maxDelay`, `upTo`, `addDelay`, `jittered`, `coerce`, `next`. | Immutable retry/repeat decision policy; `maxDelay` bounds each wait, while `during`/`upTo` bound total elapsed Clock time before another attempt starts (they never interrupt a running one; `timeout` does). `addDelay( fn )` adds `fn( recurrence, value )` milliseconds to each wait, clamped at zero. `next( recurrence, value, scheduledAt, nowMillis, startedAt )` takes an optional `startedAt` that defaults to `nowMillis`. Not cron or BoxLang Scheduler. |
 
 ## Streams and observability
 

@@ -129,6 +129,53 @@ document = FetchJson::get( requestUrl ).retry( Schedule::recurs( 2 ).whileInput(
 ) );
 ```
 
+### Honoring Retry-After
+
+FetchJson reports status failures as `{ _tag: "HttpStatusError", status }`. To
+retry politely, copy it and carry the server's `Retry-After` seconds on the
+error. BoxLang's HTTP result exposes headers as `responseHeader`:
+
+```boxlang
+retryAfterSeconds = ( response ) => {
+	var headers = response.responseHeader ?: {};
+	var raw = structKeyExists( headers, "Retry-After" ) ? headers[ "Retry-After" ] : "";
+	return isNumeric( raw ) ? raw : 0;
+};
+
+statusFailure = ( response ) => {
+	_tag : "HttpStatusError",
+	status : response.statusCode,
+	retryAfterSeconds : retryAfterSeconds( response )
+};
+```
+
+Use `statusFailure( response )` in place of the status failure in the copied
+recipe. A schedule then adds the requested wait to its own backoff and gives up
+when the total budget is spent:
+
+```boxlang
+import examples.native.FetchJson;
+import models.effect.Schedule@bxeffect;
+
+policy = Schedule::exponential( 200 )
+	.maxDelay( 10, "seconds" )
+	.addDelay( ( recurrence, error ) =>
+		error._tag == "HttpStatusError" && structKeyExists( error, "retryAfterSeconds" )
+			? error.retryAfterSeconds * 1000
+			: 0
+	)
+	.whileInput( error => error._tag == "HttpTransportError"
+		|| ( error._tag == "HttpStatusError" && ( error.status == 429 || error.status >= 500 ) ) )
+	.upTo( 1, "minute" );
+
+document = FetchJson::get( requestUrl ).retry( policy );
+```
+
+The wait is at least the server's `Retry-After`, and no new attempt starts after a
+minute. Use `timeout` as well when an in-flight request needs a hard deadline;
+the budget never interrupts one. Under `TestClock` the same policy runs without
+sleeping.
+
 ## JDBC and transactions
 
 Supply a configured datasource name through Tags and Layers. The native pool
