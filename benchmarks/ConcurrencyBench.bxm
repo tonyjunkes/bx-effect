@@ -21,6 +21,6 @@ for ( size in sizes ) {
 			message: "Expected #size# results after at least #delayMs# ms; received #result.len()# in #measurement.minimumMs# ms"
 		);
 	}
-	writeOutput( "size=#size# delayMs=#delayMs# samples=5 minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs# " );
+	writeOutput( "executor=#BenchmarkSupport::executor()# size=#size# delayMs=#delayMs# samples=#measurement.sampleCount# minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs# " );
 }
 </bx:script>
