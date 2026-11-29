@@ -1,0 +1,211 @@
+import models.effect.Deferred@bxeffect;
+import models.effect.Effect@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "cached", () => {
+
+			it( "is lazy: building the memo Effect and running cached() do not run the source", () => {
+				var calls = new AtomicInteger( 0 );
+				var memoProgram = Effect::sync( () => calls.incrementAndGet() ).cached();
+				expect( calls.get() ).toBe( 0 );
+				var program = memoProgram.flatMap( ( memo ) => Effect::sync( () => calls.get() ).flatMap( ( before ) => memo.map( ( value ) => [ before, value ] ) ) );
+				expect( Effect::runSync( program ) ).toBe( [ 0, 1 ] );
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "runs the source once for sequential callers in a run and replays its value, including null", () => {
+				var calls = new AtomicInteger( 0 );
+				var program = Effect::sync( () => calls.incrementAndGet() ).cached().flatMap( ( memo ) =>
+					memo.flatMap( ( first ) => memo.flatMap( ( second ) => memo.map( ( third ) => [ first, second, third ] ) ) )
+				);
+				expect( Effect::runSync( program ) ).toBe( [ 1, 1, 1 ] );
+				expect( calls.get() ).toBe( 1 );
+
+				var nullCalls = new AtomicInteger( 0 );
+				var nullProgram = Effect::sync( () => { nullCalls.incrementAndGet(); return null; } ).cached().flatMap( ( memo ) =>
+					memo.flatMap( () => memo )
+				);
+				expect( isNull( Effect::runSync( nullProgram ) ) ).toBeTrue();
+				expect( nullCalls.get() ).toBe( 1 );
+			} );
+
+			it( "runs the source again in a separate run and shares no value between runs", () => {
+				var calls = new AtomicInteger( 0 );
+				var program = Effect::sync( () => calls.incrementAndGet() ).cached().flatMap( ( memo ) => memo.flatMap( () => memo ) );
+				expect( Effect::runSync( program ) ).toBe( 1 );
+				expect( Effect::runSync( program ) ).toBe( 2 );
+				expect( calls.get() ).toBe( 2 );
+			} );
+
+			it( "gives each cached() execution in one run its own memo", () => {
+				var calls = new AtomicInteger( 0 );
+				var maker = Effect::sync( () => calls.incrementAndGet() ).cached();
+				var program = maker.flatMap( ( first ) => maker.flatMap( ( second ) =>
+					first.zip( second ).flatMap( () => first.zip( second ) )
+				) );
+				expect( Effect::runSync( program ) ).toBe( [ 1, 2 ] );
+				expect( calls.get() ).toBe( 2 );
+			} );
+
+			it( "shares one in-flight run among concurrent callers", () => {
+				var calls = new AtomicInteger( 0 );
+				var gate = Deferred::make();
+				var started = Deferred::make();
+				var source = Effect::sync( () => calls.incrementAndGet() ).tap( () => started.succeed( true ) )
+					.flatMap( ( count ) => gate.await().as( count ) );
+				var program = source.cached().flatMap( ( memo ) =>
+					memo.fork().flatMap( ( a ) => started.await().flatMap( () => memo.fork().flatMap( ( b ) => memo.fork().flatMap( ( c ) =>
+						gate.succeed( true ).flatMap( () => Effect::sync( () => [ a.join(), b.join(), c.join() ] ) )
+					) ) ) )
+				);
+				expect( Effect::runSync( program ) ).toBe( [ 1, 1, 1 ] );
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "runs the source once when callers start simultaneously", () => {
+				var calls = new AtomicInteger( 0 );
+				var gate = Deferred::make();
+				var source = Effect::sync( () => calls.incrementAndGet() ).flatMap( ( count ) => gate.await().as( count ) );
+				var program = source.cached().flatMap( ( memo ) => {
+					var fibers = [];
+					return Effect::forEach( [ 1, 2, 3, 4, 5, 6, 7, 8 ], () => memo.fork().tap( ( fiber ) => Effect::sync( () => fibers.append( fiber ) ) ) )
+						.flatMap( () => gate.succeed( true ) )
+						.flatMap( () => Effect::sync( () => fibers.map( ( fiber ) => fiber.join() ) ) );
+				} );
+				expect( Effect::runSync( program ) ).toBe( [ 1, 1, 1, 1, 1, 1, 1, 1 ] );
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "replays an expected failure to every caller after one execution", () => {
+				var calls = new AtomicInteger( 0 );
+				var program = Effect::sync( () => calls.incrementAndGet() ).flatMap( ( count ) => Effect::fail( { _tag: "Boom", attempt: count } ) )
+					.cached().flatMap( ( memo ) => memo.exit().flatMap( ( first ) => memo.exit().map( ( second ) => [ first, second ] ) ) );
+				var exits = Effect::runSync( program );
+				for ( var outcome in exits ) {
+					expect( outcome.isFailure() ).toBeTrue();
+					expect( outcome.cause().kind() ).toBe( "Fail" );
+					expect( outcome.cause().error() ).toBe( { _tag: "Boom", attempt: 1 } );
+				}
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "replays a defect without running the source again and keeps it a defect", () => {
+				var calls = new AtomicInteger( 0 );
+				var program = Effect::sync( () => { calls.incrementAndGet(); throw( type: "bxeffect.testing.TestDefectException", message: "defect" ); } )
+					.cached().flatMap( ( memo ) => memo.exit().flatMap( ( first ) => memo.exit().map( ( second ) => [ first, second ] ) ) );
+				var exits = Effect::runSync( program );
+				for ( var outcome in exits ) {
+					expect( outcome.isFailure() ).toBeTrue();
+					expect( outcome.cause().isDefect() ).toBeTrue();
+					expect( outcome.cause().kind() ).toBe( "Die" );
+				}
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "does not let typed recovery on one caller affect another caller's replay", () => {
+				var calls = new AtomicInteger( 0 );
+				var program = Effect::sync( () => calls.incrementAndGet() ).flatMap( () => Effect::fail( "expected" ) ).cached().flatMap( ( memo ) =>
+					memo.catchAll( ( error ) => Effect::succeed( "recovered:" & error ) ).flatMap( ( recovered ) => memo.exit().map( ( outcome ) => [ recovered, outcome.cause().error() ] ) )
+				);
+				expect( Effect::runSync( program ) ).toBe( [ "recovered:expected", "expected" ] );
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "replays a retained cleanup failure with its cleanup mark to every caller", () => {
+				var calls = new AtomicInteger( 0 );
+				var source = Effect::sync( () => calls.incrementAndGet() ).flatMap( () => Effect::fail( "primary" ) )
+					.ensuring( Effect::fail( "release" ) );
+				var program = source.cached().flatMap( ( memo ) => memo.exit().flatMap( ( first ) => memo.exit().map( ( second ) => [ first, second ] ) ) );
+				var exits = Effect::runSync( program );
+				for ( var outcome in exits ) {
+					expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:primary:primary", "Fail:release:cleanup" ] );
+				}
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "does not cancel the shared run when the caller that started it is interrupted", () => {
+				var calls = new AtomicInteger( 0 );
+				var events = new CopyOnWriteArrayList();
+				var gate = Deferred::make();
+				var started = Deferred::make();
+				var source = Effect::sync( () => calls.incrementAndGet() ).tap( () => started.succeed( true ) )
+					.flatMap( ( count ) => gate.await().as( count ) )
+					.onInterrupt( Effect::sync( () => events.add( "source:interrupted" ) ) );
+				var program = source.cached().flatMap( ( memo ) =>
+					memo.fork().flatMap( ( starter ) => started.await().flatMap( () => memo.fork().flatMap( ( waiter ) =>
+						Effect::sync( () => {
+							starter.interrupt();
+							AsyncTestSupport::awaitTermination( starter );
+							return null;
+						} ).flatMap( () => gate.succeed( true ) ).flatMap( () => Effect::sync( () => [ starter.await().cause().isInterrupted(), waiter.join() ] ) )
+					) ) )
+				);
+				expect( Effect::runSync( program ) ).toBe( [ true, 1 ] );
+				expect( calls.get() ).toBe( 1 );
+				expect( events.toArray() ).toBe( [] );
+			} );
+
+			it( "does not cancel the shared run when another waiter is interrupted", () => {
+				var calls = new AtomicInteger( 0 );
+				var gate = Deferred::make();
+				var started = Deferred::make();
+				var source = Effect::sync( () => calls.incrementAndGet() ).tap( () => started.succeed( true ) )
+					.flatMap( ( count ) => gate.await().as( count ) );
+				var program = source.cached().flatMap( ( memo ) =>
+					memo.fork().flatMap( ( starter ) => started.await().flatMap( () => memo.fork().flatMap( ( waiter ) =>
+						Effect::sync( () => {
+							waiter.interrupt();
+							AsyncTestSupport::awaitTermination( waiter );
+							return null;
+						} ).flatMap( () => gate.succeed( true ) ).flatMap( () => Effect::sync( () => [ waiter.await().cause().isInterrupted(), starter.join() ] ) )
+					) ) )
+				);
+				expect( Effect::runSync( program ) ).toBe( [ true, 1 ] );
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "runs the source with the starting caller's Context and restores the caller's Context afterward", () => {
+				var tag = ServiceTag::of( "cached/Context" );
+				var program = Effect::service( tag ).cached().flatMap( ( memo ) =>
+					memo.provideService( tag, "provided" ).flatMap( ( value ) => Effect::service( tag ).exit().flatMap( ( after ) =>
+						memo.provideService( tag, "other" ).map( ( replayed ) => [ value, after.cause().kind(), replayed ] )
+					) )
+				);
+				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die", "provided" ] );
+			} );
+
+			it( "interrupts and awaits an in-flight shared run when its owning Scope closes", () => {
+				var events = new CopyOnWriteArrayList();
+				var started = Deferred::make();
+				var source = started.succeed( true ).flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "source:stopped" ) ) );
+				var program = Effect::scoped( source.cached().flatMap( ( memo ) =>
+					memo.fork().flatMap( () => started.await() ).as( memo )
+				) ).tap( () => Effect::sync( () => events.add( "scope:closed" ) ) );
+				var memo = Effect::runSync( program );
+				expect( events.toArray() ).toBe( [ "source:stopped", "scope:closed" ] );
+
+				// A caller reaching the memo after its owning Scope closed is interrupted instead of waiting forever.
+				var outcome = Effect::runSyncExit( memo );
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.cause().isInterrupted() ).toBeTrue();
+				expect( events.toArray() ).toBe( [ "source:stopped", "scope:closed" ] );
+			} );
+
+		} );
+	}
+
+	private array function describeReasons( required any failureCause ) {
+		return arguments.failureCause.reasons().map( ( reason ) => {
+			var leafValue = reason.kind() == "Fail" ? reason.error() : reason.kind() == "Die" ? "defect" : "interrupt";
+			return reason.kind() & ":" & leafValue & ":" & ( reason.isCleanup() ? "cleanup" : "primary" );
+		} );
+	}
+
+}

@@ -159,6 +159,54 @@ Each `await()` creates a dependent native future for that waiter. Interrupting
 one waiting Fiber therefore does not cancel the shared Deferred or other
 waiters; the original signal can still be completed.
 
+## cached
+
+`program.cached()` is an in-run memo. It succeeds with an Effect that runs
+`program` at most once and replays the resulting `Exit` to every caller: the
+same value, the same expected failure, the same defect, and a failure retained
+from cleanup keeps its cleanup mark. It complements BoxCache and does not
+replace it: there is no expiry, key, eviction or cross-run storage, and each
+execution of `cached()` creates a new memo that ends with the Scope current
+when `cached()` ran. A separate run executes the source again.
+
+Several sub-programs and concurrent branches of one request often need the same
+tenant-configuration lookup. Wrapping it in `cached()` runs the JDBC query once
+for that request, and every branch sees the same value or the same failure:
+
+```boxlang
+import models.effect.Effect@bxeffect;
+
+loadTenant = Effect::try(
+	try: () => queryExecute(
+		"SELECT * FROM tenant_config WHERE tenant_id = :id",
+		{ id: tenantId },
+		{ datasource: "app" }
+	)
+);
+
+request = loadTenant.cached().flatMap( tenant =>
+	Effect::all( [
+		tenant.map( config => config.recordCount ),
+		tenant.map( config => listToArray( config.columnList ) )
+	], { concurrency: "unbounded" } )
+);
+```
+
+Concurrent first callers share one in-flight run, as the Layer memo does for
+service builds. The run is a child of the Scope that owns the memo, not of the
+caller that happened to start it, so interrupting any one caller, including the
+first, never cancels it for the others. Each waiter reads the shared outcome
+through its own dependent future, as `Deferred.await()` does. When the owning
+Scope closes it interrupts and awaits an in-flight run first, and a caller
+reaching the memo afterward is interrupted instead of waiting. The run
+executes with the Context of the caller that starts it; later callers replay the
+result whatever Context they provide.
+
+Real caching, such as expiry or sharing across requests, belongs to BoxCache
+`getOrSet`; see [the BoxCache recipe](native-integrations.md#boxcache). Use
+`cached()` for a value that is expensive to compute but only needs to be
+computed once while a single run is working.
+
 ## Semaphore
 
 `Semaphore` coordinates a bounded number of concurrent critical sections. It

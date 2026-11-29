@@ -224,6 +224,43 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+			it( "shares one cached run across contending callers while a random subset is interrupted", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var width = 6 + randomizer.nextInt( 8 );
+					var calls = new AtomicInteger();
+					var gate = Deferred::make();
+					var source = Effect::sync( () => calls.incrementAndGet() ).flatMap( ( count ) => gate.await().as( count ) );
+					var interruptedMask = [];
+					for ( var index = 1; index <= width; index++ ) {
+						interruptedMask.append( index > 1 && randomizer.nextBoolean() );
+					}
+					var program = source.cached().flatMap( ( memo ) => {
+						var callers = [];
+						return Effect::forEach( interruptedMask, () => memo.fork().tap( ( caller ) => Effect::sync( () => callers.append( caller ) ) ) )
+							.flatMap( () => Effect::sync( () => {
+								AsyncTestSupport::awaitCondition( () => calls.get() == 1, 5000 );
+								for ( var index = 1; index <= width; index++ ) {
+									if ( interruptedMask[ index ] ) {
+										callers[ index ].interrupt();
+									}
+								}
+								return null;
+							} ) )
+							.flatMap( () => gate.succeed( true ) )
+							.flatMap( () => Effect::sync( () => callers.map( ( caller, index ) => interruptedMask[ index ] ? "interrupted" : caller.join() ) ) );
+					} );
+					var results = Effect::runSync( program );
+					for ( var index = 1; index <= width; index++ ) {
+						// An interrupted caller may have finished before the interruption landed.
+						if ( !interruptedMask[ index ] ) {
+							expect( results[ index ] ).toBe( 1 );
+						}
+					}
+					expect( calls.get() ).toBe( 1 );
+				}
+			} );
+
 			it( "serialises SynchronizedRef contention while waiters are interrupted", () => {
 				var randomizer = new Random( 1102026 );
 				for ( var iteration = 1; iteration <= 12; iteration++ ) {
