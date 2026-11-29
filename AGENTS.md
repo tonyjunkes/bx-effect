@@ -27,7 +27,7 @@ Paths in the implementation column are relative to `models/effect/`.
 | Stream sources, operators, consumers | `Stream.bx`, `internal/StreamCursor.bx`, `internal/ConcurrentMapCursor.bx` | [streams](docs/streams.md); `tests/specs/stream/` |
 | Runtime diagnostics | runtime, `observability/` | [observability](docs/observability.md); `tests/specs/observability/` |
 | Native and framework integration | `examples/` at repository root | [native-integrations](docs/native-integrations.md); `tests/specs/native/`, `tests/specs/frameworks/` |
-| Guide, README, and `SKILL.md` snippets | fenced `boxlang` blocks | `tests/specs/docs/DocSnippetSpec.bx` parses each block and rejects `->` lambdas and space indentation |
+| Guide, README, and `SKILL.md` snippets | fenced `boxlang`, `bx`, `bxs` and `cfscript` blocks | `tests/specs/docs/DocSnippetSpec.bx` parses each block and rejects `->` lambdas and space indentation |
 
 ## Invariants to preserve
 
@@ -48,7 +48,7 @@ Paths in the implementation column are relative to `models/effect/`.
 
 - Use tabs and LF in `.bx`/`.bxm` files. Expand `finally` blocks, including single-statement cleanup.
 - Imported identifiers are reserved case-insensitively. Prefer `program`, `outcome`, and `failureCause` over locals matching imported classes.
-- Custom exception types follow `bxeffect[.<namespace>].<DescriptiveName>Exception`; namespaces describe public areas, not implementation directories. Repository-only types use `testing` or `benchmarks`. Expected error tags retain their names; see [error-model](docs/error-model.md).
+- Custom exception types follow `bxeffect[.<namespace>].<DescriptiveName>Exception`; namespaces describe public areas, not implementation directories. Repository-only types use `testing` or `benchmarks`. Example application code under `examples/` uses its own non-`bxeffect` namespace. Expected error tags retain their names; see [error-model](docs/error-model.md).
 - Static semantic APIs such as Effect and Layer are imported values, not WireBox services. Optional adapters explicitly map a runtime or application Layer.
 - Keep named `Effect::try( try: ..., catch: ... )` covered on the minimum runtime. If an `Exit` type annotation hits a parser issue, remove only that annotation.
 - Function comments describe behavior and arguments; declared return types make `@return` unnecessary.

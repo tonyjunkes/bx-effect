@@ -1,0 +1,12 @@
+import java.lang.System;
+
+/**
+ * Test-run bootstrap. The TestBox runner instantiates this descriptor before any bundle loads,
+ * so every suite run passes through the pseudo-constructor below ahead of any Derby use.
+ */
+class {
+	// Send Derby's error log into the isolated BoxLang home unless the JVM already chose a location.
+	if ( isNull( System::getProperty( "derby.stream.error.file" ) ) ) {
+		System::setProperty( "derby.stream.error.file", getBoxRuntime().getRuntimeHome().toAbsolutePath().toString() & "/derby.log" );
+	}
+}

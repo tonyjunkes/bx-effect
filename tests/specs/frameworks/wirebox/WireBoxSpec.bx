@@ -1,13 +1,12 @@
 import coldbox.system.ioc.Injector;
 import models.effect.Effect@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
-import ortus.boxlang.runtime.context.ScriptingRequestBoxContext;
-import ortus.boxlang.runtime.context.RequestBoxContext;
 import ortus.boxlang.runtime.scopes.Key;
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import tests.resources.AsyncTestSupport;
+import tests.resources.NativeRequest;
 
 class extends="testbox.system.BaseSpec" {
 	function run() {
@@ -73,18 +72,7 @@ class extends="testbox.system.BaseSpec" {
 
 	/** Executes the actual job entry point in a native request context and returns the Exit it recorded. */
 	private any function executeExampleJob() {
-		var requestContext = new ScriptingRequestBoxContext( getBoxRuntime().getRuntimeContext(), false );
 		var examplePath = new File( getDirectoryFromPath( getCurrentTemplatePath() ) & "../../../../examples/wirebox/Index.bxm" ).getCanonicalPath();
-		RequestBoxContext::setCurrent( requestContext );
-		try {
-			getBoxRuntime().executeTemplate( examplePath, requestContext );
-			return requestContext.getScopeNearby( Key::request ).effectExampleExit;
-		} finally {
-			try {
-				requestContext.shutdown();
-			} finally {
-				RequestBoxContext::removeCurrent();
-			}
-		}
+		return NativeRequest::execute( examplePath, requestContext => requestContext.getScopeNearby( Key::request ).effectExampleExit );
 	}
 }
