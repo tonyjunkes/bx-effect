@@ -60,6 +60,17 @@ loadedUser = Effect::service( CacheProvider ).flatMap( provider =>
 );
 ```
 
+When the cache is an optional enrichment, read it with `Effect::serviceOption`.
+An absent provider degrades to the loader instead of raising a wiring defect:
+
+```boxlang
+userLookup = Effect::serviceOption( CacheProvider ).flatMap( provider =>
+	provider.isPresent()
+		? Effect::sync( () => provider.get().getOrSet( "user:#userId#", () => loadUser( userId ), 60 ) )
+		: Effect::sync( () => loadUser( userId ) )
+);
+```
+
 For async lookup, use `Effect::fromBoxFuture(() => provider.getAsync(key))` and
 then `Effect::fromAttempt`. `getOrSet` returns the value directly, so it
 belongs inside a lazy `sync` with a synchronous native value loader. Native

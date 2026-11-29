@@ -159,6 +159,20 @@ class {
 	}
 
 	/**
+	 * Looks up a service at execution time and succeeds with a native Attempt: present when the tag is
+	 * bound in the current Context, empty otherwise. A missing binding is never a defect, and a service
+	 * bound to null reads as absent.
+	 *
+	 * @tag ServiceTag identifying the binding.
+	 */
+	static Effect function serviceOption( required ServiceTag tag ) {
+		return new Effect( {
+			kind : "AccessServiceOption",
+			tag : arguments.tag
+		} );
+	}
+
+	/**
 	 * Acquires a resource and registers release in the current Scope before observing pending interruption.
 	 *
 	 * @acquire Effect producing the resource; failed acquisition does not register release.
@@ -800,6 +814,20 @@ class {
 	}
 
 	/**
+	 * Runs a cleanup Effect only when the Exit's Cause contains an interruption, with onExit ordering and
+	 * cleanup-failure retention. Success, expected failure and defect outcomes skip the cleanup.
+	 *
+	 * @cleanup Effect to execute when this program is interrupted.
+	 */
+	Effect function onInterrupt( required Effect cleanup ) {
+		var cleanupEffect = arguments.cleanup;
+		return onExit( ( completedExit ) => completedExit.isFailure() && completedExit.cause().isInterrupted()
+			? cleanupEffect
+			: Effect::succeed( null )
+		);
+	}
+
+	/**
 	 * Starts a child Fiber when executed, owned by the current runtime Scope.
 	 */
 	Effect function fork() {
@@ -870,6 +898,24 @@ class {
 				duration : timeoutDuration,
 				unit : timeoutUnit
 			} ) )
+		] );
+	}
+
+	/**
+	 * Races this program against a Clock delay and reports the result as a native Attempt: present on
+	 * completion, empty on timeout. Source failures and defects keep their channels, including an
+	 * expected error that reuses the TimeoutError tag. Timeout is cooperative like timeout(), and the
+	 * source's finalizers finish before the empty Attempt is delivered. A source that succeeds with null
+	 * yields an empty Attempt because null denotes absence.
+	 *
+	 * @duration Non-negative delay or elapsed amount in the supplied unit.
+	 * @unit Time unit; defaults to milliseconds when omitted.
+	 */
+	Effect function timeoutOption( required numeric duration, string unit = "milliseconds" ) {
+		var sourceProgram = this;
+		return Effect::race( [
+			sourceProgram.map( ( value ) => attempt( value ) ),
+			Effect::sleep( arguments.duration, arguments.unit ).map( () => attempt() )
 		] );
 	}
 
