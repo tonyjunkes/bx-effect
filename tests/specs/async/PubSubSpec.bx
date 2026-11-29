@@ -1,5 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.PubSub@bxeffect;
+import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -20,7 +21,7 @@ class extends="testbox.system.BaseSpec" {
 				var producer = Effect::runFork( hub.publish( "second" ) );
 				expect( first.poll().get() ).toBe( "first" );
 				expect( second.poll().get() ).toBe( "first" );
-				producer.terminationFuture().get( 5000 );
+				AsyncTestSupport::awaitTermination( producer );
 				expect( first.poll().get() ).toBe( "second" );
 				expect( second.poll().get() ).toBe( "second" );
 				Effect::runSync( hub.shutdown() );

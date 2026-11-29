@@ -1,4 +1,3 @@
-import models.effect.Cause@bxeffect;
 import models.effect.Deferred@bxeffect;
 import models.effect.Effect@bxeffect;
 import models.effect.Queue@bxeffect;

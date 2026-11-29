@@ -7,6 +7,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.lang.IllegalArgumentException;
 import java.lang.LinkageError;
+import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -105,7 +106,7 @@ class extends="testbox.system.BaseSpec" {
 				} finally {
 					fiber.interrupt();
 				}
-				var outcome = fiber.terminationFuture().get( 5000 );
+				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
 				expect( pending.isCancelled() ).toBeTrue();

@@ -6,6 +6,7 @@ import examples.native.FetchJson;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.net.URI;
+import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 	function run() {
@@ -27,7 +28,7 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
 					fiber.interrupt();
-					expect( fiber.terminationFuture().get( 5000 ).cause().kind() ).toBe( "Interrupt" );
+					expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
 					expect( nativeRequest.get().isCancelled() ).toBeTrue();
 					expect( releases.get() ).toBe( 1 );
 				} finally {
@@ -98,7 +99,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( accepted.body.greeting ).toBe( "Hello, Grace!" );
 					expect( managed.isClosed() ).toBeTrue();
 					expect( released.getCount() ).toBe( 0 );
-					expect( rootFiber.terminationFuture().get( 5000 ).cause().kind() ).toBe( "Interrupt" );
+					expect( AsyncTestSupport::awaitTermination( rootFiber ).cause().kind() ).toBe( "Interrupt" );
 					var replacement = application.cbController.getWireBox().getInstance( "BXEffectRuntime" );
 					expect( replacement.isClosed() ).toBeFalse();
 				} finally {
