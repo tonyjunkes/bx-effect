@@ -255,7 +255,7 @@ box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json examples/
 With BoxLang MiniServer available, run the ColdBox web application:
 
 ```bash
-boxlang-miniserver --webroot . --serverHome .boxlang/framework-example --configPath tests/frameworks/boxlang.json
+boxlang-miniserver --webroot . --serverHome .boxlang/framework-example --configPath tests/boxlang.json
 ```
 
 Visit `/examples/coldbox/Index.bxm?name=Ada`. These are checkout commands; when
