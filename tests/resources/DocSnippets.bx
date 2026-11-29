@@ -3,13 +3,14 @@ import ortus.boxlang.compiler.parser.Parser;
 import ortus.boxlang.compiler.parser.BoxSourceType;
 
 /**
- * Extracts fenced `boxlang` blocks from Markdown files and reports snippets that
- * use `->` lambdas or that BoxLang's own parser rejects.
+ * Extracts fenced `boxlang`, `bx`, `bxs` and `cfscript` blocks from Markdown files
+ * and reports snippets that use `->` lambdas or that BoxLang's own parser rejects.
  */
 class {
 
 	/**
-	 * Returns every fenced `boxlang` block in a Markdown file.
+	 * Returns every fenced script block in a Markdown file. The fence language may be
+	 * followed by info-string attributes, such as ```boxlang title="example.bx".
 	 *
 	 * @markdownPath Absolute path of the Markdown file to scan.
 	 */
@@ -20,12 +21,13 @@ class {
 		for ( var index = 1; index <= lines.len(); index++ ) {
 			var line = lines[ index ];
 			if ( isNull( current ) ) {
-				var opening = reFind( "^(\s*)```boxlang\s*$", line, 1, true );
+				var opening = reFind( "^(\s*)```(boxlang|bx|bxs|cfscript)(\s.*)?$", line, 1, true );
 				if ( opening.pos[ 1 ] ) {
 					current = {
 						file: arguments.markdownPath,
 						line: index + 1,
 						indent: opening.len[ 2 ],
+						language: lCase( mid( line, opening.pos[ 3 ], opening.len[ 3 ] ) ),
 						lines: []
 					};
 				}
@@ -33,6 +35,7 @@ class {
 				blocks.append( {
 					file: current.file,
 					line: current.line,
+					language: current.language,
 					code: current.lines.toList( char( 10 ) )
 				} );
 				current = javacast( "null", "" );
@@ -62,7 +65,10 @@ class {
 			}
 		}
 
-		var parsed = new Parser().parse( arguments.block.code, BoxSourceType.BOXSCRIPT );
+		var parsed = new Parser().parse(
+			arguments.block.code,
+			arguments.block.language == "cfscript" ? BoxSourceType.CFSCRIPT : BoxSourceType.BOXSCRIPT
+		);
 		if ( !parsed.isCorrect() ) {
 			for ( var issue in parsed.getIssues() ) {
 				problems.append( markdownPath & ":" & firstLine & " does not parse: " & issue.getMessage() );

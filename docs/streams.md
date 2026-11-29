@@ -56,7 +56,7 @@ Early `take`, consumer failure, and Fiber interruption release exactly once.
 `map`, `filter`, `take`, `drop`, and `runFold` use synchronous callbacks;
 exceptions are defects. `mapEffect`, `tap`, and `runForEach` take callbacks that
 return Effects and run sequentially by default. `concat` and `flatMap` are also
-sequential. Explicit concurrent mapping is described below.
+sequential. Explicit concurrent mapping and merging are described below.
 
 ## Bounded concurrent mapping
 
@@ -113,6 +113,53 @@ concurrency, non-cooperative work can delay that boundary. Use the native
 operation's own deadlines where appropriate. Concurrency one uses the existing
 sequential path and its resource lifetime.
 
+## Merging pull-based sources
+
+`stream.merge( other )` and `Stream::mergeAll( streams, { concurrency: N } )`
+fan in independent pull-based sources. A feed endpoint can combine a paged HTTP
+API, a file reader and a JDBC cursor into one stream, and stop cleanly when the
+client takes only the first page. For example, given application functions that
+return Streams:
+
+```boxlang
+feed = Stream::mergeAll( [ apiPages( query ), fileLines( path ), auditRows( since ) ] )
+	.take( pageSize )
+	.runForEach( item => writeItem( item ) );
+
+Effect::runSync( feed );
+```
+
+Each source keeps its own order; values from different sources interleave in
+arrival order. The merged Stream ends after every source ends. `concurrency`
+limits how many sources are open at once (default: all of them); later sources
+open in declaration order as earlier ones end. It must be a positive whole number.
+
+Admission follows the same delivery-counted window as concurrent mapping, with
+`N` equal to the concurrency. Each active source has one slot, held while its
+pull runs, while its value waits for delivery, and after delivery until the next
+downstream pull. A source therefore never runs more than one value ahead, and a
+slow consumer stops all source pulls rather than building a backlog. Like
+`take(1)` after concurrent mapping, an early `take` may start up to `N` pulls but
+starts no replacement after its final value.
+
+Each source runs with the consumer's Context in its own lifetime: resources
+acquired during its pulls stay available until that source closes. The first
+source failure to complete fails the merged Stream, even past a source blocked
+earlier. A failure, an early `take`, or interruption stops admission, interrupts
+and awaits the admitted pulls, and closes every opened source before following
+work or recovery. Release failures remain in the Cause once each. Queue sources
+still own no Queue, and PubSub sources own only their subscription.
+
+Each active source waits on its own Fiber between pulls. On the default
+`io-tasks` executor those waits are cheap; on a bounded executor, keep the total
+of active sources across nested merges below the pool size (see
+[Concurrency](concurrency.md)).
+
+For push-based producers, a multi-producer Queue consumed with
+`Stream::fromQueue` already fans in without merge. Pull-based sources would each
+need a hand-written pump Fiber and Queue, with no bound on what is buffered;
+merge gives them the bounded window and the cleanup order above.
+
 ## Sequential operators
 
 `takeWhile(predicate)` excludes the first rejected value and stops further
@@ -162,5 +209,5 @@ completion. The Stream never shuts down the PubSub itself. Because pulls are
 demand-driven, a bounded PubSub naturally backpressures publishers at the
 slowest active Stream consumer.
 
-The module provides no Channel, Sink, Chunk, replay, merge, concurrent flatMap,
+The module provides no Channel, Sink, Chunk, replay, concurrent flatMap,
 dropping/sliding buffer, or Java Stream wrapper.

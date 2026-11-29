@@ -58,7 +58,7 @@ interruptMeasurement = BenchmarkSupport::measure( () => {
 	var queueSource = Queue::unbounded();
 	var blockedFiber = Effect::runFork( Stream::fromQueue( queueSource ).runDrain() );
 	blockedFiber.interrupt();
-	var interruptionExit = blockedFiber.await();
+	var interruptionExit = blockedFiber.terminationFuture().get( 30000 );
 	return interruptionExit.cause().isInterrupted();
 } );
 

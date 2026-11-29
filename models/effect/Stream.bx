@@ -3,6 +3,7 @@ import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.StreamCursor;
 import bxModules.bxEffect.models.effect.internal.ConcurrentMapCursor;
+import bxModules.bxEffect.models.effect.internal.MergeCursor;
 
 /**
  * A lazy, reusable description of effectful values consumed through
@@ -220,6 +221,34 @@ class {
 				() => subscription.unsubscribe().asVoid()
 			)
 		) );
+	}
+
+	/**
+	 * Fans in independent Streams, preserving each source's order and interleaving by arrival.
+	 * Running pulls plus delivered values awaiting the next demand stay within `concurrency`.
+	 *
+	 * @streams Stream descriptions opened lazily, in declaration order, by each consumption.
+	 * @options Optional positive whole concurrency limiting active sources (default: all of them).
+	 */
+	static Stream function mergeAll( required array streams, struct options = {} ) {
+		for ( var optionName in arguments.options ) {
+			if ( optionName != "concurrency" ) {
+				throw( type: "bxeffect.InvalidStreamOptionException", message: "Stream.mergeAll() does not support option [#optionName#]" );
+			}
+		}
+		var sources = copyArray( arguments.streams );
+		for ( var source in sources ) {
+			if ( isNull( source ) || !isObject( source ) || !structKeyExists( source, "openCursor" ) ) {
+				throw( type: "bxeffect.InvalidStreamOptionException", message: "Stream.mergeAll() requires an array of Streams" );
+			}
+		}
+		var limit = structKeyExists( arguments.options, "concurrency" ) ? arguments.options.concurrency : max( sources.len(), 1 );
+		if ( !isNumeric( limit ) || limit < 1 || limit != fix( limit ) ) {
+			throw( type: "bxeffect.InvalidConcurrencyException", message: "Stream.mergeAll() concurrency must be a positive whole number" );
+		}
+		if ( sources.len() == 0 ) { return Stream::empty(); }
+		var window = min( limit, sources.len() );
+		return new Stream( () => Effect::sync( () => new MergeCursor( sources, window ) ) );
 	}
 
 	/**
@@ -460,6 +489,15 @@ class {
 		var parts = [ this, arguments.other ];
 		var combined = new Stream( () => openConcatParts( flattenConcatParts( parts ) ) );
 		return combined.rememberConcatChildren( parts );
+	}
+
+	/**
+	 * Fans in another Stream concurrently with this one; see mergeAll for admission and cleanup.
+	 *
+	 * @other Stream consumed alongside this one.
+	 */
+	Stream function merge( required Stream other ) {
+		return Stream::mergeAll( [ this, arguments.other ] );
 	}
 
 	/**

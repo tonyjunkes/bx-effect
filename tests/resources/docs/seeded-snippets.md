@@ -30,3 +30,27 @@ program = Effect::suspend( () =>
     Effect::succeed( 1 )
 );
 ```
+
+```bx
+outer = 2;
+program = Effect::succeed( 1 ).map( value -> value + outer );
+```
+
+```bxs
+outer = 2;
+program = Effect::succeed( 1 ).map( value -> value + outer );
+```
+
+```cfscript
+outer = 2;
+program = Effect::succeed( 1 ).map( value -> value + outer );
+```
+
+```boxlang title="attributes.bx" {1}
+outer = 2;
+program = Effect::succeed( 1 ).map( value -> value + outer );
+```
+
+```bxm
+<bx:output>template fences are ignored -> and need not parse</bx:output
+```

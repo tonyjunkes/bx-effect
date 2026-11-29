@@ -231,7 +231,7 @@ class extends="testbox.system.BaseSpec" {
 				var streamProgram = Stream::fromArray( [ 1 ] ).mapEffect( value =>
 					Effect::fail( "business" ).ensuring( Effect::fail( "release" ) ), { concurrency: 2 } ).runDrain();
 				var outcome = runProgram( streamProgram.fork().flatMap( child =>
-					Effect::sync( () => AsyncTestSupport::awaitTermination( child ) ).as( "parent" ) ) );
+					Effect::fromBoxFuture( () => child.terminationFuture() ).as( "parent" ) ) );
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
 			} );
 

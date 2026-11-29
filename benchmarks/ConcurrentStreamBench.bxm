@@ -6,10 +6,10 @@ values = [];
 for ( index = 1; index <= 96; index++ ) { values.append( index ); }
 mapRow = value => Effect::sleep( value % 8 == 0 ? 60 : 3 ).as( value );
 executorName = BenchmarkSupport::executor();
-for ( scenario in [ "sequential", "batched", "ordered", "unordered" ] ) {
+for ( scenario in [ "sequential", "batched", "ordered", "unordered", "merged" ] ) {
 	program = BenchmarkSupport::streamScenario( scenario, values, mapRow, 8 ).runCollect();
 	measurement = BenchmarkSupport::measure( () => Effect::runSync( program ) );
-	if ( scenario == "unordered" ) { measurement.value.sort( "numeric" ); }
+	if ( scenario == "unordered" || scenario == "merged" ) { measurement.value.sort( "numeric" ); }
 	if ( measurement.value != values ) {
 		throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Concurrent Stream changed values or ordering" );
 	}

@@ -20,17 +20,28 @@ for ( index = 1; index <= branches; index++ ) {
 	programs.append( Effect::service( repository ).provide( shared ) );
 }
 
-measurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs ) ) );
-result = measurement.value;
+// Nested provides reuse the enclosing build from each concurrent branch.
+nestedMeasurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs ).provide( shared ) ) );
+nestedBuilds = builds.getAndSet( 0 );
+// Sibling provides each own a private build released when the branch exits.
+siblingMeasurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs ) ) );
+siblingBuilds = builds.get();
 
-if ( result.len() != branches || builds.get() != measurement.runs ) {
+if (
+	nestedMeasurement.value.len() != branches
+	|| siblingMeasurement.value.len() != branches
+	|| nestedBuilds != nestedMeasurement.runs
+	|| siblingBuilds != siblingMeasurement.runs * branches
+) {
 	throw(
 		type: "bxeffect.benchmarks.BenchmarkFailureException",
-		message: "Expected #branches# results and one shared build per run; got #result.len()# results and #builds.get()# builds"
+		message: "Expected one nested build per run and one build per sibling provide; got #nestedBuilds# nested and #siblingBuilds# sibling builds"
 	);
 }
 
 writeOutput(
-	"executor=#BenchmarkSupport::executor()# branches=#branches# runs=#measurement.runs# samples=#measurement.sampleCount# minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs#"
+	"executor=#BenchmarkSupport::executor()# branches=#branches# runs=#nestedMeasurement.runs# samples=#nestedMeasurement.sampleCount# "
+	& "nested minimumMs=#nestedMeasurement.minimumMs# medianMs=#nestedMeasurement.medianMs# builds=#nestedBuilds#; "
+	& "siblings minimumMs=#siblingMeasurement.minimumMs# medianMs=#siblingMeasurement.medianMs# builds=#siblingBuilds#"
 );
 </bx:script>

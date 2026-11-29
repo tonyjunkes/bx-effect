@@ -25,11 +25,13 @@ class extends="testbox.system.BaseSpec" {
 				) );
 				var first = Layer::merge( [ Layer::succeed( prefix, "first" ), shared ] );
 				var second = Layer::merge( [ Layer::succeed( prefix, "second" ), shared ] );
+				var readBoth = Effect::service( prefix ).zip( Effect::service( sharedTag ) );
 				for ( var concurrencyLimit in [ 1, 2 ] ) {
+					// The nested recipe reuses the enclosing shared build but writes its own prefix.
 					var values = Effect::runSync( Effect::all( [
-						Effect::service( prefix ).zip( Effect::service( sharedTag ) ).provide( first ),
-						Effect::service( prefix ).zip( Effect::service( sharedTag ) ).provide( second )
-					], { concurrency: concurrencyLimit } ) );
+						readBoth,
+						readBoth.provide( second )
+					], { concurrency: concurrencyLimit } ).provide( first ) );
 					expect( values ).toBe( [ [ "first", "shared" ], [ "second", "shared" ] ] );
 				}
 				expect( builds.get() ).toBe( 2 );
@@ -46,13 +48,13 @@ class extends="testbox.system.BaseSpec" {
 				var first = Layer::merge( [ Layer::succeed( prefix, "first" ), dependent, sameValueWriter ] );
 				var second = Layer::merge( [ Layer::succeed( prefix, "second" ), dependent ] );
 				var third = Layer::merge( [ Layer::succeed( prefix, "third" ), sameValueWriter ] );
-				var values = Effect::runSync( Effect::service( prefix ).provide( first ).flatMap( ( firstValue ) =>
+				var values = Effect::runSync( Effect::service( prefix ).flatMap( ( firstValue ) =>
 					Effect::service( prefix ).zip( Effect::service( output ) ).provide( second ).flatMap( ( secondValues ) =>
 						Effect::service( prefix ).provide( third ).map( ( thirdValue ) =>
 							[ firstValue, secondValues, thirdValue ]
 						)
 					)
-				) );
+				).provide( first ) );
 				expect( values ).toBe( [ "first", [ "second", "first" ], "first" ] );
 			} );
 
@@ -68,9 +70,9 @@ class extends="testbox.system.BaseSpec" {
 				expect( built.get( resultTag ) ).toBe( "result" );
 				var first = Layer::merge( [ Layer::succeed( inputTag, "first" ), custom ] );
 				var second = Layer::merge( [ Layer::succeed( inputTag, "second" ), custom ] );
-				expect( Effect::runSync( Effect::service( inputTag ).provide( first ).flatMap( ( firstValue ) =>
+				expect( Effect::runSync( Effect::service( inputTag ).flatMap( ( firstValue ) =>
 					Effect::service( inputTag ).provide( second ).map( ( secondValue ) => [ firstValue, secondValue ] )
-				) ) ).toBe( [ "first", "second" ] );
+				).provide( first ) ) ).toBe( [ "first", "second" ] );
 				expect( baseContext.has( resultTag ) ).toBeFalse();
 			} );
 
@@ -81,9 +83,9 @@ class extends="testbox.system.BaseSpec" {
 				var first = new Layer( ( ignored ) => Effect::succeed( explicitContext ) );
 				var firstRecipe = Layer::merge( [ first, shared ] );
 				var secondRecipe = Layer::merge( [ Layer::succeed( tagToUse, "replacement" ), shared ] );
-				var values = Effect::runSync( Effect::service( tagToUse ).provide( firstRecipe ).flatMap( ( firstValue ) =>
+				var values = Effect::runSync( Effect::service( tagToUse ).flatMap( ( firstValue ) =>
 					Effect::service( tagToUse ).provide( secondRecipe ).map( ( secondValue ) => [ firstValue, secondValue ] )
-				) );
+				).provide( firstRecipe ) );
 				expect( values ).toBe( [ "explicit", "explicit" ] );
 			} );
 
@@ -224,7 +226,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( program ) ).toBe( "bx-effect" );
 			} );
 
-			it( "memoizes one shared Layer instance within a runtime execution", () => {
+			it( "reuses an enclosing provide's build in nested provides", () => {
 				var repository = ServiceTag::of( "app/MemoizedRepository" );
 				var builds = 0;
 				var shared = Layer::effect(
@@ -235,14 +237,39 @@ class extends="testbox.system.BaseSpec" {
 					} )
 				);
 				var program = Effect::service( repository )
+					.flatMap( ( firstValue ) => Effect::service( repository )
+						.provide( shared )
+						.flatMap( ( secondValue ) => Effect::service( repository )
+							.provide( shared )
+							.map( ( thirdValue ) => [ firstValue, secondValue, thirdValue ] )
+						)
+						.provide( shared )
+					)
+					.provide( shared );
+
+				expect( Effect::runSync( program ) ).toBe( [ "repository", "repository", "repository" ] );
+				expect( builds ).toBe( 1 );
+			} );
+
+			it( "builds sequential sibling provides separately", () => {
+				var repository = ServiceTag::of( "app/SiblingRepository" );
+				var builds = 0;
+				var shared = Layer::effect(
+					repository,
+					Effect::sync( () => {
+						builds++;
+						return "repository-#builds#";
+					} )
+				);
+				var program = Effect::service( repository )
 					.provide( shared )
 					.flatMap( ( firstValue ) => Effect::service( repository )
 						.provide( shared )
 						.map( ( secondValue ) => [ firstValue, secondValue ] )
 					);
 
-				expect( Effect::runSync( program ) ).toBe( [ "repository", "repository" ] );
-				expect( builds ).toBe( 1 );
+				expect( Effect::runSync( program ) ).toBe( [ "repository-1", "repository-2" ] );
+				expect( builds ).toBe( 2 );
 			} );
 
 			it( "memoizes a shared Layer reused by Layer.merge", () => {
@@ -343,7 +370,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( layerExit.cause().defect().type ).toBe( "bxeffect.testing.LayerDefectException" );
 			} );
 
-			it( "releases a memoized scoped Layer resource once", () => {
+			it( "releases a scoped Layer resource reused by a nested provide once", () => {
 				var connection = ServiceTag::of( "app/MemoizedConnection" );
 				var releases = 0;
 				var shared = Layer::scoped(
@@ -354,17 +381,17 @@ class extends="testbox.system.BaseSpec" {
 					)
 				);
 				var program = Effect::service( connection )
-					.provide( shared )
 					.flatMap( ( firstValue ) => Effect::service( connection )
 						.provide( shared )
 						.map( ( secondValue ) => [ firstValue, secondValue ] )
-					);
+					)
+					.provide( shared );
 
 				expect( Effect::runSync( program ) ).toBe( [ "connection", "connection" ] );
 				expect( releases ).toBe( 1 );
 			} );
 
-			it( "shares one in-flight Layer build across concurrent branches", () => {
+			it( "builds concurrent sibling provides separately", () => {
 				var repository = ServiceTag::of( "app/ConcurrentMemoizedRepository" );
 				var builds = new AtomicInteger( 0 );
 				var shared = Layer::effect(
@@ -379,10 +406,10 @@ class extends="testbox.system.BaseSpec" {
 
 				expect( Effect::runSync( Effect::all( [ branch, branch ] ) ) )
 					.toBe( [ "repository", "repository" ] );
-				expect( builds.get() ).toBe( 1 );
+				expect( builds.get() ).toBe( 2 );
 			} );
 
-			it( "shares one concurrent scoped Layer acquisition and releases it once", () => {
+			it( "acquires and releases one scoped resource per concurrent sibling provide", () => {
 				var connection = ServiceTag::of( "app/ConcurrentMemoizedConnection" );
 				var acquires = new AtomicInteger( 0 );
 				var releases = new AtomicInteger( 0 );
@@ -400,8 +427,8 @@ class extends="testbox.system.BaseSpec" {
 
 				expect( Effect::runSync( Effect::all( [ branch, branch ] ) ) )
 					.toBe( [ "connection", "connection" ] );
-				expect( acquires.get() ).toBe( 1 );
-				expect( releases.get() ).toBe( 1 );
+				expect( acquires.get() ).toBe( 2 );
+				expect( releases.get() ).toBe( 2 );
 			} );
 
 			it( "aligns mixed-case and non-ASCII tag equality, hashes, and Context lookup", () => {

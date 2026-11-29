@@ -53,10 +53,10 @@ class {
 	/**
 	 * Builds the Stream mapping scenario shared by the concurrent Stream benchmarks.
 	 *
-	 * @scenario One of sequential, batched, ordered or unordered.
+	 * @scenario One of sequential, batched, ordered, unordered or merged.
 	 * @rows Input values.
 	 * @mapper Function from one value to an Effect.
-	 * @concurrency Admission width for the batched, ordered and unordered scenarios.
+	 * @concurrency Admission width for the batched, ordered, unordered and merged scenarios.
 	 */
 	static any function streamScenario(
 		required string scenario,
@@ -78,6 +78,16 @@ class {
 				return source.mapEffect( rowMapper, { concurrency: width } );
 			case "unordered":
 				return source.mapEffect( rowMapper, { concurrency: width, unordered: true } );
+			case "merged":
+				// Round-robin partitions, each mapped sequentially, fanned in through one window.
+				var partitions = [];
+				for ( var index = 1; index <= width; index++ ) { partitions.append( [] ); }
+				for ( var index = 1; index <= arguments.rows.len(); index++ ) {
+					partitions[ ( ( index - 1 ) % width ) + 1 ].append( arguments.rows[ index ] );
+				}
+				var sources = [];
+				for ( var partition in partitions ) { sources.append( Stream::fromArray( partition ).mapEffect( rowMapper ) ); }
+				return Stream::mergeAll( sources, { concurrency: width } );
 		}
 		throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Unknown Stream scenario " & arguments.scenario );
 	}

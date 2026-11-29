@@ -1,3 +1,4 @@
+import bxModules.bxEffect.models.effect.Deferred;
 import bxModules.bxEffect.models.effect.Fiber;
 import ortus.boxlang.runtime.async.BoxFuture;
 import bxModules.bxEffect.models.effect.Cause;
@@ -160,6 +161,20 @@ class {
 	}
 
 	/**
+	 * Looks up a service at execution time and succeeds with a native Attempt: present when the tag is
+	 * bound in the current Context, empty otherwise. A missing binding is never a defect, and a service
+	 * bound to null reads as absent.
+	 *
+	 * @tag ServiceTag identifying the binding.
+	 */
+	static Effect function serviceOption( required ServiceTag tag ) {
+		return new Effect( {
+			kind : "AccessServiceOption",
+			tag : arguments.tag
+		} );
+	}
+
+	/**
 	 * Acquires a resource and registers release in the current Scope before observing pending interruption.
 	 *
 	 * @acquire Effect producing the resource; failed acquisition does not register release.
@@ -180,6 +195,13 @@ class {
 	 */
 	static Effect function scoped( required Effect program ) {
 		return new Effect( { kind: "Scoped", effect: arguments.program } );
+	}
+
+	/**
+	 * Succeeds when executed with the Scope owning the current lifetime: the innermost `scoped` region or the run's root.
+	 */
+	static Effect function scope() {
+		return new Effect( { kind: "CurrentScope" } );
 	}
 
 	/**
@@ -221,9 +243,19 @@ class {
 	 * Forks internal work into an explicitly owned Scope with the current Context.
 	 * @program Child program, including its own local resource lifetime.
 	 * @ownerScope Internal owner responsible for interruption and cleanup claims.
+	 * @interruptWhenClosed Whether a Scope that no longer admits children yields an interrupted Fiber instead of a defect.
 	 */
-	static Effect function forkInScopeInstruction( required Effect program, required any ownerScope ) {
-		return new Effect( { kind: "Fork", effect: arguments.program, ownerScope: arguments.ownerScope } );
+	static Effect function forkInScopeInstruction(
+		required Effect program,
+		required any ownerScope,
+		boolean interruptWhenClosed = false
+	) {
+		return new Effect( {
+			kind : "Fork",
+			effect : arguments.program,
+			ownerScope : arguments.ownerScope,
+			interruptWhenClosed : arguments.interruptWhenClosed
+		} );
 	}
 
 	/**
@@ -332,16 +364,36 @@ class {
 	}
 
 	/**
-	 * Builds runtime-private Layer provisioning with Context restoration.
+	 * Builds runtime-private Layer provisioning that forks the memo, releases its own builds on exit, and restores Context.
 	 *
 	 * @program Effect to execute within this operation's boundary.
 	 * @layer Layer recipe participating in runtime-local build sharing.
+	 * @options Provide options; local: true ignores enclosing builds and starts from an empty memo.
 	 */
-	static Effect function provideLayerInstruction( required Effect program, required any layer ) {
+	static Effect function provideLayerInstruction(
+		required Effect program,
+		required any layer,
+		struct options = {}
+	) {
 		return new Effect( {
 			kind : "ProvideLayer",
 			effect : arguments.program,
-			layer : arguments.layer
+			layer : arguments.layer,
+			local : normalizeProvideOptions( arguments.options )
+		} );
+	}
+
+	/**
+	 * Runs a program with a runtime-private Layer memo and restores the previous memo afterward.
+	 *
+	 * @program Effect to execute within this operation's boundary.
+	 * @layerMemo Internal memo whose builds the program's provides may reuse.
+	 */
+	static Effect function useLayerMemoInstruction( required Effect program, required any layerMemo ) {
+		return new Effect( {
+			kind : "UseLayerMemo",
+			effect : arguments.program,
+			layerMemo : arguments.layerMemo
 		} );
 	}
 
@@ -799,6 +851,20 @@ class {
 	}
 
 	/**
+	 * Runs a cleanup Effect only when the Exit's Cause contains an interruption, with onExit ordering and
+	 * cleanup-failure retention. Success, expected failure and defect outcomes skip the cleanup.
+	 *
+	 * @cleanup Effect to execute when this program is interrupted.
+	 */
+	Effect function onInterrupt( required Effect cleanup ) {
+		var cleanupEffect = arguments.cleanup;
+		return onExit( ( completedExit ) => completedExit.isFailure() && completedExit.cause().isInterrupted()
+			? cleanupEffect
+			: Effect::succeed( null )
+		);
+	}
+
+	/**
 	 * Starts a child Fiber when executed, owned by the current runtime Scope.
 	 */
 	Effect function fork() {
@@ -806,6 +872,23 @@ class {
 			kind : "Fork",
 			effect : this
 		} );
+	}
+
+	/**
+	 * Starts a child Fiber when executed, admitted to the given Scope instead of the current one.
+	 * The target Scope interrupts and awaits the child before running its own finalizers.
+	 * A Scope that is closing or closed yields an already-interrupted Fiber.
+	 *
+	 * @targetScope Scope from `Effect::scope()` that owns the child's lifetime.
+	 */
+	Effect function forkIn( required any targetScope ) {
+		if ( !isObject( arguments.targetScope ) || !structKeyExists( arguments.targetScope, "forkChild" ) ) {
+			throw(
+				type: "bxeffect.InvalidScopeException",
+				message: "Effect.forkIn() requires a Scope obtained from Effect::scope()"
+			);
+		}
+		return Effect::forkInScopeInstruction( this, arguments.targetScope, true );
 	}
 
 	/**
@@ -856,16 +939,76 @@ class {
 	}
 
 	/**
+	 * Races this program against a Clock delay and reports the result as a native Attempt: present on
+	 * completion, empty on timeout. Source failures and defects keep their channels, including an
+	 * expected error that reuses the TimeoutError tag. Timeout is cooperative like timeout(), and the
+	 * source's finalizers finish before the empty Attempt is delivered. A source that succeeds with null
+	 * yields an empty Attempt because null denotes absence.
+	 *
+	 * @duration Non-negative delay or elapsed amount in the supplied unit.
+	 * @unit Time unit; defaults to milliseconds when omitted.
+	 */
+	Effect function timeoutOption( required numeric duration, string unit = "milliseconds" ) {
+		var sourceProgram = this;
+		return Effect::race( [
+			sourceProgram.map( ( value ) => attempt( value ) ),
+			Effect::sleep( arguments.duration, arguments.unit ).map( () => attempt() )
+		] );
+	}
+
+	/**
+	 * Succeeds with an Effect that runs this program at most once per run and replays its Exit to every caller.
+	 * It is an in-run memo, not a cache: it has no expiry, key or cross-run storage, and each execution of
+	 * `cached()` creates a new memo. Concurrent first callers share one in-flight run, owned by the Scope current
+	 * when `cached()` executes, so interrupting a caller never cancels the run for the others. The run uses the
+	 * Context of the caller that starts it. Use BoxCache `getOrSet` for values that must expire or outlive a run.
+	 */
+	Effect function cached() {
+		var sourceProgram = this;
+		return Effect::scope().map( ( ownerScope ) => {
+			var sharedOutcome = Deferred::make();
+			var claimed = new java.util.concurrent.atomic.AtomicBoolean( false );
+			// The fork runs this once-only election, so a caller interrupted before the fork never claims the run.
+			// The run publishes its complete Exit, cleanup marks included, and itself succeeds so the owning Scope
+			// does not retain that cleanup failure a second time. Interruption of the run still publishes.
+			var sharedRun = Effect::suspend( () => claimed.compareAndSet( false, true )
+				? sourceProgram.exit().flatMap( ( outcome ) => sharedOutcome.complete( outcome ) )
+					.onExit( ( runExit ) => runExit.isFailure() ? sharedOutcome.complete( runExit ) : Effect::succeed( null ) )
+				: Effect::succeed( null )
+			);
+			return Effect::suspend( () => {
+				if ( claimed.get() || sharedOutcome.isDone() ) {
+					return sharedOutcome.await();
+				}
+				return sharedRun.forkIn( ownerScope ).flatMap( ( runFiber ) => Effect::suspend( () => {
+					// A Scope that stopped admitting children yields an interrupted Fiber that never claims the run.
+					return runFiber.isDone() && !claimed.get()
+						? sharedOutcome.complete( runFiber.await() )
+						: Effect::succeed( null );
+				} ) ).flatMap( () => sharedOutcome.await() );
+			} );
+		} );
+	}
+
+	/**
 	 * Supplies a Context or Layer for this program and restores the previous Context afterward.
+	 * A Layer provide reuses enclosing builds, builds the rest privately, and releases them when the program exits.
 	 *
 	 * @provisioning Context or Layer supplying local service bindings.
+	 * @options Layer options; local: true builds the whole Layer subtree without reusing enclosing builds.
 	 */
-	Effect function provide( required any provisioning ) {
+	Effect function provide( required any provisioning, struct options = {} ) {
 		if ( isContext( arguments.provisioning ) ) {
+			if ( normalizeProvideOptions( arguments.options ) ) {
+				throw(
+					type: "bxeffect.InvalidProvisionException",
+					message: "Effect.provide() option [local] applies only to a Layer"
+				);
+			}
 			return provideContext( arguments.provisioning );
 		}
 		if ( isLayer( arguments.provisioning ) ) {
-			return arguments.provisioning.provide( this );
+			return arguments.provisioning.provide( this, arguments.options );
 		}
 
 		throw(
@@ -908,6 +1051,32 @@ class {
 			copiedEffects.append( suppliedEffect );
 		}
 		return copiedEffects;
+	}
+
+	/**
+	 * Validates provide options and reads whether the Layer build is local.
+	 *
+	 * @options Caller-supplied provide options.
+	 */
+	private static boolean function normalizeProvideOptions( required struct options ) {
+		for ( var optionName in arguments.options ) {
+			if ( compareNoCase( optionName, "local" ) != 0 ) {
+				throw(
+					type: "bxeffect.InvalidProvisionException",
+					message: "Effect.provide() does not support option [#optionName#]"
+				);
+			}
+		}
+		if ( !structKeyExists( arguments.options, "local" ) ) {
+			return false;
+		}
+		if ( !isBoolean( arguments.options.local ) || isNumeric( arguments.options.local ) ) {
+			throw(
+				type: "bxeffect.InvalidProvisionException",
+				message: "Effect.provide() option [local] must be a boolean"
+			);
+		}
+		return arguments.options.local;
 	}
 
 	/**
