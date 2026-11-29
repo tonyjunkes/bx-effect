@@ -1,27 +1,90 @@
 import bxModules.bxEffect.models.effect.Exit;
 
 /**
- * Runtime-private Layer build coordination shared by a Scope owner and its
- * child Fibers. A successful build stays memoized; a failed build is delivered
- * to current waiters and then removed so a later provision can retry.
+ * Runtime-private Layer build coordination for one owning lifetime: a provide,
+ * a local Scope, or a runtime. A forked memo reads completed and in-flight
+ * builds from its ancestors but records its own builds privately, so sibling
+ * forks never observe each other. Child Fibers sharing one memo share its
+ * in-flight builds. A successful build stays memoized until the owner closes
+ * the memo; a failed build is delivered to current waiters and then removed so
+ * a later provision can retry.
  */
 class {
 
 	variables.outcomes = new java.util.concurrent.ConcurrentHashMap();
+	variables.parentMemo = null;
+	variables.closed = new java.util.concurrent.atomic.AtomicBoolean( false );
 
 	/**
-	 * Atomically elects one builder and shares its future with concurrent requests.
+	 * Creates a root memo or a fork that can read an ancestor's builds.
+	 *
+	 * @parentMemo Optional enclosing memo whose builds this fork may reuse; null creates a root memo.
+	 */
+	LayerMemo function init( any parentMemo = null ) {
+		variables.parentMemo = arguments.parentMemo;
+		return this;
+	}
+
+	/**
+	 * Creates a child memo that reuses this memo's builds without writing back to it.
+	 */
+	LayerMemo function fork() {
+		return new LayerMemo( this );
+	}
+
+	/**
+	 * Reuses an open ancestor's or this memo's build, or atomically elects one builder in this memo.
 	 *
 	 * @layerId Stable Layer identity used as the memo key.
 	 */
 	struct function begin( required string layerId ) {
+		var ancestor = variables.parentMemo;
+		while ( !isNull( ancestor ) ) {
+			var inheritedFuture = ancestor.entry( arguments.layerId );
+			if ( !isNull( inheritedFuture ) ) {
+				return { owner: false, outcomeFuture: inheritedFuture };
+			}
+			ancestor = ancestor.parent();
+		}
 		var proposedFuture = futureNew();
+		if ( variables.closed.get() ) {
+			// A Fiber outliving this owner builds without publishing into a released memo.
+			return { owner: true, outcomeFuture: proposedFuture };
+		}
 		// putIfAbsent elects one owner without serializing unrelated Layer builds.
 		var existingFuture = variables.outcomes.putIfAbsent( arguments.layerId, proposedFuture );
 		return {
 			owner : isNull( existingFuture ),
 			outcomeFuture : isNull( existingFuture ) ? proposedFuture : existingFuture
 		};
+	}
+
+	/**
+	 * Reads this memo's current entry for one Layer; closed memos expose none.
+	 *
+	 * @layerId Stable Layer identity used as the memo key.
+	 */
+	any function entry( required string layerId ) {
+		if ( variables.closed.get() ) {
+			return null;
+		}
+		return variables.outcomes.get( arguments.layerId );
+	}
+
+	/**
+	 * Reads the enclosing memo, or null for a root memo.
+	 */
+	any function parent() {
+		return variables.parentMemo;
+	}
+
+	/**
+	 * Stops exposing this memo's builds before its owner releases their services.
+	 */
+	LayerMemo function close() {
+		variables.closed.set( true );
+		variables.outcomes.clear();
+		return this;
 	}
 
 	/**

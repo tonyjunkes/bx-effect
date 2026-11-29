@@ -116,8 +116,10 @@ Context on every exit. Missing services are wiring defects. `Layer::effect`
 builds from an Effect. `Layer::scoped` is its resource-producing alias: pass an
 Effect that registers release with `acquireRelease`; it adds no release itself.
 `Layer::merge` builds in declaration order, allowing later recipes to consume
-earlier services. Reusing a Layer instance within one Scope shares its build;
-separate runtime runs build independently.
+earlier services. Each `provide` reuses builds of enclosing provides and
+releases its own builds when the program exits; sibling provides build
+separately. `provide( layer, { local: true } )` and `Layer::fresh( layer )`
+rebuild. Separate runtime runs build independently.
 
 For services shared across requests or jobs, use an explicitly owned runtime.
 Using `GreetingLive` and `greet` above:

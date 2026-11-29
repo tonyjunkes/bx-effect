@@ -18,8 +18,10 @@ import java.util.ArrayDeque;
  *
  * Each root execution owns a Scope and Layer memo. Child interpreters inherit
  * Context values and share their enclosing Scope and memo. Scoped instructions
- * introduce local ownership; each owner shuts down children before draining
- * finalizers. Observer callbacks are diagnostic-only.
+ * introduce local ownership with a fresh memo. Each Layer provide forks the
+ * memo and owns a local Scope for its builds, released when the provided
+ * program exits. Each owner shuts down children before draining finalizers.
+ * Observer callbacks are diagnostic-only.
  */
 class {
 
@@ -281,6 +283,20 @@ class {
 						runtimeContext = successFrame.context;
 						break;
 					}
+					if ( successFrame.kind == "RestoreMemo" ) {
+						runtimeLayerMemo = successFrame.layerMemo;
+						break;
+					}
+					if ( successFrame.kind == "CloseProvide" ) {
+						var provideExit = closeProvide( Exit::success( current.value ), successFrame, arguments.controlState, interruptionObserved );
+						runtimeScope = successFrame.scope;
+						runtimeLayerMemo = successFrame.layerMemo;
+						runtimeContext = successFrame.context;
+						current = provideExit.isSuccess()
+							? { kind: "Succeed", value: provideExit.value() }
+							: haltInstruction( provideExit.cause() );
+						break;
+					}
 					if ( successFrame.kind == "CloseLocalScope" ) {
 						var localExit = closeLocalScope( Exit::success( current.value ), runtimeScope, arguments.controlState, interruptionObserved );
 						runtimeScope = successFrame.scope;
@@ -319,10 +335,9 @@ class {
 							break;
 						}
 						if ( successFrame.kind == "ProvideLayer" ) {
-							continuations.addLast( {
-								kind : "RestoreContext",
-								context : runtimeContext
-							} );
+							// The provide's Scope owns only its builds; the provided program
+							// keeps the enclosing owner. CloseProvide restores the Context.
+							runtimeScope = successFrame.scope;
 							runtimeContext = runtimeContext.merge( current.value );
 							current = successFrame.effect.instructionNode();
 							break;
@@ -429,6 +444,23 @@ class {
 						}
 						if ( failureFrame.kind == "RestoreContext" ) {
 							runtimeContext = failureFrame.context;
+							continue;
+						}
+						if ( failureFrame.kind == "RestoreMemo" ) {
+							runtimeLayerMemo = failureFrame.layerMemo;
+							continue;
+						}
+						if ( failureFrame.kind == "CloseProvide" ) {
+							var failedProvideExit = closeProvide( Exit::failure( current.cause ), failureFrame, arguments.controlState, interruptionObserved );
+							runtimeScope = failureFrame.scope;
+							runtimeLayerMemo = failureFrame.layerMemo;
+							runtimeContext = failureFrame.context;
+							current = haltInstruction( failedProvideExit.cause() );
+							// As for local Scopes, acknowledge interruption delivered by closure.
+							if ( !interruptionObserved && !isNull( arguments.controlState )
+								&& arguments.controlState.isInterrupted() && current.cause.isInterrupted() ) {
+								interruptionObserved = true;
+							}
 							continue;
 						}
 						if ( failureFrame.kind == "CloseLocalScope" ) {
@@ -834,10 +866,25 @@ class {
 
 					case "ProvideLayer":
 						try {
+							// Each provide forks the memo: it reuses enclosing builds, keeps
+							// its own private, and releases them through its own Scope.
+							var provideMemo = current.local ? new LayerMemo() : runtimeLayerMemo.fork();
+							var provideScope = runtimeScope.openLocalScope();
+							continuations.addLast( {
+								kind : "CloseProvide",
+								provideScope : provideScope,
+								provideMemo : provideMemo,
+								scope : runtimeScope,
+								layerMemo : runtimeLayerMemo,
+								context : runtimeContext
+							} );
 							continuations.addLast( {
 								kind : "ProvideLayer",
-								effect : current.effect
+								effect : current.effect,
+								scope : runtimeScope
 							} );
+							runtimeScope = provideScope;
+							runtimeLayerMemo = provideMemo;
 							current = Effect::buildLayerInstruction(
 								current.layer,
 								Context::empty()
@@ -849,6 +896,16 @@ class {
 
 					case "BuildLayer":
 						try {
+							if ( structKeyExists( current.layer, "isFresh" ) && current.layer.isFresh() ) {
+								// A fresh Layer bypasses every enclosing build, including its own.
+								continuations.addLast( {
+									kind : "RestoreMemo",
+									layerMemo : runtimeLayerMemo
+								} );
+								runtimeLayerMemo = new LayerMemo();
+								current = current.layer.build( current.baseContext ).instructionNode();
+								break;
+							}
 							var layerIdentity = current.layer.identity();
 							var layerBuild = runtimeLayerMemo.begin( layerIdentity );
 							if ( layerBuild.owner ) {
@@ -891,6 +948,15 @@ class {
 							}
 						}
 						break;
+
+				case "UseLayerMemo":
+					continuations.addLast( {
+						kind : "RestoreMemo",
+						layerMemo : runtimeLayerMemo
+					} );
+					runtimeLayerMemo = current.layerMemo;
+					current = current.effect.instructionNode();
+					break;
 
 				case "Scoped":
 					try {
@@ -1104,6 +1170,8 @@ class {
 		return frameKind == "RegisterFinalizer"
 			|| frameKind == "RegisterUseFinalizer"
 			|| frameKind == "CloseLocalScope"
+			|| frameKind == "CloseProvide"
+			|| frameKind == "RestoreMemo"
 			|| frameKind == "RestoreContext";
 	}
 
@@ -1238,6 +1306,29 @@ class {
 			return Exit::failure( Cause::sequential( Cause::interrupt( arguments.controlState.fiberId() ), completedExit.cause() ) );
 		}
 		return completedExit;
+	}
+
+	/**
+	 * Hides a provide's builds from later reuse, then stops its build children and releases its services in LIFO order.
+	 *
+	 * @initialExit Outcome of the provided program, or of a failed build.
+	 * @frame CloseProvide continuation holding the provide's Scope and memo.
+	 * @controlState Optional Fiber control whose pending interruption must retain cleanup failures.
+	 * @interruptionObserved Whether the interpreter already delivered this Fiber's interruption to user code.
+	 */
+	private any function closeProvide(
+		required any initialExit,
+		required struct frame,
+		any controlState = null,
+		boolean interruptionObserved = false
+	) {
+		arguments.frame.provideMemo.close();
+		return closeLocalScope(
+			arguments.initialExit,
+			arguments.frame.provideScope,
+			arguments.controlState,
+			arguments.interruptionObserved
+		);
 	}
 
 	/**

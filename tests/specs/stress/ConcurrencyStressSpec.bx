@@ -3,6 +3,7 @@ import models.effect.PubSub@bxeffect;
 import models.effect.Queue@bxeffect;
 import models.effect.Deferred@bxeffect;
 import models.effect.SynchronizedRef@bxeffect;
+import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import java.util.concurrent.CountDownLatch;
@@ -50,7 +51,7 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
-			it( "shares a gated Layer build and one root release across contending branches", () => {
+			it( "shares a gated in-flight Layer build and one root release across contending branches", () => {
 				for ( var iteration = 1; iteration <= 12; iteration++ ) {
 					var tag = ServiceTag::of( "stress/shared" );
 					var builds = new AtomicInteger();
@@ -63,7 +64,9 @@ class extends="testbox.system.BaseSpec" {
 						Effect::fromBoxFuture( () => { builds.incrementAndGet(); entered.countDown(); return pending; } ),
 						( resource ) => Effect::sync( () => releases.incrementAndGet() ) ) );
 					var branch = Effect::sync( () => { workers.add( java.lang.Thread::currentThread() ); ready.countDown(); } )
-						.flatMap( () => Effect::service( tag ).provide( shared ) );
+						// Root-level build requests contend in one memo; sibling provides would build privately.
+						.flatMap( () => Layer::merge( [ shared ] ).build( Context::empty() ) )
+						.map( ( builtContext ) => builtContext.get( tag ) );
 					var branches = [];
 					for ( var index = 1; index <= 16; index++ ) { branches.append( branch ); }
 					var fiber = Effect::runFork( Effect::all( branches ) );

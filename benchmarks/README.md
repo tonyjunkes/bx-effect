@@ -16,7 +16,7 @@ and sample counts, and every benchmark prints the executor the runtime resolved.
 | `ConcurrencyBench.bxm` | 1, 8, 64 and 256 delayed branches under unbounded `all`, with elapsed time checked against the delay | Fibers, executor |
 | `ConcurrentStreamBench.bxm` | Sequential, grouped-`forEach`, ordered and unordered `mapEffect` over 96 skewed delayed rows at concurrency 8, checking values and the ordering contract | Streams |
 | `ContextScopeBench.bxm` | 100,000 Context lookups; 10,000 `provideService` boundaries; 10,000 acquire/release finalizers | Context, Scope |
-| `LayerRuntimeBench.bxm` | 128 branches sharing one Layer build per run | Layers |
+| `LayerRuntimeBench.bxm` | 128 concurrent branches with nested provides reusing one enclosing build per run, and 128 sibling provides building one copy each | Layers |
 | `ManagedRuntimeBench.bxm` | 128 `ManagedRuntime` boundaries per sample, with one application Layer build and release | ManagedRuntime |
 | `NativeStreamBench.bxm` | The same four mapping scenarios over 256 native 64 KiB file reads; a stalled first item while windows of 8, 32 and 128 fill, checking exact admission, a full drain of 2,048 reads, and indicative heap readings | Streams |
 | `StreamBench.bxm` | `mapEffect(...).take(1)` calling its mapper once; 100,000-value mapping; 10,000 repeated pulls; Queue consumption; early interruption; 2,000-way `concat` construction; an indicative retained-memory reading | Streams |
