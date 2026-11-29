@@ -1,0 +1,184 @@
+import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Ref;
+import bxModules.bxEffect.models.effect.Semaphore;
+
+/**
+ * A Ref whose writes are serialised by one interruptible Semaphore permit.
+ *
+ * Plain updates keep Ref's semantics, while the Effect-returning updates run
+ * their Effect once, inside the permit. A failed, defective, or interrupted
+ * update leaves the value unchanged and releases the permit. Reads do not wait.
+ */
+class {
+
+	variables.ref = null;
+	variables.writeLock = null;
+
+	/**
+	 * Allocates the backing Ref and its one-permit Semaphore.
+	 *
+	 * @initial Initial stored value; may be null.
+	 */
+	SynchronizedRef function init( any initial ) {
+		variables.ref = new Ref( isNull( arguments.initial ) ? null : arguments.initial );
+		variables.writeLock = Semaphore::make( 1 );
+		return this;
+	}
+
+	/**
+	 * Describes allocating a new SynchronizedRef; each execution creates an independent cell.
+	 *
+	 * @initial Initial stored value; may be null.
+	 */
+	static Effect function make( any initial ) {
+		var initialValue = isNull( arguments.initial ) ? null : arguments.initial;
+		return Effect::sync( () => new SynchronizedRef( initialValue ) );
+	}
+
+	/**
+	 * Describes reading the current value without waiting for writers.
+	 */
+	Effect function get() {
+		return variables.ref.get();
+	}
+
+	/**
+	 * Describes replacing the value once the write permit is held.
+	 *
+	 * @value Replacement value; may be null.
+	 */
+	Effect function set( any value ) {
+		return locked( variables.ref.set( isNull( arguments.value ) ? null : arguments.value ) );
+	}
+
+	/**
+	 * Describes replacing the value and returning the previous one.
+	 *
+	 * @value Replacement value; may be null.
+	 */
+	Effect function getAndSet( any value ) {
+		return locked( variables.ref.getAndSet( isNull( arguments.value ) ? null : arguments.value ) );
+	}
+
+	/**
+	 * Describes updating the value with a pure function once the write permit is held.
+	 *
+	 * @updater Pure function receiving the current value and returning the next one.
+	 */
+	Effect function update( required function updater ) {
+		return locked( variables.ref.update( arguments.updater ) );
+	}
+
+	/**
+	 * Describes updating the value and returning the previous one.
+	 *
+	 * @updater Pure function receiving the current value and returning the next one.
+	 */
+	Effect function getAndUpdate( required function updater ) {
+		return locked( variables.ref.getAndUpdate( arguments.updater ) );
+	}
+
+	/**
+	 * Describes updating the value and returning the next one.
+	 *
+	 * @updater Pure function receiving the current value and returning the next one.
+	 */
+	Effect function updateAndGet( required function updater ) {
+		return locked( variables.ref.updateAndGet( arguments.updater ) );
+	}
+
+	/**
+	 * Describes computing a result and the next value from the current one.
+	 *
+	 * @modifier Pure function receiving the current value and returning [ result, next ].
+	 */
+	Effect function modify( required function modifier ) {
+		return locked( variables.ref.modify( arguments.modifier ) );
+	}
+
+	/**
+	 * Describes replacing the value with the outcome of an Effect run inside the write permit.
+	 *
+	 * @updater Function receiving the current value and returning an Effect of the next value.
+	 */
+	Effect function updateEffect( required function updater ) {
+		return transition( arguments.updater, ( current, next ) => [ null, next ] );
+	}
+
+	/**
+	 * Describes an Effect-based update that returns the previous value.
+	 *
+	 * @updater Function receiving the current value and returning an Effect of the next value.
+	 */
+	Effect function getAndUpdateEffect( required function updater ) {
+		return transition( arguments.updater, ( current, next ) => [ current, next ] );
+	}
+
+	/**
+	 * Describes an Effect-based update that returns the next value.
+	 *
+	 * @updater Function receiving the current value and returning an Effect of the next value.
+	 */
+	Effect function updateAndGetEffect( required function updater ) {
+		return transition( arguments.updater, ( current, next ) => [ next, next ] );
+	}
+
+	/**
+	 * Describes computing [ result, next ] with an Effect run inside the write permit.
+	 *
+	 * @modifier Function receiving the current value and returning an Effect of [ result, next ].
+	 */
+	Effect function modifyEffect( required function modifier ) {
+		return transition( arguments.modifier, ( current, outcome ) => {
+			if ( isNull( arguments.outcome ) || !isArray( arguments.outcome ) || arguments.outcome.len() != 2 ) {
+				throw(
+					type: "bxeffect.InvalidRefModificationException",
+					message: "Ref modify functions must return [ result, next ]"
+				);
+			}
+			return arguments.outcome;
+		} );
+	}
+
+	/**
+	 * Reports whether a writer currently holds the write permit.
+	 */
+	boolean function isLocked() {
+		return variables.writeLock.availablePermits() == 0;
+	}
+
+	/**
+	 * Exposes the backing native AtomicReference for interop and inspection.
+	 */
+	any function atomicReference() {
+		return variables.ref.atomicReference();
+	}
+
+	/**
+	 * Runs an Effect-producing step inside the write permit and stores its next value on success.
+	 *
+	 * @step Function receiving the current value and returning an Effect.
+	 * @shape Function mapping the current value and step outcome to [ result, next ].
+	 */
+	private Effect function transition( required function step, required function shape ) {
+		var backingRef = variables.ref;
+		var stepFunction = arguments.step;
+		var shapeFunction = arguments.shape;
+		return locked(
+			backingRef.get().flatMap( ( current ) => stepFunction( current ).flatMap( ( outcome ) => {
+				var shaped = shapeFunction( current, outcome );
+				return backingRef.set( shaped[ 2 ] ).map( () => shaped[ 1 ] );
+			} ) )
+		);
+	}
+
+	/**
+	 * Wraps a program in the one-permit write lock.
+	 *
+	 * @program Effect to serialise.
+	 */
+	private Effect function locked( required Effect program ) {
+		return variables.writeLock.withPermit( arguments.program );
+	}
+
+}
