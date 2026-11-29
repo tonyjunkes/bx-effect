@@ -748,12 +748,17 @@ class {
 						var childLayerMemo = interruptWhenClosed
 							? ownerLayerMemo( childScope, runtimeScope, runtimeLayerMemo, continuations )
 							: runtimeLayerMemo;
-						var childFiber = childScope.forkChild( () => runForkWithContext(
+						var startChild = () => runForkWithContext(
 							childProgram,
 							childContext,
 							childScope,
 							childLayerMemo
-						) );
+						);
+						var childAdmission = structKeyExists( current, "admitChild" ) ? current.admitChild : null;
+						// An admission callback starts and tracks the child under the Scope lock.
+						var childFiber = isNull( childAdmission )
+							? childScope.forkChild( startChild )
+							: childScope.forkChild( () => childAdmission( startChild ) );
 						current = {
 							kind : "Succeed",
 							value : childFiber

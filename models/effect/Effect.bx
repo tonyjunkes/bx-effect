@@ -228,18 +228,24 @@ class {
 	 * @program Child program, including its own local resource lifetime.
 	 * @ownerScope Internal owner responsible for interruption and cleanup claims.
 	 * @interruptWhenClosed Whether a Scope that no longer admits children yields an interrupted Fiber instead of a defect.
+	 * @admitChild Optional callback receiving the child starter; it starts, tracks, and returns the child inside Scope admission.
 	 */
 	static Effect function forkInScopeInstruction(
 		required Effect program,
 		required any ownerScope,
-		boolean interruptWhenClosed = false
+		boolean interruptWhenClosed = false,
+		any admitChild = null
 	) {
-		return new Effect( {
+		var instruction = {
 			kind : "Fork",
 			effect : arguments.program,
 			ownerScope : arguments.ownerScope,
 			interruptWhenClosed : arguments.interruptWhenClosed
-		} );
+		};
+		if ( !isNull( arguments.admitChild ) ) {
+			instruction.admitChild = arguments.admitChild;
+		}
+		return new Effect( instruction );
 	}
 
 	/**
