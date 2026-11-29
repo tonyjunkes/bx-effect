@@ -28,11 +28,67 @@ program = Effect::fail( { _tag: "UserNotFound", id: userId } )
 	.catchTag( "UserNotFound", error => Effect::succeed( anonymousUser ) );
 ```
 
-`catchAll` handles only expected failures. Use `catchCause` when deliberately
-handling a full failure tree. `Cause` preserves `Fail`, `Die`, `Interrupt`, and
-sequential/parallel composition. `Cause::mapFailures( mapper )` transforms
-only expected errors and preserves the original defect/interruption tree.
-`Exit` is either a success value or a Cause.
+`Cause` preserves `Fail`, `Die`, `Interrupt`, and sequential/parallel
+composition. `Cause::mapFailures( mapper )` transforms only expected errors and
+preserves the original defect/interruption tree. `Exit` is either a success
+value or a Cause.
+
+### Typed recovery
+
+`catchAll`, `catchIf`, `catchTag`, `catchTags`, `orElse`, `tapError`, `retry`,
+and `Stream.catchAll` follow one rule:
+
+- A Cause that contains any `Die` skips the handler and propagates unchanged.
+  Its expected failures stay `Fail`. Effect 4 converts them to defects instead;
+  BX Effect keeps every channel.
+- A Cause that contains a failure retained from cleanup (`hasCleanup()`) also
+  skips the handler and propagates unchanged, so a failed finalizer, release,
+  loser, child-shutdown, Stream-cursor, or concurrent-mapper cleanup is never
+  discarded. That includes a Cause that is only a retained cleanup failure,
+  such as a successful body followed by a failed release.
+- Otherwise the handler receives the first primary `Fail` in left-to-right
+  order. Other primary failures and interruptions in that Cause are consumed
+  with it, so failures accumulated by `all( effects, { mode: "accumulate" } )`
+  and a failure alongside an interruption are recoverable. `catchIf`,
+  `catchTag`, and `catchTags` test only that first failure; when it does not
+  match, the Cause propagates unchanged.
+- A Cause that only holds interruptions is never handled.
+- Recovery acts on the Cause value. It never clears the running Fiber's own
+  pending interruption: when a handler consumes it, the interruption still takes
+  effect at the next check.
+- `tapError` observes the same first failure and re-emits the unchanged Cause.
+- `retry` retries the Causes the rule would handle, including `Fail` plus
+  `Interrupt`; exhausted retries end with that `Fail` alone. A Cause with a
+  defect or a retained cleanup failure is not retried.
+- `mapError` maps every `Fail`, primary and cleanup, in place through
+  `Cause::mapFailures`, keeping defects, interruptions, cleanup marks, and
+  order.
+
+`catchCause` remains the explicit way to handle a complete Cause, including
+defects, interruption, and retained cleanup failures.
+
+A ColdBox handler can validate every field, answer 400 with the first expected
+failure, and still let a failed resource release reach the framework error
+handler instead of answering 400:
+
+```boxlang
+signup = Effect::all( [
+	validateName( rc.name ),
+	validateEmail( rc.email )
+], { mode: "accumulate" } )
+	.flatMap( fields => saveSignup( fields ) )
+	.map( saved => { status: 201, body: saved } )
+	.catchAll( failure => Effect::succeed( { status: 400, body: failure } ) );
+
+response = Effect::runSync( Effect::scoped( signup ) );
+```
+
+If the database connection behind `saveSignup` fails to release, the Cause
+holds a retained cleanup failure, `catchAll` skips it, and `runSync` throws for
+the framework error handler. To return every accumulated message, handle the
+complete Cause and read `cause.failures()`, checking `cause.hasCleanup()` and
+`cause.isDefect()` first. BoxLang try/catch sees one exception and has no typed
+channel; `catchCause` and Exit inspection are the native-style alternative.
 
 ### Inspecting a Cause
 

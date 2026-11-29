@@ -186,8 +186,10 @@ Repeated `concat` builds an immutable description graph in constant work per
 append. Each consumer flattens it iteratively once, and still opens sources
 one at a time, closing the previous cursor before opening the next.
 
-`catchAll` recovers a pure expected failure only. Use `catchCause` when recovery
-deliberately includes defects, interruption, or composite Causes. `provide`
+`catchAll` follows the [typed recovery rule](error-model.md#typed-recovery): it
+replaces the Stream after the first primary expected failure of a Cause with no
+defect and no retained cleanup failure. Use `catchCause` when recovery
+deliberately includes defects, interruption, or retained cleanup. `provide`
 keeps services visible during source acquisition, every pull, and release.
 
 ## Queue and PubSub bridges

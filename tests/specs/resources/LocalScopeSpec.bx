@@ -73,10 +73,12 @@ class extends="testbox.system.BaseSpec" {
 				expect( outcome.cause().kind() ).toBe( "Sequential" );
 			} );
 
-			it( "turns successful work into cleanup failure and permits outer recovery", () => {
+			it( "turns successful work into cleanup failure and permits explicit outer recovery", () => {
 				var program = Effect::scoped( Effect::acquireRelease( Effect::succeed( 1 ), ( value ) => Effect::fail( "release" ) ) );
 				expect( Effect::runSyncExit( program ).cause().error() ).toBe( "release" );
-				var recovered = Effect::runFork( program.catchAll( ( error ) => Effect::succeed( error ) ) );
+				var skipped = Effect::runSyncExit( program.catchAll( ( error ) => Effect::succeed( error ) ) );
+				expect( skipped.cause().reasons().map( ( reason ) => reason.error() & ":" & reason.isCleanup() ) ).toBe( [ "release:true" ] );
+				var recovered = Effect::runFork( program.catchCause( ( failureCause ) => Effect::succeed( failureCause.failures()[ 1 ] ) ) );
 				expect( AsyncTestSupport::awaitTermination( recovered ).value() ).toBe( "release" );
 				expect( recovered.hasCleanupFailure() ).toBeFalse();
 			} );
@@ -216,7 +218,7 @@ class extends="testbox.system.BaseSpec" {
 				var runtime = new EffectRuntime( { clock: clock } );
 				var program = Effect::scoped( Effect::acquireRelease( Effect::succeed( "resource" ), ( value ) => Effect::fail( "cleanup" ) )
 					.flatMap( ( ignored ) => Effect::sleep( 100 ).catchCause( ( failureCause ) => Effect::succeed( "recovered" ) ) ) )
-					.catchAll( ( error ) => Effect::succeed( error ) );
+					.catchCause( ( failureCause ) => Effect::succeed( failureCause.failures()[ 1 ] ) );
 				var rootFiber = runtime.runFork( program );
 				try { AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 ); }
 				finally {

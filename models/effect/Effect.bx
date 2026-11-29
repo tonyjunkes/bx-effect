@@ -7,6 +7,7 @@ import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Result;
 import bxModules.bxEffect.models.effect.context.Context;
 import bxModules.bxEffect.models.effect.context.ServiceTag;
+import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.ErrorTagResolver;
 import bxModules.bxEffect.models.effect.Schedule;
 
@@ -567,6 +568,27 @@ class {
 	}
 
 	/**
+	 * Builds a typed-recovery fold whose handler may consume interruption leaves without clearing the running Fiber's pending interruption.
+	 *
+	 * @program Effect whose failure Cause is offered to the handler.
+	 * @onFailure Callback receiving the complete Cause and returning the recovery or propagation Effect.
+	 * @onSuccess Callback receiving the success value and returning the next Effect.
+	 */
+	static Effect function typedRecoveryInstruction(
+		required Effect program,
+		required function onFailure,
+		function onSuccess = ( value ) => Effect::succeed( value )
+	) {
+		return new Effect( {
+			kind : "FoldCause",
+			effect : arguments.program,
+			onFailure : arguments.onFailure,
+			onSuccess : arguments.onSuccess,
+			typedRecovery : true
+		} );
+	}
+
+	/**
 	 * Transforms a success value lazily; callback exceptions become defects.
 	 *
 	 * @mapper Callback receiving a success value and returning its replacement.
@@ -604,19 +626,25 @@ class {
 	}
 
 	/**
-	 * Observes an expected failure without recovering it.
+	 * Observes the first primary expected failure under the typed recovery rule, then re-emits the unchanged Cause.
 	 *
-	 * @handler Callback receiving the expected error and returning an observation Effect.
+	 * @handler Callback receiving the first primary expected error and returning an observation Effect.
 	 */
 	Effect function tapError( required function handler ) {
 		var errorHandler = arguments.handler;
-		return catchAll( ( error ) => Effect::suspend( () => errorHandler( error ) )
-			.foldCause(
-				( handlerCause ) => Effect::haltInstruction(
-					Cause::sequential( Cause::fail( error ), handlerCause )
-				),
-				( ignored ) => Effect::fail( error )
-			)
+		return foldCause(
+			( failureCause ) => {
+				var recoverable = CauseRecovery::recoverableFailure( failureCause );
+				if ( !recoverable.isPresent() ) {
+					return Effect::haltInstruction( failureCause );
+				}
+				var observedError = recoverable.get().error();
+				return Effect::suspend( () => errorHandler( observedError ) ).foldCause(
+					( handlerCause ) => Effect::haltInstruction( Cause::sequential( failureCause, handlerCause ) ),
+					( ignored ) => Effect::haltInstruction( failureCause )
+				);
+			},
+			( value ) => Effect::succeed( value )
 		);
 	}
 
@@ -715,47 +743,39 @@ class {
 	}
 
 	/**
-	 * Recovers only a single Fail Cause; composite Causes, defects, and interruption pass through.
+	 * Recovers the first primary expected failure; a Cause with a defect, a retained cleanup failure, or only interruption propagates unchanged.
 	 *
-	 * @handler Callback receiving the single expected error and returning a recovery Effect.
+	 * @handler Callback receiving the first primary expected error and returning a recovery Effect.
 	 */
 	Effect function catchAll( required function handler ) {
-		var errorHandler = arguments.handler;
+		return recoverFirstFailure( ( ignored ) => true, arguments.handler );
+	}
+
+	/**
+	 * Transforms every expected error in place, primary and cleanup, keeping defects, interruptions, cleanup marks, and order.
+	 *
+	 * @mapper Callback receiving each expected error and returning its replacement.
+	 */
+	Effect function mapError( required function mapper ) {
+		var errorMapper = arguments.mapper;
 		return foldCause(
-			( effectCause ) => effectCause.kind() == "Fail"
-				? errorHandler( effectCause.error() )
-				: Effect::haltInstruction( effectCause ),
+			( failureCause ) => Effect::haltInstruction( failureCause.mapFailures( errorMapper ) ),
 			( value ) => Effect::succeed( value )
 		);
 	}
 
 	/**
-	 * Transforms a single expected error; all other Causes pass through.
+	 * Recovers the first primary expected failure only when its predicate is true; otherwise the Cause propagates unchanged.
 	 *
-	 * @mapper Callback receiving a single expected error and returning its replacement.
-	 */
-	Effect function mapError( required function mapper ) {
-		var errorMapper = arguments.mapper;
-		return catchAll( ( error ) => Effect::fail( errorMapper( error ) ) );
-	}
-
-	/**
-	 * Recovers a single expected error only when its predicate is true.
-	 *
-	 * @predicate Callback receiving the expected error and returning whether to recover it.
+	 * @predicate Callback receiving the first primary expected error and returning whether to recover it.
 	 * @handler Callback receiving the matching expected error and returning a recovery Effect.
 	 */
 	Effect function catchIf( required function predicate, required function handler ) {
-		var shouldCatch = arguments.predicate;
-		var errorHandler = arguments.handler;
-		return catchAll( ( error ) => shouldCatch( error )
-			? errorHandler( error )
-			: Effect::fail( error )
-		);
+		return recoverFirstFailure( arguments.predicate, arguments.handler );
 	}
 
 	/**
-	 * Recovers a single expected error matching the centralized tag convention.
+	 * Recovers the first primary expected failure when it matches the centralized tag convention.
 	 *
 	 * @tag Expected error tag matched using ErrorTagResolver.
 	 * @handler Callback receiving the matching expected error and returning a recovery Effect.
@@ -769,28 +789,44 @@ class {
 	}
 
 	/**
-	 * Recovers one expected tagged failure through a copied native handler table.
+	 * Recovers the first primary expected failure through a copied native handler table keyed by its tag.
 	 *
 	 * @handlers Tag-to-recovery callbacks receiving the matching expected error.
 	 */
 	Effect function catchTags( required struct handlers ) {
 		var tagHandlers = arguments.handlers.copy();
-		return catchAll( ( error ) => {
-			var errorTag = ErrorTagResolver::resolve( error );
-			return !isNull( errorTag ) && structKeyExists( tagHandlers, errorTag )
-				? tagHandlers[ errorTag ]( error )
-				: Effect::fail( error );
-		} );
+		return recoverFirstFailure(
+			( error ) => structKeyExists( tagHandlers, ErrorTagResolver::resolve( error ) ),
+			( error ) => tagHandlers[ ErrorTagResolver::resolve( error ) ]( error )
+		);
 	}
 
 	/**
-	 * Runs the fallback only for a single expected failure.
+	 * Runs the fallback when typed recovery would handle the Cause; other Causes propagate unchanged.
 	 *
 	 * @fallback Effect executed only after an expected failure.
 	 */
 	Effect function orElse( required Effect fallback ) {
 		var fallbackEffect = arguments.fallback;
 		return catchAll( ( ignored ) => fallbackEffect );
+	}
+
+	/**
+	 * Applies the typed recovery rule, handing the first primary expected failure to the handler when the predicate accepts it.
+	 *
+	 * @predicate Callback receiving the first primary expected error and returning whether to recover it.
+	 * @handler Callback receiving the accepted expected error and returning a recovery Effect.
+	 */
+	private Effect function recoverFirstFailure( required function predicate, required function handler ) {
+		var shouldRecover = arguments.predicate;
+		var errorHandler = arguments.handler;
+		return Effect::typedRecoveryInstruction( this, ( failureCause ) => {
+			var recoverable = CauseRecovery::recoverableFailure( failureCause );
+			if ( recoverable.isPresent() && shouldRecover( recoverable.get().error() ) ) {
+				return errorHandler( recoverable.get().error() );
+			}
+			return Effect::haltInstruction( failureCause );
+		} );
 	}
 
 	/**
@@ -886,7 +922,7 @@ class {
 	}
 
 	/**
-	 * Re-executes only single expected failures according to a Schedule.
+	 * Re-executes the first primary expected failure according to a Schedule; a Cause typed recovery would skip is not retried.
 	 *
 	 * @policy Schedule-compatible object or shorthand struct with a times count.
 	 */

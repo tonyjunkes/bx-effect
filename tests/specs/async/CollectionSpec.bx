@@ -208,8 +208,11 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "does not resurrect recovered cleanup or duplicate accumulated cleanup", () => {
-				var recovered = Effect::succeed( 1 ).ensuring( Effect::fail( "handled" ) ).catchAll( () => Effect::succeed( 2 ) );
+				var cleanupOnly = Effect::succeed( 1 ).ensuring( Effect::fail( "handled" ) );
+				var recovered = cleanupOnly.catchCause( () => Effect::succeed( 2 ) );
 				expect( Effect::runSync( Effect::all( [ recovered ] ) ) ).toBe( [ 2 ] );
+				expect( Effect::runSyncExit( Effect::all( [ cleanupOnly.catchAll( () => Effect::succeed( 2 ) ) ] ) ).cause().failures() )
+					.toBe( [ "handled" ] );
 				var combined = Effect::all( [ Effect::succeed( 1 ).ensuring( Effect::fail( "once" ) ), Effect::fail( "business" ) ], { mode: "accumulate" } );
 				expect( Effect::runSyncExit( combined ).cause().failures() ).toBe( [ "once", "business" ] );
 				expect( Effect::runSync( combined.catchCause( () => Effect::succeed( "handled" ) ) ) ).toBe( "handled" );

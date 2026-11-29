@@ -177,7 +177,10 @@ cap, while `maxDelay` after `addDelay` caps the sum. See the
 [Retry-After recipe](native-integrations.md#honoring-retry-after) for the full
 HTTP flow.
 
-`retry` only retries expected failures; defects remain defects. `repeat`
+`retry` follows the [typed recovery rule](error-model.md#typed-recovery): it
+retries the first primary expected failure, including one alongside an
+interruption, and never a Cause with a defect or a retained cleanup failure;
+defects remain defects. `repeat`
 continues after success and returns the final successful value. `timeout` fails
 with `{ _tag: "TimeoutError", duration, unit }` and requests interruption for
 the losing fiber. Delays use the runtime Clock; the default live Clock delegates

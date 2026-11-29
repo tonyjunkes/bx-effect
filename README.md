@@ -90,9 +90,10 @@ println( Effect::runSync( program ) ); // Guest
 ```
 
 The `_tag` field identifies an error for `catchTag`. Use `Effect::fail()` to
-report an expected error directly, or `catchAll` to recover from any expected
-error. Exceptions thrown by `sync`, transformations, or handlers are **defects**;
-`catchAll` and `catchTag` do not recover them. `catchCause` explicitly handles the
+report an expected error directly, or `catchAll` to recover from the first
+expected error. Exceptions thrown by `sync`, transformations, or handlers are
+**defects**; `catchAll` and `catchTag` do not recover a failure that holds one,
+or a failure retained from failed cleanup. `catchCause` explicitly handles the
 complete failure, including defects and interruption.
 
 Add `.retry( Schedule::recurs( 3 ) )` before recovery to allow up to three retries

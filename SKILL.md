@@ -78,7 +78,10 @@ if ( outcome.isSuccess() ) {
 }
 ```
 
-`catchAll` and `catchTag` recover pure expected failures only. Exceptions from
+`catchAll`, `catchTag`, and the other typed-recovery operators handle the first
+primary expected failure of a Cause that holds no defect and no retained cleanup
+failure; any other Cause, such as a failed release after success, propagates
+unchanged. `mapError` maps every expected failure in place. Exceptions from
 `sync`, transformations, and handlers remain defects; cancellation remains
 interruption. Use `catchCause` only when deliberately handling the full Cause,
 and `Effect::failCause(failureCause)` to re-emit it without losing information.
