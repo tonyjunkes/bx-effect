@@ -62,7 +62,8 @@ this path at concurrency 1 and creates no child Fibers; `concurrency: "unbounded
 or an integer above 1 opts into them. Input order determines results and
 accumulated Causes regardless of concurrency.
 
-Use `Effect::all`, `race`, or `firstSuccessOf` for concurrent programs. Branches
+Use `Effect::all` with a `concurrency` option, `race`, `raceAll`, or `raceFirst`
+for concurrent programs. Branches
 inherit the caller's Context and are owned by its Scope; `forkIn` targets an
 enclosing Scope instead (see [resources](resources.md#forking-into-an-outer-scope)).
 `forkDetach` starts a Fiber that no Scope of the run owns. It inherits the
@@ -132,16 +133,74 @@ returns every failure in a deterministic parallel `Cause` in input order.
 Accumulation does not request sibling interruption merely because one branch
 fails.
 
-Both fail-fast `all` and a successful `firstSuccessOf` request interruption of
-running losers and wait for their interpreters to terminate before returning.
-A losing branch's Scope still runs its finalizers exactly once; interruption
-remains best effort for arbitrary user code.
+Fail-fast `all` and every race request interruption of running losers and wait
+for their interpreters to terminate before returning. A losing branch's Scope
+still runs its finalizers exactly once; interruption remains best effort for
+arbitrary user code.
 
-`race` returns the first completed success or failure, requests interruption
-for unfinished losers, and waits for their interpreters to terminate.
-`firstSuccessOf` keeps waiting after failures and
-returns the first success; if every branch fails, it returns a parallel Cause
-containing all branch failures in input order.
+### Racing and fallbacks
+
+The racing family follows Effect 4. Each constructor rejects an empty array
+when the value is built, with its own exception type:
+`bxeffect.EmptyRaceException`, `bxeffect.EmptyRaceAllException`,
+`bxeffect.EmptyRaceFirstException`, and `bxeffect.EmptyFirstSuccessException`.
+
+| Constructor | Runs | Resolves with | When nothing succeeds |
+| --- | --- | --- | --- |
+| `race` / `raceAll` | Concurrently, as child Fibers | The first success | A parallel Cause of every failure in input order |
+| `raceFirst` | Concurrently, as child Fibers | The first completion, success or failure | The first completion's Cause |
+| `firstSuccessOf` | Sequentially, in the current interpreter | The first success | The last alternative's Cause |
+
+`race` and `raceAll` are the same operation under both Effect 4 names. A
+contender that fails or dies before another succeeds does not win; once one
+succeeds, the others are interrupted and awaited, including their finalizers.
+Hedge a read across a primary and a replica datasource so that a replica that
+fails fast does not decide the request:
+
+```boxlang
+rows = Effect::race( [
+	queryOrders( "primary", customerId ),
+	queryOrders( "replica", customerId )
+] );
+```
+
+`raceFirst` is the earlier `race`: the first branch to complete wins, whether it
+succeeds or fails. Race a unit of work against a client-disconnect signal so the
+disconnect stops the work and runs its finalizers:
+
+```boxlang
+disconnected = Deferred::make();
+response = Effect::raceFirst( [
+	buildReport( reportId ),
+	disconnected.await().flatMap( () => Effect::fail( { _tag: "ClientDisconnected" } ) )
+] );
+```
+
+`timeout` and `timeoutOption` are first-completion races of the program against
+a Clock delay.
+
+`firstSuccessOf` is a sequence of fallbacks, not a race. It runs each
+alternative to completion in the current Fiber, with no child Fibers, and stops
+at the first success without running later alternatives. Each step is an
+`orElse` and follows the typed recovery rule (see
+[error model](error-model.md#typed-recovery)): only a Cause that typed recovery
+would handle moves on to the next alternative. A defect, an interruption, or a
+retained cleanup failure stops the sequence and propagates unchanged. A
+read-through lookup tries the primary datasource, then BoxCache, then a paid
+HTTP source, and the later sources never run once an earlier one succeeds:
+
+```boxlang
+product = Effect::firstSuccessOf( [
+	loadProductFromDatabase( productId ),
+	loadProductFromCache( productId ),
+	fetchProductFromVendor( productId )
+] );
+```
+
+The native alternative for a first-completion race is `asyncAny`, which returns
+the first future to complete but does not interrupt or await the losers or run
+their finalizers. BoxFuture has no sequential fallback combinator; an `orElse`
+chain gives the same binary fallback that `firstSuccessOf` folds over an array.
 
 Use `forEach` to map a BoxLang array to Effects. The mapper is lazy, output
 order follows input order, and it runs sequentially by default. Supply the same
@@ -159,11 +218,13 @@ array. Input descriptions are still finite and eager; use Stream for pull-based
 input. Prefer a bounded concurrency limit to control active child work. Larger
 collections consume notifications without repeatedly scanning the active set.
 
-Failed loser cleanup is retained by `race`, `firstSuccessOf`, and fail-fast
-`all`, in sequence after the primary outcome, and its leaves report
+Failed loser cleanup is retained by `race`, `raceAll`, `raceFirst`, and
+fail-fast `all`, in sequence after the primary outcome, and its leaves report
 `isCleanup()` (see [error model](error-model.md#inspecting-a-cause)). A successful winner can therefore
 produce a failure when a loser cannot release its resources. Ordinary loser
-errors and interruption alone do not replace a successful winner. Root shutdown
+errors and interruption alone do not replace a successful winner. Typed recovery
+does not discard the retained failure. A `firstSuccessOf` alternative whose
+release fails stops the sequence with that cleanup failure. Root shutdown
 also retains cleanup failures from unjoined children; see [resources](resources.md).
 
 ## Deferred

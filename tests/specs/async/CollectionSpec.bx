@@ -342,11 +342,11 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
-			it( "returns the first completed branch and cancels the admitted loser", () => {
+			it( "raceFirst returns the first completed branch and cancels the admitted loser", () => {
 				var entered = new CountDownLatch( 2 );
 				var fast = futureNew();
 				var slow = futureNew();
-				var fiber = Effect::runFork( Effect::race( [
+				var fiber = Effect::runFork( Effect::raceFirst( [
 					Effect::fromBoxFuture( () => { entered.countDown(); return slow; } ),
 					Effect::fromBoxFuture( () => { entered.countDown(); return fast; } )
 				] ) );
@@ -361,12 +361,12 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
-			it( "lets the first completed failed race branch win", () => {
+			it( "raceFirst lets the first completed failed branch win", () => {
 				var slow = Effect::fromBoxFuture( () => futureNew( () => {
 					sleep( 100 );
 					return "late";
 				} ) );
-				var exit = Effect::runSyncExit( Effect::race( [
+				var exit = Effect::runSyncExit( Effect::raceFirst( [
 					Effect::fail( "winner" ),
 					slow
 				] ) );
@@ -375,28 +375,31 @@ class extends="testbox.system.BaseSpec" {
 				expect( exit.cause().error() ).toBe( "winner" );
 			} );
 
-			it( "rejects empty races at construction", () => {
+			it( "rejects empty racing arrays at construction with one exception type per constructor", () => {
 				expect( () => Effect::race( [] ) ).toThrow( type: "bxeffect.EmptyRaceException" );
+				expect( () => Effect::raceAll( [] ) ).toThrow( type: "bxeffect.EmptyRaceAllException" );
+				expect( () => Effect::raceFirst( [] ) ).toThrow( type: "bxeffect.EmptyRaceFirstException" );
+				expect( () => Effect::firstSuccessOf( [] ) ).toThrow( type: "bxeffect.EmptyFirstSuccessException" );
 			} );
 
-			it( "retains a race loser's expected cleanup failure without its interruption", () => {
+			it( "raceFirst retains a loser's expected cleanup failure without its interruption", () => {
 				var ready = Deferred::make();
 				var loser = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
 					.ensuring( Effect::fail( "release" ) );
-				var outcome = Effect::runSyncExit( Effect::race( [ loser, ready.await().as( "winner" ) ] ) );
+				var outcome = Effect::runSyncExit( Effect::raceFirst( [ loser, ready.await().as( "winner" ) ] ) );
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
 				expect( outcome.cause().isInterrupted() ).toBeFalse();
 			} );
 
-			it( "preserves nested aggregate cleanup once at the outer ownership boundary", () => {
+			it( "raceFirst preserves nested aggregate cleanup once at the outer ownership boundary", () => {
 				var ready = Deferred::make();
 				var inner = Effect::all( [ ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) ).ensuring( Effect::fail( "inner-release" ) ) ] );
-				var outcome = Effect::runSyncExit( Effect::race( [ inner, ready.await().as( "winner" ) ] ) );
+				var outcome = Effect::runSyncExit( Effect::raceFirst( [ inner, ready.await().as( "winner" ) ] ) );
 				expect( outcome.cause().failures() ).toBe( [ "inner-release" ] );
 				expect( outcome.cause().isInterrupted() ).toBeFalse();
 			} );
 
-			it( "keeps instruction cancellation from interrupting cleanup waits", () => {
+			it( "raceFirst keeps instruction cancellation from interrupting cleanup waits", () => {
 				var ready = Deferred::make();
 				var queueSource = Queue::unbounded();
 				var releases = new java.util.concurrent.atomic.AtomicInteger( 0 );
@@ -406,16 +409,16 @@ class extends="testbox.system.BaseSpec" {
 						return releases.incrementAndGet();
 					} )
 				);
-				expect( Effect::runSync( Effect::race( [ loser, ready.await().as( "winner" ) ] ) ) ).toBe( "winner" );
+				expect( Effect::runSync( Effect::raceFirst( [ loser, ready.await().as( "winner" ) ] ) ) ).toBe( "winner" );
 				expect( releases.get() ).toBe( 1 );
 			} );
 
-			it( "waits past failures until firstSuccessOf receives a success", () => {
+			it( "raceAll waits past failures until it receives a success", () => {
 				var failed = new CountDownLatch( 1 );
 				var pending = futureNew();
 				var earlyFailure = Effect::fail( "bad" ).onExit( outcome => Effect::sync( () => failed.countDown() ) );
 				var laterSuccess = Effect::fromBoxFuture( () => pending );
-				var fiber = Effect::runFork( Effect::firstSuccessOf( [ earlyFailure, laterSuccess ] ) );
+				var fiber = Effect::runFork( Effect::raceAll( [ earlyFailure, laterSuccess ] ) );
 				try {
 					expect( failed.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
 					pending.complete( "winner" );
@@ -426,8 +429,8 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
-			it( "returns a failure when firstSuccessOf has no successful branch", () => {
-				var exit = Effect::runSyncExit( Effect::firstSuccessOf( [
+			it( "raceAll returns a failure when no branch succeeds", () => {
+				var exit = Effect::runSyncExit( Effect::raceAll( [
 					Effect::fail( "first" ),
 					Effect::fail( "second" )
 				] ) );
@@ -438,11 +441,9 @@ class extends="testbox.system.BaseSpec" {
 				expect( errors.len() ).toBe( 2 );
 				expect( listFindNoCase( "first,second", errors[ 1 ] ) > 0 ).toBeTrue();
 				expect( listFindNoCase( "first,second", errors[ 2 ] ) > 0 ).toBeTrue();
-				expect( () => Effect::firstSuccessOf( [] ) )
-					.toThrow( type: "bxeffect.EmptyFirstSuccessException" );
 			} );
 
-			it( "interrupts and finalizes firstSuccessOf losers after a success", () => {
+			it( "raceAll interrupts and finalizes losers after a success", () => {
 				var slowStarted = Deferred::make();
 				var slowGate = Deferred::make();
 				var releases = new AtomicInteger( 0 );
@@ -454,25 +455,25 @@ class extends="testbox.system.BaseSpec" {
 				);
 				var winner = slowStarted.await().as( "winner" );
 
-				expect( Effect::runSync( Effect::firstSuccessOf( [ slow, winner ] ) ) )
+				expect( Effect::runSync( Effect::raceAll( [ slow, winner ] ) ) )
 					.toBe( "winner" );
 				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
 				expect( releases.get() ).toBe( 1 );
 			} );
 
-			it( "retains a first-success loser's cleanup defect", () => {
+			it( "raceAll retains a loser's cleanup defect", () => {
 				var ready = Deferred::make();
 				var loser = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
 					.ensuring( Effect::die( "release-defect" ) );
-				var outcome = Effect::runSyncExit( Effect::firstSuccessOf( [ loser, ready.await().as( "winner" ) ] ) );
+				var outcome = Effect::runSyncExit( Effect::raceAll( [ loser, ready.await().as( "winner" ) ] ) );
 				expect( outcome.cause().defects() ).toBe( [ "release-defect" ] );
 				expect( outcome.cause().isInterrupted() ).toBeFalse();
 			} );
 
-			it( "keeps earlier first-success cleanup while excluding the losing business error", () => {
+			it( "raceAll keeps earlier cleanup while excluding the losing business error", () => {
 				var ready = Deferred::make();
 				var loser = Effect::fail( "business" ).ensuring( ready.succeed( true ).flatMap( () => Effect::fail( "release" ) ) );
-				var outcome = Effect::runSyncExit( Effect::firstSuccessOf( [ loser, ready.await().flatMap( () => Effect::sleep( 5 ) ).as( "winner" ) ] ) );
+				var outcome = Effect::runSyncExit( Effect::raceAll( [ loser, ready.await().flatMap( () => Effect::sleep( 5 ) ).as( "winner" ) ] ) );
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
 			} );
 
@@ -480,13 +481,225 @@ class extends="testbox.system.BaseSpec" {
 				var operators = [
 					( programs ) => Effect::all( programs, { concurrency: "unbounded" } ),
 					( programs ) => Effect::race( programs ),
-					( programs ) => Effect::firstSuccessOf( programs )
+					( programs ) => Effect::raceAll( programs ),
+					( programs ) => Effect::raceFirst( programs )
 				];
 				for ( var compose in operators ) {
 					assertConcurrentInterruption( compose );
 				}
 			} );
 
+
+		describe( "Effect::race and Effect::raceAll first success", () => {
+
+			it( "resolves with the first success when a failure completes first", () => {
+				for ( var compose in firstSuccessRacers() ) {
+					var failed = Deferred::make();
+					var outcome = Effect::runSyncExit( compose( [
+						Effect::fail( "fast-failure" ).ensuring( failed.succeed( true ) ),
+						failed.await().as( "winner" )
+					] ) );
+
+					expect( outcome.isSuccess() ).toBeTrue();
+					expect( outcome.value() ).toBe( "winner" );
+				}
+			} );
+
+			it( "fails with a parallel Cause of every failure in input order when every contender fails", () => {
+				for ( var compose in firstSuccessRacers() ) {
+					var secondFailed = Deferred::make();
+					var outcome = Effect::runSyncExit( compose( [
+						secondFailed.await().flatMap( () => Effect::fail( "first" ) ),
+						Effect::fail( "second" ).ensuring( secondFailed.succeed( true ) )
+					] ) );
+
+					expect( outcome.cause().kind() ).toBe( "Parallel" );
+					expect( outcome.cause().failures() ).toBe( [ "first", "second" ] );
+				}
+			} );
+
+			it( "lets a later success win over a defect and keeps defects when nothing succeeds", () => {
+				for ( var compose in firstSuccessRacers() ) {
+					var died = Deferred::make();
+					expect( Effect::runSync( compose( [
+						Effect::die( "boom" ).ensuring( died.succeed( true ) ),
+						died.await().as( "winner" )
+					] ) ) ).toBe( "winner" );
+
+					var outcome = Effect::runSyncExit( compose( [ Effect::die( "boom" ), Effect::fail( "expected" ) ] ) );
+					expect( outcome.cause().defects() ).toBe( [ "boom" ] );
+					expect( outcome.cause().failures() ).toBe( [ "expected" ] );
+				}
+			} );
+
+			it( "interrupts and awaits a pending loser's finalizers after the winner succeeds", () => {
+				for ( var compose in firstSuccessRacers() ) {
+					var loserStarted = Deferred::make();
+					var releases = new AtomicInteger( 0 );
+					var loser = Effect::acquireRelease(
+						Effect::succeed( "resource" ),
+						( ignored ) => Effect::sync( () => releases.incrementAndGet() )
+					).flatMap( () => loserStarted.succeed( true ).flatMap( () => Deferred::make().await() ) );
+
+					expect( Effect::runSync( compose( [ loser, loserStarted.await().as( "winner" ) ] ) ) ).toBe( "winner" );
+					expect( releases.get() ).toBe( 1 );
+				}
+			} );
+
+			it( "keeps a loser's failed release after a success and typed recovery does not discard it", () => {
+				for ( var compose in firstSuccessRacers() ) {
+					var ready = Deferred::make();
+					var loser = ready.succeed( true ).flatMap( () => Deferred::make().await() ).ensuring( Effect::fail( "release" ) );
+					var outcome = Effect::runSyncExit( compose( [ loser, ready.await().as( "winner" ) ] )
+						.catchAll( ( ignored ) => Effect::succeed( "recovered" ) ) );
+
+					expect( outcome.isFailure() ).toBeTrue();
+					expect( outcome.cause().failures() ).toBe( [ "release" ] );
+					expect( outcome.cause().reasons()[ 1 ].isCleanup() ).toBeTrue();
+				}
+			} );
+
+			it( "is lazy, inherits the caller Context and reruns with fresh state", () => {
+				var tag = ServiceTag::of( "collection/raceService" );
+				for ( var compose in firstSuccessRacers() ) {
+					var calls = new AtomicInteger( 0 );
+					var program = compose( [
+						Effect::sync( () => calls.incrementAndGet() ).flatMap( () => Effect::fail( "miss" ) ),
+						Effect::service( tag )
+					] ).provideService( tag, "provided" );
+
+					expect( calls.get() ).toBe( 0 );
+					expect( Effect::runSync( program ) ).toBe( "provided" );
+					expect( Effect::runSync( program ) ).toBe( "provided" );
+					expect( calls.get() ).toBe( 2 );
+				}
+			} );
+
+		} );
+
+		describe( "Effect::firstSuccessOf sequential fallbacks", () => {
+
+			it( "stops at the first success without evaluating later alternatives", () => {
+				var calls = { first: new AtomicInteger( 0 ), second: new AtomicInteger( 0 ), third: new AtomicInteger( 0 ) };
+				var program = Effect::firstSuccessOf( [
+					Effect::sync( () => calls.first.incrementAndGet() ).flatMap( () => Effect::fail( "miss" ) ),
+					Effect::sync( () => calls.second.incrementAndGet() ).as( "second" ),
+					Effect::suspend( () => {
+						calls.third.incrementAndGet();
+						return Effect::succeed( "third" );
+					} )
+				] );
+
+				expect( calls.first.get() + calls.second.get() + calls.third.get() ).toBe( 0 );
+				expect( Effect::runSync( program ) ).toBe( "second" );
+				expect( Effect::runSync( program ) ).toBe( "second" );
+				expect( [ calls.first.get(), calls.second.get(), calls.third.get() ] ).toBe( [ 2, 2, 0 ] );
+			} );
+
+			it( "runs alternatives one at a time with no overlap and no child Fibers", () => {
+				var log = [];
+				var fiberStarts = [];
+				var runtime = new EffectRuntime( {
+					observer : ( eventName, details ) => {
+						if ( eventName == "fiber:started" ) { fiberStarts.append( details.fiberId ); }
+					}
+				} );
+				var program = Effect::firstSuccessOf( [
+					timedBranch( "a", log ).flatMap( () => Effect::fail( "a" ) ),
+					timedBranch( "b", log ).flatMap( () => Effect::fail( "b" ) ),
+					timedBranch( "c", log )
+				] );
+
+				expect( runtime.runSync( program ) ).toBe( "c" );
+				expect( log ).toBe( [ "start:a", "end:a", "start:b", "end:b", "start:c", "end:c" ] );
+				expect( fiberStarts ).toBe( [] );
+			} );
+
+			it( "fails with the last alternative's Cause when every alternative fails", () => {
+				var outcome = Effect::runSyncExit( Effect::firstSuccessOf( [
+					Effect::fail( "first" ),
+					Effect::fail( "second" ),
+					Effect::fail( "last" )
+				] ) );
+
+				expect( outcome.cause().kind() ).toBe( "Fail" );
+				expect( outcome.cause().failures() ).toBe( [ "last" ] );
+			} );
+
+			it( "stops the sequence at a defect without running later alternatives", () => {
+				var laterCalls = new AtomicInteger( 0 );
+				var outcome = Effect::runSyncExit( Effect::firstSuccessOf( [
+					Effect::die( "boom" ),
+					Effect::sync( () => laterCalls.incrementAndGet() )
+				] ) );
+
+				expect( outcome.cause().defects() ).toBe( [ "boom" ] );
+				expect( laterCalls.get() ).toBe( 0 );
+			} );
+
+			it( "stops at a retained cleanup failure and keeps it through typed recovery", () => {
+				var laterCalls = new AtomicInteger( 0 );
+				var outcome = Effect::runSyncExit( Effect::firstSuccessOf( [
+					Effect::fail( "business" ).ensuring( Effect::fail( "release" ) ),
+					Effect::sync( () => laterCalls.incrementAndGet() )
+				] ).catchAll( ( ignored ) => Effect::succeed( "recovered" ) ) );
+
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.cause().failures() ).toBe( [ "business", "release" ] );
+				expect( outcome.cause().reasons()[ 2 ].isCleanup() ).toBeTrue();
+				expect( laterCalls.get() ).toBe( 0 );
+			} );
+
+			it( "restores Context and releases an alternative's resources before the next starts", () => {
+				var tag = ServiceTag::of( "collection/fallbackService" );
+				var releases = new AtomicInteger( 0 );
+				var failing = Effect::acquireRelease(
+					Effect::succeed( "resource" ),
+					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
+				).flatMap( () => Effect::service( tag ) )
+					.flatMap( ( service ) => Effect::fail( service ) )
+					.provideService( tag, "inner" );
+				var fallback = Effect::service( tag ).map( ( service ) => service & ":" & releases.get() );
+				var program = Effect::firstSuccessOf( [ Effect::scoped( failing ), fallback ] ).provideService( tag, "outer" );
+
+				expect( Effect::runSync( program ) ).toBe( "outer:1" );
+			} );
+
+			it( "stops before the next alternative when the Fiber is interrupted", () => {
+				var firstStarted = Deferred::make();
+				var releases = new AtomicInteger( 0 );
+				var laterCalls = new AtomicInteger( 0 );
+				var first = Effect::acquireRelease(
+					Effect::succeed( "resource" ),
+					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
+				).flatMap( () => firstStarted.succeed( true ).flatMap( () => Deferred::make().await() ) );
+				var fiber = Effect::runFork( Effect::firstSuccessOf( [
+					first,
+					Effect::sync( () => laterCalls.incrementAndGet() )
+				] ) );
+
+				Effect::runSync( firstStarted.await() );
+				fiber.interrupt();
+				var outcome = fiber.await();
+				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
+
+				expect( outcome.cause().kind() ).toBe( "Interrupt" );
+				expect( laterCalls.get() ).toBe( 0 );
+				expect( releases.get() ).toBe( 1 );
+			} );
+
+			it( "is stack-safe across a large number of failing alternatives", () => {
+				var depth = 10000;
+				var alternatives = [];
+				for ( var index = 1; index <= depth; index++ ) {
+					alternatives.append( Effect::fail( index ) );
+				}
+				alternatives.append( Effect::sync( () => "done" ) );
+
+				expect( Effect::runSync( Effect::firstSuccessOf( alternatives ) ) ).toBe( "done" );
+			} );
+
+		} );
 
 		describe( "Effect::all sequential default", () => {
 
@@ -647,6 +860,14 @@ class extends="testbox.system.BaseSpec" {
 
 		} );
 		} );
+	}
+
+	/** The two first-success racers, which share one contract. */
+	private array function firstSuccessRacers() {
+		return [
+			( programs ) => Effect::race( programs ),
+			( programs ) => Effect::raceAll( programs )
+		];
 	}
 
 	private function boundedBranch( required numeric branchValue, required struct counters ) {

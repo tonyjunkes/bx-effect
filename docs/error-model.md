@@ -99,7 +99,8 @@ leaves in left-to-right order. The tree and its accessors are unchanged;
 When cleanup fails after a primary outcome, BX Effect retains the cleanup
 failure in sequence after it. Each such leaf reports `isCleanup()`, and
 `cause.hasCleanup()` reports whether any leaf does. This covers finalizers,
-releases, losers of `race`, `firstSuccessOf`, and fail-fast `all`, unjoined
+releases, losers of `race`, `raceAll`, `raceFirst`, and fail-fast `all`, a
+`firstSuccessOf` alternative whose release fails, unjoined
 children at shutdown, ManagedRuntime builds and close, Stream cursor close, and
 concurrent `mapEffect` cleanup. The mark never changes `kind()`, the tree, or
 the values from `failures()` and `defects()`. It survives `mapFailures`,

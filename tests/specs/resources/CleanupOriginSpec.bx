@@ -72,17 +72,31 @@ class extends="testbox.system.BaseSpec" {
 				expect( describeReasons( outcome.cause() ) ).toBe( [ "Die:defect:primary", "Fail:release:cleanup" ] );
 			} );
 
-			it( "marks loser cleanup retained by race, firstSuccessOf, and fail-fast all", () => {
+			it( "marks loser cleanup retained by race, raceAll, raceFirst, and fail-fast all", () => {
 				var raceOutcome = runWithLoser( ( winner, loser ) => Effect::race( [ loser, winner.as( "winner" ) ] ) );
-				var firstSuccessOutcome = runWithLoser( ( winner, loser ) => Effect::firstSuccessOf( [ loser, winner.as( "winner" ) ] ) );
+				var raceAllOutcome = runWithLoser( ( winner, loser ) => Effect::raceAll( [ loser, winner.as( "winner" ) ] ) );
+				var raceFirstOutcome = runWithLoser( ( winner, loser ) => Effect::raceFirst( [ loser, winner.as( "winner" ) ] ) );
 				var allOutcome = runWithLoser( ( winner, loser ) => Effect::all(
 					[ loser, winner.flatMap( () => Effect::fail( "primary" ) ) ],
 					{ concurrency: 2 }
 				) );
 
 				expect( describeReasons( raceOutcome.cause() ) ).toBe( [ "Fail:loser-release:cleanup" ] );
-				expect( describeReasons( firstSuccessOutcome.cause() ) ).toBe( [ "Fail:loser-release:cleanup" ] );
+				expect( describeReasons( raceAllOutcome.cause() ) ).toBe( [ "Fail:loser-release:cleanup" ] );
+				expect( describeReasons( raceFirstOutcome.cause() ) ).toBe( [ "Fail:loser-release:cleanup" ] );
 				expect( describeReasons( allOutcome.cause() ) ).toBe( [ "Fail:primary:primary", "Fail:loser-release:cleanup" ] );
+			} );
+
+			it( "marks a firstSuccessOf alternative's failed release, which stops the fallbacks", () => {
+				var outcome = Effect::runSyncExit( Effect::firstSuccessOf( [
+					Effect::scoped( Effect::acquireRelease(
+						Effect::succeed( "resource" ),
+						( resource ) => Effect::fail( "alternative-release" )
+					).flatMap( () => Effect::fail( "miss" ) ) ),
+					Effect::succeed( "fallback" )
+				] ).catchAll( ( ignored ) => Effect::succeed( "recovered" ) ) );
+
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:miss:primary", "Fail:alternative-release:cleanup" ] );
 			} );
 
 			it( "marks an unjoined child's failed release at root shutdown", () => {

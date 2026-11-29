@@ -199,6 +199,11 @@ no child Fibers; set `concurrency` (an integer or `"unbounded"`) to run branches
 in parallel. Both default to fail-fast. Explicit `accumulate` waits for all
 branches and combines Causes in input order. Set a concurrency limit for I/O.
 Use `fromBoxFuture(() => nativeAsyncCall())` to keep future creation lazy.
+`race` (alias `raceAll`) resolves with the first success and fails only when
+every contender fails; `raceFirst` resolves with the first completion. Both
+interrupt and await losers, including finalizers. `firstSuccessOf` is not a
+race: it tries alternatives sequentially as `orElse` fallbacks, never runs one
+after a success, and stops at a defect or a retained cleanup failure.
 Fibers are owned by their Scope; interruption is best effort, and cleanup is
 awaited before their owning lifetime ends.
 

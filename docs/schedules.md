@@ -186,7 +186,8 @@ with `{ _tag: "TimeoutError", duration, unit }` and requests interruption for
 the losing fiber. Delays use the runtime Clock; the default live Clock delegates
 to BoxFuture's native delayed executor.
 
-`timeoutOption( duration, unit )` is the same race, but reports the deadline as
+`timeout` is a first-completion race (`raceFirst`) of the source against the
+delay. `timeoutOption( duration, unit )` is the same race, but reports the deadline as
 absence instead of a `TimeoutError`: the Effect succeeds with a present native
 `Attempt` when the source completes first and an empty `Attempt` when the delay
 wins. Source failures and defects keep their own channels, so an expected error
