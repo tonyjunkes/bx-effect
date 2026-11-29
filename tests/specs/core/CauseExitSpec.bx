@@ -1,5 +1,6 @@
 import models.effect.Cause@bxeffect;
 import models.effect.Exit@bxeffect;
+import models.effect.Effect@bxeffect;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -72,6 +73,15 @@ class extends="testbox.system.BaseSpec" {
 				expect( mapped.failures()[ 1 ] ).toBe( 1 );
 				expect( mapped.failures()[ depth + 1 ] ).toBe( depth + 1 );
 				expect( mapped.pretty() ).toInclude( "Expected failure: " & ( depth + 1 ) );
+			} );
+
+			it( "lifts complete failure trees and nullable successes without changing channels", () => {
+				var failureTree = Cause::sequential( Cause::parallel( Cause::fail( "expected" ), Cause::die( "defect" ) ), Cause::interrupt( "fiber" ) );
+				var outcome = Effect::runSyncExit( Effect::fromExit( Exit::failure( failureTree ) ).catchAll( () => Effect::succeed( "wrong" ) ) );
+				expect( outcome.cause().pretty() ).toBe( failureTree.pretty() );
+				expect( Effect::runSyncExit( Effect::failCause( failureTree ) ).cause().pretty() ).toBe( failureTree.pretty() );
+				expect( Effect::runSyncExit( Effect::die( "defect" ) ).cause().kind() ).toBe( "Die" );
+				expect( isNull( Effect::runSync( Effect::fromExit( Exit::success( null ) ) ) ) ).toBeTrue();
 			} );
 
 		} );

@@ -2,35 +2,11 @@ import models.effect.Effect@bxeffect;
 import models.effect.Deferred@bxeffect;
 import models.effect.Semaphore@bxeffect;
 import tests.resources.AsyncTestSupport;
-import models.effect.EffectRuntime@bxeffect;
-import models.effect.context.Context@bxeffect;
-import models.effect.internal.FiberControl@bxeffect;
-import tests.resources.InterruptingSemaphore;
-import java.lang.Thread;
 
 class extends="testbox.system.BaseSpec" {
 
 	function run() {
 		describe( "Semaphore", () => {
-
-			it( "releases a permit when cancellation arrives during acquisition handoff", () => {
-				var controlState = new FiberControl( "permit-handoff" );
-				var permitSource = new InterruptingSemaphore( controlState );
-				var continued = false;
-				var runtime = new EffectRuntime();
-				var outcome = null;
-				try {
-					outcome = runtime.runSyncExitWithContext( permitSource.withPermit(
-						Effect::sync( () => continued = true )
-					), Context::empty(), controlState );
-				} finally {
-					// This fixture interrupts the caller rather than an executor worker.
-					Thread::interrupted();
-				}
-				expect( outcome.cause().kind() ).toBe( "Interrupt" );
-				expect( continued ).toBeFalse();
-				expect( permitSource.availablePermits() ).toBe( 1 );
-			} );
 
 			it( "acquires lazily and releases a blocked Fiber when a permit becomes available", () => {
 				var permitSource = Semaphore::make( 1 );

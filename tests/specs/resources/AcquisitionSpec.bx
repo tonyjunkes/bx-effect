@@ -9,6 +9,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import tests.resources.AsyncTestSupport;
+import models.effect.internal.FiberControl@bxeffect;
+import java.lang.Thread;
+import tests.resources.InterruptingSemaphore;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -121,6 +124,108 @@ class extends="testbox.system.BaseSpec" {
 					proceed.countDown();
 				}
 				expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
+				expect( releases.get() ).toBe( 1 );
+			} );
+
+			it( "hands successful acquisition to release before observing pending cancellation", () => {
+				var entered = new CountDownLatch( 1 );
+				var proceed = new CountDownLatch( 1 );
+				var releases = new java.util.concurrent.atomic.AtomicInteger( 0 );
+				var fiber = Effect::runFork( Effect::acquireUseRelease( Effect::sync( () => {
+					entered.countDown();
+					if ( !proceed.await( 5, TimeUnit::SECONDS ) ) { throw( message: "Acquisition timed out" ); }
+					return "resource";
+				} ), resource => Effect::die( "must not use" ), ( resource, outcome ) => Effect::sync( () => {
+					expect( outcome.cause().kind() ).toBe( "Interrupt" );
+					return releases.incrementAndGet();
+				} ) ) );
+				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); fiber.interrupt(); }
+				finally {
+					proceed.countDown();
+				}
+				expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
+				expect( releases.get() ).toBe( 1 );
+			} );
+
+			it( "registers local acquisition before pending interruption and keeps failed cleanup", () => {
+				var entered = new CountDownLatch( 1 );
+				var proceed = new CountDownLatch( 1 );
+				var releases = new AtomicInteger( 0 );
+				var program = Effect::scoped( Effect::acquireRelease( Effect::sync( () => {
+					entered.countDown();
+					if ( !proceed.await( 5, TimeUnit::SECONDS ) ) { throw( type: "bxeffect.testing.TestTimeoutException", message: "Acquisition blocked" ); }
+					return "resource";
+				} ), ( value ) => Effect::sync( () => releases.incrementAndGet() ).flatMap( ( ignored ) => Effect::fail( "release" ) ) ) );
+				var rootFiber = Effect::runFork( program );
+				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.interrupt(); }
+				finally {
+					proceed.countDown();
+				}
+				var outcome = AsyncTestSupport::awaitTermination( rootFiber );
+				expect( releases.get() ).toBe( 1 );
+				expect( outcome.cause().isInterrupted() ).toBeTrue();
+				expect( outcome.cause().failures() ).toBe( [ "release" ] );
+			} );
+
+			it( "registers an outer release after a locally scoped acquisition handoff", () => {
+				var entered = new CountDownLatch( 1 );
+				var proceed = new CountDownLatch( 1 );
+				var releases = new AtomicInteger( 0 );
+				var acquiring = Effect::scoped( Effect::sync( () => {
+					entered.countDown();
+					if ( !proceed.await( 5, TimeUnit::SECONDS ) ) { throw( type: "bxeffect.testing.TestTimeoutException", message: "Acquisition blocked" ); }
+					return "resource";
+				} ) );
+				var rootFiber = Effect::runFork( Effect::acquireRelease( acquiring, ( value ) => Effect::sync( () => releases.incrementAndGet() ) ) );
+				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.interrupt(); }
+				finally {
+					proceed.countDown();
+				}
+				expect( AsyncTestSupport::awaitTermination( rootFiber ).cause().isInterrupted() ).toBeTrue();
+				expect( releases.get() ).toBe( 1 );
+			} );
+
+			it( "releases a permit when cancellation arrives during acquisition handoff", () => {
+				var controlState = new FiberControl( "permit-handoff" );
+				var permitSource = new InterruptingSemaphore( controlState );
+				var continued = false;
+				var runtime = new EffectRuntime();
+				var outcome = null;
+				try {
+					outcome = runtime.runSyncExitWithContext( permitSource.withPermit(
+						Effect::sync( () => continued = true )
+					), Context::empty(), controlState );
+				} finally {
+					// This fixture interrupts the caller rather than an executor worker.
+					Thread::interrupted();
+				}
+				expect( outcome.cause().kind() ).toBe( "Interrupt" );
+				expect( continued ).toBeFalse();
+				expect( permitSource.availablePermits() ).toBe( 1 );
+			} );
+
+			it( "observes cancellation after synchronous user work and unwinds root resources", () => {
+				var started = new AtomicBoolean( false );
+				var continued = new AtomicBoolean( false );
+				var releases = new AtomicInteger( 0 );
+				var program = Effect::acquireRelease(
+					Effect::succeed( "resource" ),
+					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
+				).flatMap( ( ignored ) => Effect::sync( () => {
+					started.set( true );
+					sleep( 100 );
+					return null;
+				} ) ).flatMap( ( ignored ) => Effect::sync( () => continued.set( true ) ) );
+				var fiber = Effect::runFork( program );
+
+				AsyncTestSupport::awaitCondition( () => started.get() );
+				fiber.interrupt();
+				var interruptedExit = fiber.await();
+				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
+
+				expect( interruptedExit.isFailure() ).toBeTrue();
+				expect( interruptedExit.cause().kind() ).toBe( "Interrupt" );
+				expect( continued.get() ).toBeFalse();
 				expect( releases.get() ).toBe( 1 );
 			} );
 		} );
