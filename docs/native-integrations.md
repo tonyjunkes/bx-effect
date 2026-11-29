@@ -142,6 +142,17 @@ document = FetchJson::get( requestUrl ).retry( Schedule::recurs( 2 ).whileInput(
 ) );
 ```
 
+To serve a cached copy once the retries are spent, use `retryOrElse` in place of
+`retry`. The fallback receives the final expected failure; a defect or retained
+cleanup failure is neither retried nor handed to it:
+
+```boxlang
+document = FetchJson::get( requestUrl ).retryOrElse(
+	Schedule::recurs( 2 ),
+	error => Effect::sync( () => cacheGet( "document:" & requestUrl ) )
+);
+```
+
 ### Honoring Retry-After
 
 FetchJson reports status failures as `{ _tag: "HttpStatusError", status }`. To

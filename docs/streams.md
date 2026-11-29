@@ -92,18 +92,21 @@ values; share longer-lived services through an outer Context or ManagedRuntime.
 Mapping fails fast. A failure interrupts and awaits the admitted work, then
 closes the source before following work or outer recovery. Cleanup failures
 remain in the Cause after the primary failure and report `isCleanup()`. External side effects already completed are not rolled
-back. To continue past expected per-row failures, return `Result` values:
+back. To continue past expected per-row failures, call `result()` on each mapped
+Effect. It turns the first expected failure into a `Result` value, so the batch
+continues:
 
 ```boxlang
-import models.effect.Result@bxeffect;
-
 outcomes = Stream::fromArray( userIds ).mapEffect(
-	id => loadProfile( id )
-		.map( profile => Result::success( profile ) )
-		.catchAll( error => Effect::succeed( Result::failure( error ) ) ),
+	id => loadProfile( id ).result(),
 	{ concurrency: 8, unordered: true }
 );
 ```
+
+Each element is a `Result`: `isSuccess()` carries the profile and `isFailure()`
+carries that row's expected error. `result()` follows the
+[typed recovery rule](error-model.md#typed-recovery), so a row whose Cause holds
+a defect or a retained cleanup failure still stops the batch.
 
 Defects and interruption still terminate this pipeline. Early termination and
 cancellation await mapper cleanup before source release. Resources acquired during

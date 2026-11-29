@@ -1,0 +1,372 @@
+import models.effect.Cause@bxeffect;
+import models.effect.Deferred@bxeffect;
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import models.effect.Result@bxeffect;
+import models.effect.Schedule@bxeffect;
+import models.effect.Stream@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import models.effect.testing.TestClock@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * result, ignore, retryOrElse, and catchDefect follow the typed recovery rule: the
+ * first primary Fail of a Cause with no Die and no retained cleanup failure is
+ * handled, and catchDefect handles the first defect of a Cause with no retained
+ * cleanup failure. Every other Cause propagates unchanged.
+ */
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Effect.result", () => {
+
+			it( "is lazy and wraps a success value in Result.success", () => {
+				var calls = new AtomicInteger();
+				var program = Effect::sync( () => calls.incrementAndGet() ).result();
+
+				expect( calls.get() ).toBe( 0 );
+				var outcome = Effect::runSync( program );
+				expect( outcome.isSuccess() ).toBeTrue();
+				expect( outcome.value() ).toBe( 1 );
+				expect( Effect::runSync( Effect::succeed( null ).result() ).isSuccess() ).toBeTrue();
+			} );
+
+			it( "turns an expected failure into Result.failure", () => {
+				var outcome = Effect::runSync( Effect::fail( "a" ).result() );
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.error() ).toBe( "a" );
+			} );
+
+			it( "turns the first primary Fail of an accumulated Cause into Result.failure", () => {
+				var program = Effect::all(
+					[ Effect::fail( "a" ), Effect::succeed( 2 ), Effect::fail( "b" ) ],
+					{ mode: "accumulate" }
+				).result();
+				expect( Effect::runSync( program ).error() ).toBe( "a" );
+			} );
+
+			it( "turns a Fail accompanied by an interruption into Result.failure", () => {
+				var program = Effect::failCause( Cause::parallel( Cause::fail( "a" ), Cause::interrupt( "other-fiber" ) ) ).result();
+				expect( Effect::runSync( program ).error() ).toBe( "a" );
+			} );
+
+			it( "propagates a defect, a retained cleanup failure, and interruption unchanged", () => {
+				expectUnchanged( ( source ) => source.result() );
+			} );
+
+			it( "restores the outer Context after nested provisioning", () => {
+				var tag = ServiceTag::of( "recoveryOperators/Result" );
+				var program = Effect::fail( "a" ).provideService( tag, "inner" ).result()
+					.flatMap( ( outcome ) => Effect::service( tag ).map( ( label ) => outcome.error() & ":" & label ) );
+				expect( Effect::runSync( program.provideService( tag, "outer" ) ) ).toBe( "a:outer" );
+			} );
+
+			it( "turns a per-item expected failure into a value inside mapEffect while a cleanup failure still stops the batch", () => {
+				var rows = Stream::fromArray( [ 1, 2, 3, 4 ] );
+				var lookup = ( row ) => row % 2 == 0 ? Effect::fail( "bad-" & row ) : Effect::succeed( row );
+
+				var results = Effect::runSync( rows.mapEffect(
+					( row ) => lookup( row ).result(),
+					{ concurrency: 8 }
+				).runCollect() );
+				expect( results.map( ( outcome ) => outcome.isSuccess() ? outcome.value() : outcome.error() ) )
+					.toBe( [ 1, "bad-2", 3, "bad-4" ] );
+
+				var processed = new AtomicInteger();
+				var stopped = Effect::runSyncExit( rows.mapEffect(
+					( row ) => row == 3
+						? Effect::fail( "bad-3" ).ensuring( Effect::fail( "release-3" ) ).result()
+						: Effect::sync( () => processed.incrementAndGet() ).result(),
+					{ concurrency: 8 }
+				).runCollect() );
+				expect( stopped.isFailure() ).toBeTrue();
+				expect( stopped.cause().hasCleanup() ).toBeTrue();
+				expect( stopped.cause().failures() ).toInclude( "release-3" );
+			} );
+
+		} );
+
+		describe( "Effect.ignore", () => {
+
+			it( "is lazy and succeeds with null on success", () => {
+				var calls = new AtomicInteger();
+				var program = Effect::sync( () => calls.incrementAndGet() ).ignore();
+
+				expect( calls.get() ).toBe( 0 );
+				expect( isNull( Effect::runSync( program ) ) ).toBeTrue();
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "succeeds with null on an expected failure", () => {
+				expect( isNull( Effect::runSync( Effect::fail( "a" ).ignore() ) ) ).toBeTrue();
+			} );
+
+			it( "succeeds with null on an accumulated Cause and on a Fail accompanied by an interruption", () => {
+				var accumulated = Effect::all( [ Effect::fail( "a" ), Effect::fail( "b" ) ], { mode: "accumulate" } ).ignore();
+				var withInterrupt = Effect::failCause( Cause::parallel( Cause::fail( "a" ), Cause::interrupt( "other-fiber" ) ) ).ignore();
+				expect( isNull( Effect::runSync( accumulated ) ) ).toBeTrue();
+				expect( isNull( Effect::runSync( withInterrupt ) ) ).toBeTrue();
+			} );
+
+			it( "propagates a defect, a retained cleanup failure, and interruption unchanged", () => {
+				expectUnchanged( ( source ) => source.ignore() );
+			} );
+
+			it( "runs a best-effort write without failing the request", () => {
+				var writes = [];
+				var audit = Effect::sync( () => writes.append( "attempt" ) ).flatMap( () => Effect::fail( "audit-store-down" ) );
+				var handled = Effect::succeed( "response" ).tap( ( response ) => audit.ignore() );
+				expect( Effect::runSync( handled ) ).toBe( "response" );
+				expect( writes ).toBe( [ "attempt" ] );
+			} );
+
+		} );
+
+		describe( "Effect.retryOrElse", () => {
+
+			it( "is lazy and skips the fallback when the source succeeds", () => {
+				var calls = new AtomicInteger();
+				var fallbacks = new AtomicInteger();
+				var program = Effect::sync( () => calls.incrementAndGet() ).retryOrElse(
+					{ times: 2 },
+					( error ) => Effect::sync( () => fallbacks.incrementAndGet() )
+				);
+
+				expect( calls.get() ).toBe( 0 );
+				expect( Effect::runSync( program ) ).toBe( 1 );
+				expect( fallbacks.get() ).toBe( 0 );
+			} );
+
+			it( "recovers through the fallback without running it when a retry succeeds", () => {
+				var calls = new AtomicInteger();
+				var fallbacks = new AtomicInteger();
+				var program = Effect::suspend( () => calls.incrementAndGet() < 3 ? Effect::fail( "transient" ) : Effect::succeed( "ok" ) )
+					.retryOrElse( { times: 3 }, ( error ) => Effect::sync( () => fallbacks.incrementAndGet() ) );
+
+				expect( Effect::runSync( program ) ).toBe( "ok" );
+				expect( calls.get() ).toBe( 3 );
+				expect( fallbacks.get() ).toBe( 0 );
+			} );
+
+			it( "hands the last failure to the fallback after the Schedule's retries and waits on the TestClock", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var attempts = new AtomicInteger();
+				var seen = [];
+				var program = Effect::suspend( () => Effect::fail( "failure-" & attempts.incrementAndGet() ) ).retryOrElse(
+					Schedule::spaced( 100 ).and( Schedule::recurs( 3 ) ),
+					( error ) => Effect::sync( () => {
+						seen.append( error );
+						return "cached";
+					} )
+				);
+
+				expect( attempts.get() ).toBe( 0 );
+				var fiber = runtime.runFork( program );
+				try {
+					for ( var step = 1; step <= 3; step++ ) {
+						AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+						expect( attempts.get() ).toBe( step );
+						expect( seen ).toBeEmpty();
+						clock.advance( 100 );
+					}
+					var outcome = AsyncTestSupport::awaitTermination( fiber );
+					expect( outcome.isSuccess() ).toBeTrue();
+					expect( outcome.value() ).toBe( "cached" );
+					expect( attempts.get() ).toBe( 4 );
+					expect( seen ).toBe( [ "failure-4" ] );
+				} finally {
+					fiber.interrupt();
+					AsyncTestSupport::awaitTermination( fiber );
+				}
+			} );
+
+			it( "hands the first primary Fail of an accumulated Cause to the fallback", () => {
+				var attempts = new AtomicInteger();
+				var seen = [];
+				var program = Effect::suspend( () => {
+					attempts.incrementAndGet();
+					return Effect::all( [ Effect::fail( "a" ), Effect::fail( "b" ) ], { mode: "accumulate" } );
+				} ).retryOrElse( { times: 1 }, ( error ) => Effect::sync( () => seen.append( error ) ) );
+
+				Effect::runSync( program );
+				expect( attempts.get() ).toBe( 2 );
+				expect( seen ).toBe( [ "a" ] );
+			} );
+
+			it( "lets the fallback fail, with that failure becoming the outcome", () => {
+				var program = Effect::fail( "a" ).retryOrElse( { times: 1 }, ( error ) => Effect::fail( "fallback-" & error ) );
+				var outcome = Effect::runSyncExit( program );
+				expect( outcome.cause().failures() ).toBe( [ "fallback-a" ] );
+			} );
+
+			it( "neither retries nor runs the fallback for a defect, a retained cleanup failure, or interruption", () => {
+				var cases = {
+					defect : () => Effect::all( [ Effect::fail( "a" ), Effect::die( "bug" ) ], { mode: "accumulate" } ),
+					cleanup : () => Effect::fail( "a" ).ensuring( Effect::fail( "release" ) ),
+					interruption : () => Effect::failCause( Cause::interrupt( "other-fiber" ) )
+				};
+				cases.each( ( name, source ) => {
+					var attempts = new AtomicInteger();
+					var fallbacks = new AtomicInteger();
+					var expected = Effect::runSyncExit( source() ).cause();
+					var program = Effect::suspend( () => {
+						attempts.incrementAndGet();
+						return source();
+					} ).retryOrElse( { times: 3 }, ( error ) => Effect::sync( () => fallbacks.incrementAndGet() ) );
+
+					var outcome = Effect::runSyncExit( program );
+
+					expect( attempts.get() ).toBe( 1, name );
+					expect( fallbacks.get() ).toBe( 0, name );
+					expect( describeCause( outcome.cause() ) ).toBe( describeCause( expected ), name );
+				} );
+			} );
+
+			it( "runs the fallback with the outer Context", () => {
+				var tag = ServiceTag::of( "recoveryOperators/Retry" );
+				var program = Effect::fail( "a" ).provideService( tag, "inner" )
+					.retryOrElse( { times: 1 }, ( error ) => Effect::service( tag ).map( ( label ) => error & ":" & label ) );
+				expect( Effect::runSync( program.provideService( tag, "outer" ) ) ).toBe( "a:outer" );
+			} );
+
+		} );
+
+		describe( "Effect.catchDefect", () => {
+
+			it( "is lazy and leaves a success untouched", () => {
+				var handled = new AtomicInteger();
+				var program = Effect::succeed( 1 ).catchDefect( ( defect ) => Effect::sync( () => handled.incrementAndGet() ) );
+
+				expect( Effect::runSync( program ) ).toBe( 1 );
+				expect( handled.get() ).toBe( 0 );
+			} );
+
+			it( "recovers a defect with the defect value", () => {
+				var thrown = Effect::runSyncExit( Effect::die( "bug" ) ).cause().defects()[ 1 ];
+				var seen = [];
+				var program = Effect::die( "bug" ).catchDefect( ( defect ) => Effect::sync( () => {
+					seen.append( defect );
+					return "recovered";
+				} ) );
+
+				expect( Effect::runSync( program ) ).toBe( "recovered" );
+				expect( seen ).toBe( [ thrown ] );
+			} );
+
+			it( "recovers a thrown mapper defect", () => {
+				var program = Effect::succeed( "row" )
+					.map( ( row ) => { throw( type: "app.MapperException", message: "null in mapper" ); } )
+					.catchDefect( ( defect ) => Effect::succeed( "500" ) );
+				expect( Effect::runSync( program ) ).toBe( "500" );
+			} );
+
+			it( "hands the first defect to the handler when a Fail accompanies it", () => {
+				var firstDefect = Effect::runSyncExit( Effect::die( "first" ) ).cause().defects()[ 1 ];
+				var seen = [];
+				var program = Effect::all(
+					[ Effect::fail( "a" ), Effect::die( "first" ), Effect::die( "second" ) ],
+					{ mode: "accumulate" }
+				).catchDefect( ( defect ) => Effect::sync( () => {
+					seen.append( defect );
+					return "recovered";
+				} ) );
+
+				expect( Effect::runSync( program ) ).toBe( "recovered" );
+				expect( seen ).toBe( [ firstDefect ] );
+			} );
+
+			it( "leaves pure expected failures and interruptions untouched", () => {
+				var cases = [
+					Effect::fail( "a" ),
+					Effect::all( [ Effect::fail( "a" ), Effect::fail( "b" ) ], { mode: "accumulate" } ),
+					Effect::failCause( Cause::interrupt( "other-fiber" ) ),
+					Effect::failCause( Cause::parallel( Cause::fail( "a" ), Cause::interrupt( "other-fiber" ) ) )
+				];
+				cases.each( ( source ) => {
+					var handled = new AtomicInteger();
+					var expected = Effect::runSyncExit( source ).cause();
+					var outcome = Effect::runSyncExit( source.catchDefect( ( defect ) => Effect::sync( () => handled.incrementAndGet() ) ) );
+					expect( handled.get() ).toBe( 0 );
+					expect( describeCause( outcome.cause() ) ).toBe( describeCause( expected ) );
+				} );
+			} );
+
+			it( "leaves a defect with a retained cleanup failure unchanged", () => {
+				var cases = [
+					Effect::die( "bug" ).ensuring( Effect::fail( "release" ) ),
+					Effect::succeed( 1 ).ensuring( Effect::die( "finalizer-bug" ) ),
+					Effect::all( [ Effect::die( "bug" ), Effect::fail( "a" ).ensuring( Effect::fail( "release" ) ) ], { mode: "accumulate" } )
+				];
+				cases.each( ( source ) => {
+					var handled = new AtomicInteger();
+					var expected = Effect::runSyncExit( source ).cause();
+					var outcome = Effect::runSyncExit( source.catchDefect( ( defect ) => Effect::sync( () => handled.incrementAndGet() ) ) );
+					expect( outcome.isFailure() ).toBeTrue();
+					expect( handled.get() ).toBe( 0 );
+					expect( describeCause( outcome.cause() ) ).toBe( describeCause( expected ) );
+				} );
+			} );
+
+			it( "lets catchCause still handle a defect with a cleanup failure explicitly", () => {
+				var program = Effect::die( "bug" ).ensuring( Effect::fail( "release" ) )
+					.catchDefect( ( defect ) => Effect::succeed( "typed" ) )
+					.catchCause( ( failureCause ) => Effect::succeed( failureCause.failures() ) );
+				expect( Effect::runSync( program ) ).toBe( [ "release" ] );
+			} );
+
+			it( "restores the outer Context after nested provisioning", () => {
+				var tag = ServiceTag::of( "recoveryOperators/Defect" );
+				var program = Effect::die( "bug" ).provideService( tag, "inner" )
+					.catchDefect( ( defect ) => Effect::service( tag ) );
+				expect( Effect::runSync( program.provideService( tag, "outer" ) ) ).toBe( "outer" );
+			} );
+
+			it( "ends in interruption when the Fiber is interrupted while the handler runs", () => {
+				var handlerStarted = Deferred::make();
+				var fiber = Effect::runFork( Effect::die( "bug" ).catchDefect( ( defect ) => handlerStarted.succeed( true )
+					.flatMap( () => Effect::sleep( 10000 ) )
+					.as( "recovered" ) ) );
+				Effect::runSync( handlerStarted.await() );
+
+				fiber.interrupt();
+
+				var outcome = AsyncTestSupport::awaitTermination( fiber );
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.cause().reasons().map( ( reason ) => reason.kind() ) ).toBe( [ "Interrupt" ] );
+			} );
+
+		} );
+	}
+
+	/**
+	 * Asserts the operator lets a defect, a retained cleanup failure, and interruption propagate with the same Cause.
+	 */
+	private void function expectUnchanged( required function apply ) {
+		var cases = {
+			defect : () => Effect::all( [ Effect::fail( "a" ), Effect::die( "bug" ) ], { mode: "accumulate" } ),
+			cleanup : () => Effect::fail( "a" ).ensuring( Effect::fail( "release" ) ),
+			release : () => Effect::succeed( 1 ).ensuring( Effect::fail( "release" ) ),
+			interruption : () => Effect::failCause( Cause::interrupt( "other-fiber" ) )
+		};
+		cases.each( ( name, source ) => {
+			var expected = Effect::runSyncExit( source() ).cause();
+			var outcome = Effect::runSyncExit( apply( source() ) );
+			expect( outcome.isFailure() ).toBeTrue( name );
+			expect( describeCause( outcome.cause() ) ).toBe( describeCause( expected ), name );
+		} );
+	}
+
+	/**
+	 * Renders the tree shape and each leaf's kind, value, and origin.
+	 */
+	private string function describeCause( required any failureCause ) {
+		return arguments.failureCause.pretty() & " | " & arguments.failureCause.reasons().map( ( reason ) => {
+			var leafValue = reason.kind() == "Fail" ? reason.error()
+				: reason.kind() == "Die" ? "defect" : reason.fiberId();
+			return reason.kind() & ":" & leafValue & ":" & ( reason.isCleanup() ? "cleanup" : "primary" );
+		} ).toList();
+	}
+
+}
