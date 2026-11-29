@@ -280,7 +280,7 @@ class {
 			// release of resources from the failed attempt.
 			var cleanupExit = variables.runtime.closeScopeWithExit( Exit::success( null ), arguments.buildScope );
 			if ( cleanupExit.isFailure() ) {
-				buildCleanup = cleanupExit.cause();
+				buildCleanup = cleanupExit.cause().asCleanup();
 				buildExit = Exit::failure( Cause::sequential( buildExit.cause(), buildCleanup ) );
 			}
 		}

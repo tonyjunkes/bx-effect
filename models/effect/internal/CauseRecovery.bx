@@ -1,0 +1,42 @@
+/**
+ * Shared Cause queries behind typed recovery.
+ *
+ * Recovery operators decide from these whether a Cause holds a defect, which
+ * primary expected failure a handler would receive, and whether the Cause holds
+ * a failure retained from cleanup that recovery must never discard.
+ */
+class {
+
+	/**
+	 * Reports whether any leaf of the Cause is a defect, primary or cleanup.
+	 *
+	 * @failureCause Cause to inspect.
+	 */
+	static boolean function hasDefect( required any failureCause ) {
+		return arguments.failureCause.isDefect();
+	}
+
+	/**
+	 * Finds the first Fail leaf, in left-to-right order, that was not retained from cleanup.
+	 *
+	 * @failureCause Cause to inspect; the result Attempt contains the Fail leaf, so a null error stays present.
+	 */
+	static any function firstPrimaryFailure( required any failureCause ) {
+		for ( var reason in arguments.failureCause.reasons() ) {
+			if ( reason.kind() == "Fail" && !reason.isCleanup() ) {
+				return attempt( reason );
+			}
+		}
+		return attempt();
+	}
+
+	/**
+	 * Reports whether any leaf of the Cause was retained from cleanup.
+	 *
+	 * @failureCause Cause to inspect.
+	 */
+	static boolean function hasRetainedCleanup( required any failureCause ) {
+		return arguments.failureCause.hasCleanup();
+	}
+
+}

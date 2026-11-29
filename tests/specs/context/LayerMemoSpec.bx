@@ -143,6 +143,9 @@ class extends="testbox.system.BaseSpec" {
 
 				var failureExit = Effect::runSyncExit( Effect::fail( "primary" ).provide( live ) );
 				expect( failureExit.cause().failures() ).toBe( [ "primary", "release:second" ] );
+				expect( failureExit.cause().left().isCleanup() ).toBeFalse();
+				expect( failureExit.cause().right().isCleanup() ).toBeTrue();
+				expect( successExit.cause().isCleanup() ).toBeTrue();
 				expect( events.toArray() ).toBe( [ "release:first", "release:first" ] );
 
 				// Recovery outside the provide observes the retained release failure.

@@ -6,7 +6,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import benchmarks.BenchmarkSupport;
 
 branches = 128;
-runs = 6;
 repository = ServiceTag::of( "benchmark/Repository" );
 builds = new AtomicInteger( 0 );
 shared = Layer::effect(
@@ -31,8 +30,8 @@ siblingBuilds = builds.get();
 if (
 	nestedMeasurement.value.len() != branches
 	|| siblingMeasurement.value.len() != branches
-	|| nestedBuilds != runs
-	|| siblingBuilds != runs * branches
+	|| nestedBuilds != nestedMeasurement.runs
+	|| siblingBuilds != siblingMeasurement.runs * branches
 ) {
 	throw(
 		type: "bxeffect.benchmarks.BenchmarkFailureException",
@@ -41,7 +40,7 @@ if (
 }
 
 writeOutput(
-	"executor=io-tasks branches=#branches# runs=#runs# samples=5 "
+	"executor=#BenchmarkSupport::executor()# branches=#branches# runs=#nestedMeasurement.runs# samples=#nestedMeasurement.sampleCount# "
 	& "nested minimumMs=#nestedMeasurement.minimumMs# medianMs=#nestedMeasurement.medianMs# builds=#nestedBuilds#; "
 	& "siblings minimumMs=#siblingMeasurement.minimumMs# medianMs=#siblingMeasurement.medianMs# builds=#siblingBuilds#"
 );

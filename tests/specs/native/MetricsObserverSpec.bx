@@ -1,0 +1,57 @@
+import examples.observability.MetricsObserver;
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import java.util.concurrent.atomic.AtomicBoolean;
+import tests.resources.AsyncTestSupport;
+
+class extends="testbox.system.BaseSpec" {
+	function run() {
+		describe( "Metrics observer recipe", () => {
+			it( "counts completed, failed, and interrupted Fibers through the supplied recorder", () => {
+				var counters = {};
+				var runtime = new EffectRuntime( {
+					observer: MetricsObserver::make( ( counterName ) => {
+						counters[ counterName ] = ( counters[ counterName ] ?: 0 ) + 1;
+					} )
+				} );
+
+				expect( runtime.runFork( Effect::succeed( "ready" ) ).join() ).toBe( "ready" );
+				var failedFiber = runtime.runFork( Effect::fail( "expected" ) );
+				AsyncTestSupport::awaitTermination( failedFiber );
+
+				var started = new AtomicBoolean( false );
+				var interruptedFiber = runtime.runFork( Effect::fromBoxFuture( () => {
+					started.set( true );
+					return futureNew();
+				} ) );
+				AsyncTestSupport::awaitCondition( () => started.get() );
+				interruptedFiber.interrupt();
+				AsyncTestSupport::awaitTermination( interruptedFiber );
+
+				AsyncTestSupport::awaitCondition( () => ( counters[ "bxeffect.fibers.interrupted" ] ?: 0 ) == 1 );
+				expect( counters[ "bxeffect.fibers.completed" ] ).toBe( 1 );
+				expect( counters[ "bxeffect.fibers.failed" ] ).toBe( 1 );
+				expect( counters[ "bxeffect.fibers.interrupted" ] ).toBe( 1 );
+			} );
+
+			it( "contains recorder failures without changing outcomes or cleanup", () => {
+				var finalized = false;
+				var runtime = new EffectRuntime( {
+					observer: MetricsObserver::make( ( counterName ) => {
+						throw( type: "bxeffect.testing.RecorderFailureException", message: "metrics backend down" );
+					} )
+				} );
+				var program = Effect::succeed( "value" ).ensuring( Effect::sync( () => {
+					finalized = true;
+					return null;
+				} ) );
+
+				expect( runtime.runFork( program ).join() ).toBe( "value" );
+				expect( finalized ).toBeTrue();
+				var failure = runtime.runSyncExit( Effect::fail( "expected" ) );
+				expect( failure.isFailure() ).toBeTrue();
+				expect( failure.cause().kind() ).toBe( "Fail" );
+			} );
+		} );
+	}
+}
