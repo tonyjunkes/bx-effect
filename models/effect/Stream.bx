@@ -1,5 +1,6 @@
 import bxModules.bxEffect.models.effect.Cause;
 import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.StreamCursor;
 import bxModules.bxEffect.models.effect.internal.ConcurrentMapCursor;
 
@@ -486,15 +487,16 @@ class {
 	}
 
 	/**
-	 * Replaces a single expected failure with a recovery Stream; other Causes pass through.
+	 * Replaces the first primary expected failure with a recovery Stream under the typed recovery rule; other Causes propagate unchanged.
 	 *
-	 * @handler Callback receiving the single expected error and returning a recovery Stream.
+	 * @handler Callback receiving the first primary expected error and returning a recovery Stream.
 	 */
 	Stream function catchAll( required function handler ) {
 		var errorHandler = arguments.handler;
 		return recoverWith(
-			( failureCause ) => errorHandler( failureCause.error() ),
-			( failureCause ) => failureCause.kind() == "Fail"
+			( failureCause ) => errorHandler( CauseRecovery::recoverableFailure( failureCause ).get().error() ),
+			( failureCause ) => CauseRecovery::recoverableFailure( failureCause ).isPresent(),
+			true
 		);
 	}
 
@@ -504,7 +506,7 @@ class {
 	 * @handler Callback receiving the complete Cause and returning a recovery Stream.
 	 */
 	Stream function catchCause( required function handler ) {
-		return recoverWith( arguments.handler, ( ignored ) => true );
+		return recoverWith( arguments.handler, ( ignored ) => true, false );
 	}
 
 	/**
@@ -649,19 +651,24 @@ class {
 	 *
 	 * @handler Callback receiving the eligible Cause and returning a recovery Stream.
 	 * @predicate Callback receiving a Cause and returning whether it is eligible for recovery.
+	 * @typed Whether recovery follows the typed rule and so keeps the running Fiber's pending interruption.
 	 */
-	private Stream function recoverWith( required function handler, required function predicate ) {
+	private Stream function recoverWith( required function handler, required function predicate, required boolean typed ) {
 		var sourceStream = this;
 		var recoveryHandler = arguments.handler;
 		var shouldRecover = arguments.predicate;
-		return new Stream( () => sourceStream.openCursor().foldCause(
+		var typedRecovery = arguments.typed;
+		return new Stream( () => recoverCause(
+			sourceStream.openCursor(),
 			( openingCause ) => shouldRecover( openingCause )
 				? Effect::suspend( () => recoveryHandler( openingCause ).openCursor() )
 				: Effect::haltInstruction( openingCause ),
+			typedRecovery,
 			( sourceCursor ) => {
 				var recoveryState = {
 					cursor : sourceCursor,
-					recovered : false
+					recovered : false,
+					typed : typedRecovery
 				};
 				return Effect::succeed( new StreamCursor(
 					( demand ) => recoverPull( recoveryState, recoveryHandler, shouldRecover, demand ),
@@ -669,6 +676,25 @@ class {
 				) );
 			}
 		) );
+	}
+
+	/**
+	 * Offers a failure Cause to recovery, through the typed-recovery instruction when the rule applies.
+	 *
+	 * @program Effect whose failure Cause is offered to recovery.
+	 * @onFailure Callback receiving the complete Cause and returning the recovery or propagation Effect.
+	 * @typed Whether recovery follows the typed rule.
+	 * @onSuccess Callback receiving the success value and returning the next Effect.
+	 */
+	private static Effect function recoverCause(
+		required Effect program,
+		required function onFailure,
+		required boolean typed,
+		function onSuccess = ( value ) => Effect::succeed( value )
+	) {
+		return arguments.typed
+			? Effect::typedRecoveryInstruction( arguments.program, arguments.onFailure, arguments.onSuccess )
+			: arguments.program.foldCause( arguments.onFailure, arguments.onSuccess );
 	}
 
 	/**
@@ -884,7 +910,7 @@ class {
 		var recoveryHandler = arguments.handler;
 		var shouldRecover = arguments.predicate;
 		var requested = arguments.demand;
-		return stateToUse.cursor.pull( requested ).catchCause( ( pullCause ) => {
+		return recoverCause( stateToUse.cursor.pull( requested ), ( pullCause ) => {
 			if ( stateToUse.recovered || !shouldRecover( pullCause ) ) {
 				return Effect::haltInstruction( pullCause );
 			}
@@ -905,7 +931,7 @@ class {
 					}
 				);
 			} );
-		} );
+		}, stateToUse.typed );
 	}
 
 	/**

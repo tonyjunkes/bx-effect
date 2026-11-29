@@ -5,6 +5,7 @@ import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Fiber;
 import bxModules.bxEffect.models.effect.context.Context;
+import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.FiberControl;
 import bxModules.bxEffect.models.effect.internal.LayerMemo;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
@@ -459,8 +460,17 @@ class {
 							continue;
 						}
 						if ( failureFrame.kind == "Retry" ) {
-							if ( current.cause.kind() != "Fail" ) {
+							var retryable = CauseRecovery::recoverableFailure( current.cause );
+							if ( !retryable.isPresent() ) {
 								continue;
+							}
+							if ( consumesOwnInterruption( current.cause, arguments.controlState ) ) {
+								interruptionObserved = false;
+							}
+							// Retry consumes other primary failures and interruptions like any
+							// typed handler, so exhaustion leaves only the retried failure.
+							if ( current.cause.kind() != "Fail" ) {
+								current = haltInstruction( retryable.get() );
 							}
 							try {
 								var retryDecision = failureFrame.schedule.next(
@@ -498,6 +508,11 @@ class {
 							continue;
 						}
 						if ( failureFrame.kind == "FoldCause" ) {
+							if ( failureFrame.typedRecovery && consumesOwnInterruption( current.cause, arguments.controlState ) ) {
+								// Typed recovery consumes interruption leaves only as Cause data.
+								// The running Fiber's request takes effect again at the next check.
+								interruptionObserved = false;
+							}
 							try {
 								current = failureFrame.onFailure( current.cause ).instructionNode();
 							} catch ( any error ) {
@@ -948,7 +963,8 @@ class {
 					continuations.addLast( {
 						kind : "FoldCause",
 						onFailure : current.onFailure,
-						onSuccess : current.onSuccess
+						onSuccess : current.onSuccess,
+						typedRecovery : structKeyExists( current, "typedRecovery" )
 					} );
 					current = current.effect.instructionNode();
 					break;
@@ -1062,6 +1078,18 @@ class {
 			return haltInstruction( Cause::interrupt( isNull( arguments.controlState ) ? "external" : arguments.controlState.fiberId() ) );
 		}
 		return defectInstruction( arguments.throwableValue );
+	}
+
+	/**
+	 * Reports whether the Cause carries the running Fiber's own pending interruption.
+	 *
+	 * @failureCause Cause a recovery frame is about to consume.
+	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
+	 */
+	private boolean function consumesOwnInterruption( required Cause failureCause, any controlState = null ) {
+		return !isNull( arguments.controlState )
+			&& arguments.controlState.isInterrupted()
+			&& CauseRecovery::interruptsFiber( arguments.failureCause, arguments.controlState.fiberId() );
 	}
 
 	/**
