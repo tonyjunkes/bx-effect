@@ -89,8 +89,9 @@ runner and `--directory=tests.specs.stress`.
 ## Documentation snippets
 
 The default suite checks documentation examples. `tests/specs/docs/DocSnippetSpec.bx`
-reads every fenced `boxlang` block in `docs/*.md`, `README.md` and `SKILL.md`, and
-parses each one with BoxLang's `ortus.boxlang.compiler.parser.Parser`, which is
+reads every fenced `boxlang`, `bx`, `bxs` and `cfscript` block (including fences
+with info-string attributes such as `boxlang title=...`) in `docs/*.md`,
+`README.md` and `SKILL.md`, and parses each one with BoxLang's `ortus.boxlang.compiler.parser.Parser`, which is
 available from 1.18.0. A block fails the check if it does not parse, uses a `->`
 lambda, or indents with spaces. Write doc closures with `=>`, because lambdas
 cannot see outer variables, outer arguments or user-defined functions. Snippets
