@@ -49,12 +49,6 @@
     "ignore":[
         "**/.*",
         "build/**",
-        "settings.gradle",
-        "gradlew.bat",
-        "gradlew",
-        "build.gradle",
-        "src/**",
-        "gradle/**",
         "tests/**",
         "testbox/**",
         "boxlang_modules/**",

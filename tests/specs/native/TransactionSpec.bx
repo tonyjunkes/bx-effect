@@ -12,6 +12,11 @@ class extends="testbox.system.BaseSpec" {
 		describe( "Native JDBC transaction boundaries", () => {
 			beforeEach( () => variables.database.reset() );
 
+			it( "writes the Derby error log into the isolated BoxLang home", () => {
+				var runtimeHome = getBoxRuntime().getRuntimeHome().toAbsolutePath().toString();
+				expect( fileExists( runtimeHome & "/derby.log" ) ).toBeTrue();
+			} );
+
 			it( "writes lazily and commits a complete native transaction", () => {
 				var program = SaveRecords::write( variables.database.name(), 1, 2 );
 				expect( variables.database.count() ).toBe( 0 );
