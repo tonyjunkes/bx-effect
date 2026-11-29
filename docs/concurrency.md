@@ -62,7 +62,8 @@ its child-Fiber execution model even at concurrency 1. Input order determines
 results and accumulated Causes regardless of concurrency.
 
 Use `Effect::all`, `race`, or `firstSuccessOf` for concurrent programs. Branches
-inherit the caller's Context and are owned by its Scope. Cancellation is
+inherit the caller's Context and are owned by its Scope; `forkIn` targets an
+enclosing Scope instead (see [resources](resources.md#forking-into-an-outer-scope)). Cancellation is
 best-effort because BoxFuture executors cannot forcibly stop arbitrary user
 code. An interrupted Fiber requests cancellation of both its outer runtime
 future and the native BoxFuture currently awaited by the interpreter. Scope

@@ -1,0 +1,166 @@
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import models.effect.Scope@bxeffect;
+import models.effect.Exit@bxeffect;
+import models.effect.context.Context@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Scope access and forkIn", () => {
+			it( "lazily succeeds with the Scope that owns the current run", () => {
+				var ownerScope = new Scope();
+				var program = Effect::scope();
+				var outcome = new EffectRuntime().runSyncExitWithContext( program, Context::empty(), null, ownerScope );
+				expect( outcome.value() ).toBe( ownerScope );
+				expect( isInstanceOf( Effect::runSync( program ), "Scope" ) ).toBeTrue();
+				ownerScope.close();
+			} );
+
+			it( "keeps a worker forked from an inner region alive until the outer Scope interrupts and awaits it before its finalizers", () => {
+				var events = new CopyOnWriteArrayList();
+				var started = new CountDownLatch( 1 );
+				var refresher = Effect::sync( () => { events.add( "worker:started" ); started.countDown(); return null; } )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "worker:stopped" ) ) );
+				var program = Effect::acquireRelease( Effect::succeed( "cache" ), ( value ) => Effect::sync( () => events.add( "outer:release" ) ) )
+					.flatMap( () => Effect::scope() )
+					.flatMap( ( outerScope ) => Effect::scoped(
+						Effect::acquireRelease( Effect::succeed( "request" ), ( value ) => Effect::sync( () => events.add( "inner:release" ) ) )
+							.flatMap( () => refresher.forkIn( outerScope ) )
+							.tap( ( worker ) => Effect::sync( () => awaitLatch( started ) ) )
+					) )
+					.tap( ( worker ) => Effect::sync( () => {
+						events.add( worker.isDone() ? "worker:done-after-inner" : "worker:alive-after-inner" );
+						return null;
+					} ) );
+				var worker = Effect::runSync( program );
+				expect( events.toArray() ).toBe( [
+					"worker:started",
+					"inner:release",
+					"worker:alive-after-inner",
+					"worker:stopped",
+					"outer:release"
+				] );
+				expect( worker.await().cause().isInterrupted() ).toBeTrue();
+			} );
+
+			it( "returns an interrupted Fiber without running the child when the Scope is closing or closed", () => {
+				var finishedScope = Effect::runSync( Effect::scope() );
+				var closingScope = new Scope();
+				closingScope.stopChildren();
+				for ( var targetScope in [ finishedScope, closingScope ] ) {
+					var calls = new AtomicInteger( 0 );
+					var events = [];
+					var runtime = new EffectRuntime( { observer: ( eventName, details ) => events.append( eventName ) } );
+					var childFiber = runtime.runSync( Effect::sync( () => calls.incrementAndGet() ).forkIn( targetScope ) );
+					var childExit = childFiber.await();
+					expect( childExit.cause().kind() ).toBe( "Interrupt" );
+					expect( childExit.cause().fiberId() ).toBe( childFiber.id() );
+					expect( childFiber.isDone() ).toBeTrue();
+					expect( AsyncTestSupport::isTerminated( childFiber ) ).toBeTrue();
+					expect( childFiber.hasCleanupFailure() ).toBeFalse();
+					expect( calls.get() ).toBe( 0 );
+					expect( events.filter( ( name ) => name == "fiber:started" ).len() ).toBe( 1 );
+					expect( events.filter( ( name ) => name == "fiber:interrupted" ).len() ).toBe( 1 );
+					expect( events ).notToInclude( "defect:unhandled" );
+				}
+				closingScope.close();
+			} );
+
+			it( "shares the owning lifetime's Layer builds, never a nested region's released build", () => {
+				var tag = ServiceTag::of( "forkIn/Service" );
+				var builds = new AtomicInteger( 0 );
+				var released = new CopyOnWriteArrayList();
+				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
+					( value ) => Effect::sync( () => released.add( value ) ) ) );
+				var innerClosed = new CountDownLatch( 1 );
+				var child = Effect::sync( () => awaitLatch( innerClosed ) )
+					.flatMap( () => Effect::service( tag ).provide( serviceLayer ) )
+					.map( ( value ) => { value: value, releasedBeforeUse: released.contains( value ) } );
+				var program = Effect::service( tag ).provide( serviceLayer ).flatMap( ( outerValue ) => Effect::scope().flatMap( ( outerScope ) =>
+					Effect::scoped( Effect::service( tag ).provide( serviceLayer ).flatMap( () => child.forkIn( outerScope ) ) )
+						.tap( () => Effect::sync( () => innerClosed.countDown() ) )
+						.flatMap( ( childFiber ) => Effect::sync( () => childFiber.join() ) )
+						.map( ( childResult ) => { outer: outerValue, child: childResult } )
+				) );
+				var outcome = Effect::runSync( program );
+				expect( outcome.outer ).toBe( 1 );
+				expect( outcome.child ).toBe( { value: 1, releasedBeforeUse: false } );
+				expect( builds.get() ).toBe( 2 );
+				expect( released.toArray() ).toBe( [ 2, 1 ] );
+			} );
+
+			it( "is lazy, validates its target, inherits Context, and leaves the forking Context intact", () => {
+				var tag = ServiceTag::of( "forkIn/Context" );
+				var calls = new AtomicInteger( 0 );
+				var targetScope = new Scope();
+				expect( () => Effect::succeed( 1 ).forkIn( "not a scope" ) ).toThrow( "bxeffect.InvalidScopeException" );
+				var program = Effect::service( tag ).tap( () => Effect::sync( () => calls.incrementAndGet() ) ).forkIn( targetScope )
+					.provideService( tag, "provided" )
+					.flatMap( ( childFiber ) => Effect::sync( () => childFiber.join() ) )
+					.flatMap( ( childValue ) => Effect::service( tag ).exit().map( ( afterExit ) => [ childValue, afterExit.cause().kind() ] ) );
+				expect( calls.get() ).toBe( 0 );
+				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
+				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
+				expect( calls.get() ).toBe( 2 );
+				new EffectRuntime().closeScopeWithExit( Exit::success( null ), targetScope );
+			} );
+
+			it( "keeps child failures on the child and retains child cleanup failures for the owning Scope", () => {
+				var failed = Effect::runSync( Effect::scope().flatMap( ( outerScope ) => Effect::scoped(
+					Effect::fail( "child-error" ).forkIn( outerScope )
+				) ).flatMap( ( childFiber ) => Effect::sync( () => childFiber.await() ) ) );
+				expect( failed.cause().failures() ).toBe( [ "child-error" ] );
+
+				var defected = Effect::runSync( Effect::scope().flatMap( ( outerScope ) => Effect::die( "child-defect" ).forkIn( outerScope ) )
+					.flatMap( ( childFiber ) => Effect::sync( () => childFiber.await() ) ) );
+				expect( defected.cause().isDefect() ).toBeTrue();
+
+				var started = new CountDownLatch( 1 );
+				var leaking = Effect::sync( () => started.countDown() ).flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::fail( "child-release" ) );
+				var outcome = Effect::runSyncExit( Effect::scope().flatMap( ( outerScope ) => Effect::scoped( leaking.forkIn( outerScope ) )
+					.tap( () => Effect::sync( () => awaitLatch( started ) ) ) ) );
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.cause().failures() ).toBe( [ "child-release" ] );
+			} );
+
+			it( "leaves the child with its target Scope when the forking Fiber is interrupted", () => {
+				var events = new CopyOnWriteArrayList();
+				var started = new CountDownLatch( 1 );
+				var child = Effect::sync( () => started.countDown() ).flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "child:stopped" ) ) );
+				var program = Effect::acquireRelease( Effect::succeed( "outer" ), ( value ) => Effect::sync( () => events.add( "outer:release" ) ) )
+					.flatMap( () => Effect::scope() )
+					.flatMap( ( outerScope ) => Effect::scoped( child.forkIn( outerScope ).flatMap( ( childFiber ) => Effect::fromBoxFuture( () => futureNew() ) ) )
+						.ensuring( Effect::sync( () => events.add( "forker:stopped" ) ) )
+						.fork() )
+					.flatMap( ( forker ) => Effect::sync( () => {
+						awaitLatch( started );
+						forker.interrupt();
+						AsyncTestSupport::awaitTermination( forker );
+						events.add( "forker:terminated" );
+						return null;
+					} ) );
+				Effect::runSync( program );
+				expect( events.toArray() ).toBe( [ "forker:stopped", "forker:terminated", "child:stopped", "outer:release" ] );
+			} );
+		} );
+	}
+
+	private function awaitLatch( required any latch ) {
+		if ( !arguments.latch.await( 5, TimeUnit::SECONDS ) ) {
+			throw( type: "bxeffect.testing.TestTimeoutException", message: "Latch was not released" );
+		}
+		return null;
+	}
+
+}

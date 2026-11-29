@@ -182,6 +182,13 @@ class {
 	}
 
 	/**
+	 * Succeeds when executed with the Scope owning the current lifetime: the innermost `scoped` region or the run's root.
+	 */
+	static Effect function scope() {
+		return new Effect( { kind: "CurrentScope" } );
+	}
+
+	/**
 	 * Creates and awaits a native BoxFuture only when executed; rejected futures become defects unless interrupted.
 	 *
 	 * @futureFactory Zero-argument factory returning a native BoxFuture at execution time.
@@ -220,9 +227,19 @@ class {
 	 * Forks internal work into an explicitly owned Scope with the current Context.
 	 * @program Child program, including its own local resource lifetime.
 	 * @ownerScope Internal owner responsible for interruption and cleanup claims.
+	 * @interruptWhenClosed Whether a Scope that no longer admits children yields an interrupted Fiber instead of a defect.
 	 */
-	static Effect function forkInScopeInstruction( required Effect program, required any ownerScope ) {
-		return new Effect( { kind: "Fork", effect: arguments.program, ownerScope: arguments.ownerScope } );
+	static Effect function forkInScopeInstruction(
+		required Effect program,
+		required any ownerScope,
+		boolean interruptWhenClosed = false
+	) {
+		return new Effect( {
+			kind : "Fork",
+			effect : arguments.program,
+			ownerScope : arguments.ownerScope,
+			interruptWhenClosed : arguments.interruptWhenClosed
+		} );
 	}
 
 	/**
@@ -790,6 +807,23 @@ class {
 			kind : "Fork",
 			effect : this
 		} );
+	}
+
+	/**
+	 * Starts a child Fiber when executed, admitted to the given Scope instead of the current one.
+	 * The target Scope interrupts and awaits the child before running its own finalizers.
+	 * A Scope that is closing or closed yields an already-interrupted Fiber.
+	 *
+	 * @targetScope Scope from `Effect::scope()` that owns the child's lifetime.
+	 */
+	Effect function forkIn( required any targetScope ) {
+		if ( !isObject( arguments.targetScope ) || !structKeyExists( arguments.targetScope, "forkChild" ) ) {
+			throw(
+				type: "bxeffect.InvalidScopeException",
+				message: "Effect.forkIn() requires a Scope obtained from Effect::scope()"
+			);
+		}
+		return Effect::forkInScopeInstruction( this, arguments.targetScope, true );
 	}
 
 	/**
