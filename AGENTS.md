@@ -90,3 +90,17 @@ box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.executor-overr
 - For interpreter/composition changes, run the relevant [benchmarks](benchmarks/README.md). Recorded elapsed time uses imported `java.lang.System.nanoTime()` converted to milliseconds; `getTickCount()` has produced anomalous CLI readings.
 - Behavior changes require focused coverage for applicable laziness, failure channels, Context isolation, cancellation, and cleanup contracts. Public API changes also update the inventory, guides, and examples.
 - CI tests the minimum runtime, latest, and snapshot, including executor overrides. The release workflow also checks an isolated installed consumer before automatic publishing from `main`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues for tonyjunkes/bx-effect, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Uses the five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one root `GLOSSARY.md` plus `docs/adr/`, both created only when needed. See `docs/agents/domain.md`.

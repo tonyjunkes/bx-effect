@@ -60,6 +60,7 @@
         "boxlang_modules/**",
         "examples/**",
         "benchmarks/**",
-        "AGENTS.md"
+        "AGENTS.md",
+        "docs/agents/**"
     ]
 }
