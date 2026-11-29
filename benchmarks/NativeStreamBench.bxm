@@ -57,7 +57,7 @@ try {
 				throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Ordered mapping exceeded admission while stalled" );
 			}
 			pending.complete( null );
-			outcome = fiber.await();
+			outcome = fiber.terminationFuture().get( 30000 );
 			if ( outcome.isFailure() || outcome.value() != inputs.len() * payloadBytes || reads.get() != inputs.len() ) {
 				throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Native mapping failed to drain after a stall" );
 			}
