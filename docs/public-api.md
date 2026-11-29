@@ -83,7 +83,7 @@ creates or owns an executor pool.
 
 | Class and import | Supported surface | Contract |
 | --- | --- | --- |
-| `models.effect.Stream@bxeffect` | Constructors: `empty`, `succeed`, `fail`, `fromArray`, `fromEffect`, `suspend`, `unfoldEffect`, `acquireRelease`, `fromQueue`, `fromPubSub`. Operators: `map`, `mapEffect`, `filter`, `tap`, `take`, `takeWhile`, `scan`, `grouped`, `drop`, `concat`, `flatMap`, `catchAll`, `catchCause`, `ensuring`, `provide`. Consumers: `runCollect`, `runForEach`, `runFold`, `runDrain`. | Immutable reusable description. Every consumer opens a fresh demand-driven cursor and closes it on every exit. End-of-stream is empty native `Attempt`, never failure. |
+| `models.effect.Stream@bxeffect` | Constructors: `empty`, `succeed`, `fail`, `fromArray`, `fromEffect`, `suspend`, `unfoldEffect`, `acquireRelease`, `fromQueue`, `fromPubSub`, `mergeAll`. Operators: `map`, `mapEffect`, `filter`, `tap`, `take`, `takeWhile`, `scan`, `grouped`, `drop`, `concat`, `merge`, `flatMap`, `catchAll`, `catchCause`, `ensuring`, `provide`. Consumers: `runCollect`, `runForEach`, `runFold`, `runDrain`. | Immutable reusable description. Every consumer opens a fresh demand-driven cursor and closes it on every exit. End-of-stream is empty native `Attempt`, never failure. |
 | `models.effect.observability.LoggingObserver@bxeffect` | `make(loggerOrName, levels)`; `onEvent`. | Optional diagnostic adapter for an existing logger object or named `writeLog` target. It configures and owns nothing; all adapter failures are contained. |
 
 `Stream.mapEffect(mapper, options)` accepts positive whole `concurrency` (default
@@ -92,6 +92,13 @@ default and bounds running plus completed-undelivered mappings to `concurrency`.
 Each concurrent mapper has a local Scope; the consumer awaits admitted work and
 source cleanup on every exit. Concurrency one keeps the sequential path. See
 [Streams](streams.md#bounded-concurrent-mapping) for demand and failure details.
+
+`Stream::mergeAll(streams, options)` and `stream.merge(other)` fan in
+independent sources, preserving each source's order and interleaving by
+arrival. `concurrency` (positive whole, default the number of sources) limits
+active sources; running pulls plus delivered values awaiting the next demand
+stay within it. The first source failure to complete fails the merged Stream
+after every opened source closes. See [Streams](streams.md#merging-pull-based-sources).
 
 ## Compatibility policy for 1.x
 
