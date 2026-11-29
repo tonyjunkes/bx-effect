@@ -313,11 +313,8 @@ class {
 									Exit::failure( registrationCause ), runtimeContext
 								);
 								current = haltInstruction( releaseExit.isFailure()
-									? Cause::sequential( registrationCause, releaseExit.cause() )
+									? Cause::sequential( registrationCause, retainCleanup( releaseExit.cause(), arguments.controlState ) )
 									: registrationCause );
-								if ( releaseExit.isFailure() ) {
-									recordCleanup( releaseExit.cause(), arguments.controlState );
-								}
 							}
 							break;
 						}
@@ -397,8 +394,7 @@ class {
 							runtimeContext
 						);
 						if ( finalizerExit.isFailure() ) {
-							recordCleanup( finalizerExit.cause(), arguments.controlState );
-							current = haltInstruction( finalizerExit.cause() );
+							current = haltInstruction( retainCleanup( finalizerExit.cause(), arguments.controlState ) );
 						}
 						break;
 					}
@@ -456,9 +452,8 @@ class {
 								runtimeContext
 							);
 							if ( cleanupExit.isFailure() ) {
-								recordCleanup( cleanupExit.cause(), arguments.controlState );
 								current = haltInstruction(
-									Cause::sequential( current.cause, cleanupExit.cause() )
+									Cause::sequential( current.cause, retainCleanup( cleanupExit.cause(), arguments.controlState ) )
 								);
 							}
 							continue;
@@ -1903,6 +1898,18 @@ class {
 	}
 
 	/**
+	 * Marks a cleanup failure as cleanup-origin and records its provenance before it joins an outcome.
+	 *
+	 * @failureCause Failed finalizer, release, or child cleanup tree.
+	 * @controlState Optional Fiber control for this run.
+	 */
+	private Cause function retainCleanup( required Cause failureCause, any controlState = null ) {
+		var markedCause = arguments.failureCause.asCleanup();
+		recordCleanup( markedCause, arguments.controlState );
+		return markedCause;
+	}
+
+	/**
 	 * Claims a completed child's cleanup and transfers it to this run's control.
 	 *
 	 * @childFiber Completed child whose terminal cleanup may be unclaimed.
@@ -1927,10 +1934,10 @@ class {
 		if ( isNull( arguments.cleanupCause ) ) {
 			return arguments.completedExit;
 		}
-		recordCleanup( arguments.cleanupCause, arguments.controlState );
+		var markedCause = retainCleanup( arguments.cleanupCause, arguments.controlState );
 		return Exit::failure( arguments.completedExit.isSuccess()
-			? arguments.cleanupCause
-			: Cause::sequential( arguments.completedExit.cause(), arguments.cleanupCause ) );
+			? markedCause
+			: Cause::sequential( arguments.completedExit.cause(), markedCause ) );
 	}
 
 }

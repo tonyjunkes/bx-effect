@@ -122,6 +122,8 @@ class extends="testbox.system.BaseSpec" {
 					: Effect::sync( () => awaitGate( entered ) ).flatMap( () => Effect::fail( "mapped" ) ),
 					{ concurrency: 3 } ).runCollect() );
 				expect( outcome.cause().failures() ).toBe( [ "mapped", "release" ] );
+				expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+					.toBe( [ "mapped:false", "release:true" ] );
 				expect( pending.isCancelled() ).toBeTrue();
 				expect( input.isShutdown() ).toBeFalse();
 			} );

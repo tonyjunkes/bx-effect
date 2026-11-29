@@ -91,7 +91,7 @@ values; share longer-lived services through an outer Context or ManagedRuntime.
 
 Mapping fails fast. A failure interrupts and awaits the admitted work, then
 closes the source before following work or outer recovery. Cleanup failures
-remain in the Cause. External side effects already completed are not rolled
+remain in the Cause after the primary failure and report `isCleanup()`. External side effects already completed are not rolled
 back. To continue past expected per-row failures, return `Result` values:
 
 ```boxlang

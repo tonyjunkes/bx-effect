@@ -126,7 +126,8 @@ input. Prefer a bounded concurrency limit to control active child work. Larger
 collections consume notifications without repeatedly scanning the active set.
 
 Failed loser cleanup is retained by `race`, `firstSuccessOf`, and fail-fast
-`all`, in sequence after the primary outcome. A successful winner can therefore
+`all`, in sequence after the primary outcome, and its leaves report
+`isCleanup()` (see [error model](error-model.md#inspecting-a-cause)). A successful winner can therefore
 produce a failure when a loser cannot release its resources. Ordinary loser
 errors and interruption alone do not replace a successful winner. Root shutdown
 also retains cleanup failures from unjoined children; see [resources](resources.md).
