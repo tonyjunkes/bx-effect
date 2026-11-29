@@ -503,15 +503,36 @@ class {
 	}
 
 	/**
-	 * Races a nonempty array for the first completion, then interrupts and awaits remaining children.
+	 * Races a nonempty array for the first success, then interrupts and awaits remaining children,
+	 * including their finalizers. Failures and defects of contenders that lose to a success are
+	 * discarded; if every contender fails, fails with a parallel Cause of all failures in input order.
 	 *
-	 * @effects Input Effects; array order determines result and accumulated Cause order.
+	 * @effects Input Effects; array order determines the accumulated Cause order.
 	 */
 	static Effect function race( required array effects ) {
+		return firstSuccessRace( arguments.effects, "bxeffect.EmptyRaceException", "race" );
+	}
+
+	/**
+	 * Races a nonempty array for the first success with the same contract as race().
+	 *
+	 * @effects Input Effects; array order determines the accumulated Cause order.
+	 */
+	static Effect function raceAll( required array effects ) {
+		return firstSuccessRace( arguments.effects, "bxeffect.EmptyRaceAllException", "raceAll" );
+	}
+
+	/**
+	 * Races a nonempty array for the first completion, success or failure, then interrupts and awaits
+	 * remaining children, including their finalizers.
+	 *
+	 * @effects Input Effects; array order determines child admission order.
+	 */
+	static Effect function raceFirst( required array effects ) {
 		if ( arguments.effects.len() == 0 ) {
 			throw(
-				type: "bxeffect.EmptyRaceException",
-				message: "Effect.race() requires at least one Effect"
+				type: "bxeffect.EmptyRaceFirstException",
+				message: "Effect.raceFirst() requires at least one Effect"
 			);
 		}
 		return new Effect( {
@@ -521,15 +542,45 @@ class {
 	}
 
 	/**
-	 * Races for the first success; if every branch fails, combines Causes in input order.
+	 * Runs alternatives sequentially in the current interpreter and stops at the first success without
+	 * running later alternatives. Each fallback follows the typed recovery rule of orElse(): a defect,
+	 * an interruption or a retained cleanup failure stops the sequence. If every alternative fails, fails
+	 * with the last alternative's Cause.
 	 *
-	 * @effects Input Effects; array order determines result and accumulated Cause order.
+	 * @effects Input Effects, tried in array order.
 	 */
 	static Effect function firstSuccessOf( required array effects ) {
 		if ( arguments.effects.len() == 0 ) {
 			throw(
 				type: "bxeffect.EmptyFirstSuccessException",
 				message: "Effect.firstSuccessOf() requires at least one Effect"
+			);
+		}
+		var alternatives = copyEffects( arguments.effects );
+		// Fold from the right so each fallback is entered after its predecessor's recovery frame is popped.
+		var program = alternatives[ alternatives.len() ];
+		for ( var index = alternatives.len() - 1; index >= 1; index-- ) {
+			program = alternatives[ index ].orElse( program );
+		}
+		return program;
+	}
+
+	/**
+	 * Builds the first-success race shared by race() and raceAll().
+	 *
+	 * @effects Input Effects; array order determines the accumulated Cause order.
+	 * @emptyType Exception type thrown for an empty array.
+	 * @operatorName Public constructor name used in the empty-array message.
+	 */
+	private static Effect function firstSuccessRace(
+		required array effects,
+		required string emptyType,
+		required string operatorName
+	) {
+		if ( arguments.effects.len() == 0 ) {
+			throw(
+				type: arguments.emptyType,
+				message: "Effect.#arguments.operatorName#() requires at least one Effect"
 			);
 		}
 		return new Effect( {
@@ -1003,7 +1054,7 @@ class {
 		var sourceProgram = this;
 		var timeoutDuration = arguments.duration;
 		var timeoutUnit = arguments.unit;
-		return Effect::race( [
+		return Effect::raceFirst( [
 			sourceProgram,
 			Effect::sleep( timeoutDuration, timeoutUnit ).flatMap( () => Effect::fail( {
 				_tag : "TimeoutError",
@@ -1025,7 +1076,7 @@ class {
 	 */
 	Effect function timeoutOption( required numeric duration, string unit = "milliseconds" ) {
 		var sourceProgram = this;
-		return Effect::race( [
+		return Effect::raceFirst( [
 			sourceProgram.map( ( value ) => attempt( value ) ),
 			Effect::sleep( arguments.duration, arguments.unit ).map( () => attempt() )
 		] );

@@ -26,7 +26,7 @@ BoxLang applications.
 | Workflow composition | Transform results with `map`, chain operations with `flatMap`, and observe values with `tap`. |
 | Error handling | Map synchronous or native future failures to expected errors while keeping defects and interruption distinguishable. Inspect complete outcomes with `Exit` and `Cause`. |
 | Retries and timing | Retry failed operations, cap backoff waits with `Schedule.maxDelay`, repeat successful ones, and set timeouts. |
-| Concurrency | Run batches with a concurrency limit, race operations, and manage running work through Fibers. Integrate existing `BoxFuture` APIs. |
+| Concurrency | Run batches with a concurrency limit, race operations for the first success (`race`) or first completion (`raceFirst`), fall back sequentially with `firstSuccessOf`, and manage running work through Fibers. Integrate existing `BoxFuture` APIs. |
 | Resource cleanup | Pair acquisition with release and use `Effect::scoped` for local lifetimes that finish children and cleanup before following work. |
 | Dependency management | Supply services through `Context` and `Layer`, and reuse services across runs with `ManagedRuntime`. |
 | Coordination | Signal completion with `Deferred`, limit access with `Semaphore`, share atomic state with `Ref` and `SynchronizedRef`, buffer work with `Queue`, broadcast through `PubSub`, and track workers started over time with `FiberSet`. |
