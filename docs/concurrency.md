@@ -15,7 +15,7 @@ failure channel, so `catchTag` and `retry` can handle them. Both constructors
 preserve native cancellation as interruption; see the [error model](error-model.md).
 
 `runFuture` yields a native BoxFuture of the success value; `runFutureExit`
-yields a BoxFuture of `Exit`. `runFork` or `program.fork()` creates a logical
+yields a BoxFuture of `Exit`. `runFork`, `program.fork()`, `forkIn`, or `forkDetach` creates a logical
 `Fiber` with `await`, `join`, `poll`, `interrupt`, `isDone`, and `id`.
 
 The default executor is read lazily from the activated module's
@@ -63,7 +63,14 @@ results and accumulated Causes regardless of concurrency.
 
 Use `Effect::all`, `race`, or `firstSuccessOf` for concurrent programs. Branches
 inherit the caller's Context and are owned by its Scope; `forkIn` targets an
-enclosing Scope instead (see [resources](resources.md#forking-into-an-outer-scope)). Cancellation is
+enclosing Scope instead (see [resources](resources.md#forking-into-an-outer-scope)).
+`forkDetach` starts a Fiber that no Scope of the run owns. It inherits the
+Context but starts with its own Scope and Layer memo. Under a plain
+`EffectRuntime`, the application must keep the Fiber and interrupt it. Under a
+ManagedRuntime, the Fiber joins the runtime's active runs and `close` interrupts
+and awaits it before releasing managed services; see
+[application-lived background work](managed-runtime.md#application-lived-background-work).
+Cancellation is
 best-effort because BoxFuture executors cannot forcibly stop arbitrary user
 code. An interrupted Fiber requests cancellation of both its outer runtime
 future and the native BoxFuture currently awaited by the interpreter. Scope

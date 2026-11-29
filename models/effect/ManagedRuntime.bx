@@ -17,7 +17,8 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
  * own root Scope for local resources and child Fibers. Each run forks the
  * private application memo, so its Layer provides reuse application builds
  * and release only their own. Failed initial builds clean partial resources
- * before a later run may retry.
+ * before a later run may retry. Fibers started with `forkDetach` register as
+ * active runs, so close interrupts and awaits them before releasing services.
  */
 class {
 
@@ -51,7 +52,7 @@ class {
 			);
 		}
 		variables.applicationLayer = arguments.applicationLayer;
-		variables.runtime = new EffectRuntime( arguments.options );
+		variables.runtime = new EffectRuntime( arguments.options ).ownDetachedFibers( this );
 		return this;
 	}
 
@@ -110,23 +111,35 @@ class {
 	Fiber function runFork( required Effect program ) {
 		variables.lock.lock();
 		try {
-			var accepted = variables.state == "Open";
-			var programToRun = accepted
-				? withManagedContext( arguments.program )
-				: Effect::fail( closedError() );
-			var runFiber = variables.runtime.runForkWithContext(
-				programToRun,
-				Context::empty()
-			);
-			if ( accepted ) {
-				variables.activeRuns.put( runFiber.id(), runFiber );
-				var runId = runFiber.id();
-				runFiber.terminationFuture().then( ( ignored ) => {
-					variables.activeRuns.remove( runId );
-					return null;
-				} );
+			if ( variables.state != "Open" ) {
+				return variables.runtime.runForkWithContext( Effect::fail( closedError() ), Context::empty() );
 			}
-			return runFiber;
+			return admitActiveRun( withManagedContext( arguments.program ), Context::empty() );
+		} finally {
+			variables.lock.unlock();
+		}
+	}
+
+	/**
+	 * Internal: admits a Fiber started by `forkDetach` as an active run while open, so `close`
+	 * interrupts and awaits it before releasing managed services. Returns null when closing or
+	 * closed. The Fiber reuses application builds through its own memo fork, never a build
+	 * owned by the run or provide that forked it.
+	 *
+	 * @program Detached Effect to start.
+	 * @inheritedContext Context of the forking Fiber, including application services.
+	 */
+	any function admitDetached( required Effect program, required Context inheritedContext ) {
+		variables.lock.lock();
+		try {
+			if ( variables.state != "Open" ) {
+				return null;
+			}
+			return admitActiveRun(
+				arguments.program,
+				arguments.inheritedContext,
+				isNull( variables.managedMemo ) ? null : variables.managedMemo.fork()
+			);
 		} finally {
 			variables.lock.unlock();
 		}
@@ -190,6 +203,34 @@ class {
 		} finally {
 			variables.lock.unlock();
 		}
+	}
+
+	/**
+	 * Starts and registers one active run; the caller holds the lock and has checked the runtime is open.
+	 * Runs from `runFork` and Fibers from `forkDetach` share this registry and close path.
+	 *
+	 * @programToRun Effect to start with its own root Scope.
+	 * @initialContext Service bindings at the start of interpretation.
+	 * @runMemo Optional memo fork the run starts with; null creates a fresh one.
+	 */
+	private Fiber function admitActiveRun(
+		required Effect programToRun,
+		required Context initialContext,
+		any runMemo = null
+	) {
+		var runFiber = variables.runtime.runForkWithContext(
+			arguments.programToRun,
+			arguments.initialContext,
+			null,
+			arguments.runMemo
+		);
+		variables.activeRuns.put( runFiber.id(), runFiber );
+		var runId = runFiber.id();
+		runFiber.terminationFuture().then( ( ignored ) => {
+			variables.activeRuns.remove( runId );
+			return null;
+		} );
+		return runFiber;
 	}
 
 	/**

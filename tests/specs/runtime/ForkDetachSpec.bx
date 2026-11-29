@@ -1,0 +1,255 @@
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "forkDetach under EffectRuntime", () => {
+			it( "keeps a detached Fiber running after the run's Scope closes until its handle interrupts it", () => {
+				var events = new CopyOnWriteArrayList();
+				var started = new CountDownLatch( 1 );
+				var worker = Effect::sync( () => { events.add( "worker:started" ); started.countDown(); return null; } )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "worker:stopped" ) ) );
+				var program = Effect::acquireRelease( Effect::succeed( "request" ), ( value ) => Effect::sync( () => events.add( "run:release" ) ) )
+					.flatMap( () => worker.forkDetach() )
+					.tap( () => Effect::sync( () => awaitLatch( started ) ) );
+				var detached = Effect::runSync( program );
+				expect( events.toArray() ).toBe( [ "worker:started", "run:release" ] );
+				expect( detached.isDone() ).toBeFalse();
+
+				var detachedExit = detached.interrupt().await();
+				AsyncTestSupport::awaitTermination( detached );
+				expect( detachedExit.cause().isInterrupted() ).toBeTrue();
+				expect( events.toArray() ).toBe( [ "worker:started", "run:release", "worker:stopped" ] );
+			} );
+
+			it( "is lazy, inherits Context, and leaves the forking Context intact", () => {
+				var tag = ServiceTag::of( "forkDetach/Context" );
+				var calls = new AtomicInteger( 0 );
+				var program = Effect::service( tag ).tap( () => Effect::sync( () => calls.incrementAndGet() ) ).forkDetach()
+					.provideService( tag, "provided" )
+					.flatMap( ( detached ) => Effect::sync( () => detached.join() ) )
+					.flatMap( ( detachedValue ) => Effect::service( tag ).exit().map( ( afterExit ) => [ detachedValue, afterExit.cause().kind() ] ) );
+				expect( calls.get() ).toBe( 0 );
+				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
+				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
+				expect( calls.get() ).toBe( 2 );
+			} );
+
+			it( "keeps failures, defects, and cleanup failures on the detached Fiber instead of the forking run", () => {
+				var failed = Effect::runSyncExit( Effect::fail( "detached-error" ).forkDetach() );
+				expect( failed.isSuccess() ).toBeTrue();
+				expect( failed.value().await().cause().failures() ).toBe( [ "detached-error" ] );
+
+				var defected = Effect::runSyncExit( Effect::die( "detached-defect" ).forkDetach() );
+				expect( defected.isSuccess() ).toBeTrue();
+				expect( defected.value().await().cause().isDefect() ).toBeTrue();
+
+				var leaking = Effect::runSyncExit( Effect::succeed( "done" ).ensuring( Effect::fail( "detached-release" ) ).forkDetach() );
+				expect( leaking.isSuccess() ).toBeTrue();
+				var leakingExit = AsyncTestSupport::awaitTermination( leaking.value() );
+				expect( leakingExit.cause().failures() ).toBe( [ "detached-release" ] );
+				expect( leakingExit.cause().reasons().map( ( reason ) => reason.isCleanup() ) ).toBe( [ true ] );
+			} );
+
+			it( "leaves the detached Fiber running when the forking Fiber is interrupted", () => {
+				var events = new CopyOnWriteArrayList();
+				var started = new CountDownLatch( 1 );
+				var worker = Effect::sync( () => started.countDown() ).flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "detached:stopped" ) ) );
+				var detachedRef = new java.util.concurrent.atomic.AtomicReference();
+				var forker = Effect::runFork( worker.forkDetach()
+					.tap( ( detached ) => Effect::sync( () => detachedRef.set( detached ) ) )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "forker:stopped" ) ) ) );
+				awaitLatch( started );
+				AsyncTestSupport::awaitCondition( () => !isNull( detachedRef.get() ) );
+				forker.interrupt();
+				AsyncTestSupport::awaitTermination( forker );
+				var detached = detachedRef.get();
+				expect( detached.isDone() ).toBeFalse();
+				detached.interrupt();
+				AsyncTestSupport::awaitTermination( detached );
+				expect( events.toArray() ).toBe( [ "forker:stopped", "detached:stopped" ] );
+			} );
+
+			it( "builds its own Layers instead of reusing a provide that ends before it does", () => {
+				var tag = ServiceTag::of( "forkDetach/ProvideOwned" );
+				var builds = new AtomicInteger( 0 );
+				var released = new CopyOnWriteArrayList();
+				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
+					( value ) => Effect::sync( () => released.add( value ) ) ) );
+				var resolved = new CountDownLatch( 1 );
+				var regionClosed = new CountDownLatch( 1 );
+				// The detached Fiber resolves the Layer while the forking provide is still open, then uses it after that provide ends.
+				var worker = Effect::service( tag )
+					.tap( () => Effect::sync( () => { resolved.countDown(); awaitLatch( regionClosed ); return null; } ) )
+					.map( ( value ) => { value: value, releasedBeforeUse: released.contains( value ) } )
+					.provide( serviceLayer );
+				var detached = Effect::runSync( Effect::service( tag )
+					.flatMap( () => worker.forkDetach() )
+					.tap( () => Effect::sync( () => awaitLatch( resolved ) ) )
+					.provide( serviceLayer ) );
+				expect( released.toArray() ).toBe( [ 1 ] );
+				regionClosed.countDown();
+				expect( detached.join() ).toBe( { value: 2, releasedBeforeUse: false } );
+				AsyncTestSupport::awaitTermination( detached );
+				expect( builds.get() ).toBe( 2 );
+				expect( released.toArray() ).toBe( [ 1, 2 ] );
+			} );
+		} );
+
+		describe( "forkDetach under ManagedRuntime", () => {
+			for ( var closeMode in [ "close", "closeFuture" ] ) {
+				it( title: "interrupts and awaits a detached consumer through #closeMode# before releasing the datasource once", data: { closeMode: closeMode }, body: ( data ) => {
+					var events = new CopyOnWriteArrayList();
+					var started = new CountDownLatch( 1 );
+					var datasourceTag = ServiceTag::of( "forkDetach/Datasource" );
+					var managed = ManagedRuntime::make( Layer::scoped(
+						datasourceTag,
+						Effect::acquireRelease( Effect::succeed( "dsn" ), ( value ) => Effect::sync( () => events.add( "datasource:released" ) ) )
+					) );
+					var consumer = Effect::service( datasourceTag )
+						.flatMap( ( dsn ) => Effect::sync( () => { events.add( "consumer:started:" & dsn ); started.countDown(); return null; } ) )
+						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+						.ensuring( Effect::service( datasourceTag ).flatMap( ( dsn ) => Effect::sync( () => events.add( "consumer:flushed:" & dsn ) ) ) );
+					var detached = managed.runSync( consumer.forkDetach() );
+					awaitLatch( started );
+					expect( detached.isDone() ).toBeFalse();
+
+					var closeExit = data.closeMode == "close" ? managed.close() : managed.closeFuture().get();
+					expect( closeExit.isSuccess() ).toBeTrue();
+					expect( AsyncTestSupport::isTerminated( detached ) ).toBeTrue();
+					expect( detached.await().cause().isInterrupted() ).toBeTrue();
+					expect( events.toArray() ).toBe( [ "consumer:started:dsn", "consumer:flushed:dsn", "datasource:released" ] );
+					expect( managed.close().isSuccess() ).toBeTrue();
+					expect( events.toArray() ).toBe( [ "consumer:started:dsn", "consumer:flushed:dsn", "datasource:released" ] );
+				} );
+			}
+
+			it( "keeps application services and builds available to a detached Fiber after its forking run ends", () => {
+				var builds = new AtomicInteger( 0 );
+				var released = new AtomicInteger( 0 );
+				var applicationTag = ServiceTag::of( "forkDetach/Application" );
+				var applicationLayer = Layer::scoped( applicationTag, Effect::acquireRelease(
+					Effect::sync( () => builds.incrementAndGet() ),
+					( value ) => Effect::sync( () => released.incrementAndGet() )
+				) );
+				var managed = ManagedRuntime::make( applicationLayer );
+				var runEnded = new CountDownLatch( 1 );
+				var worker = Effect::sync( () => awaitLatch( runEnded ) )
+					.flatMap( () => Effect::all( [
+						Effect::service( applicationTag ),
+						Effect::service( applicationTag ).provide( applicationLayer )
+					] ) )
+					.map( ( values ) => values.append( released.get() ) );
+				var detached = managed.runSync( worker.forkDetach() );
+				runEnded.countDown();
+				expect( detached.join() ).toBe( [ 1, 1, 0 ] );
+				expect( builds.get() ).toBe( 1 );
+				expect( managed.close().isSuccess() ).toBeTrue();
+				expect( released.get() ).toBe( 1 );
+			} );
+
+			it( "yields an interrupted Fiber without running it when detaching while the runtime closes", () => {
+				var started = new CountDownLatch( 1 );
+				var calls = new AtomicInteger( 0 );
+				var detachedRef = new java.util.concurrent.atomic.AtomicReference();
+				var managed = ManagedRuntime::make( Layer::succeed( ServiceTag::of( "forkDetach/Closing" ), true ) );
+				var lateDetach = Effect::sync( () => calls.incrementAndGet() ).forkDetach()
+					.flatMap( ( detached ) => Effect::sync( () => detachedRef.set( detached ) ) );
+				managed.runFork( Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( lateDetach ) );
+				awaitLatch( started );
+
+				expect( managed.close().isSuccess() ).toBeTrue();
+				var detached = detachedRef.get();
+				expect( detached.await().cause().kind() ).toBe( "Interrupt" );
+				expect( detached.await().cause().fiberId() ).toBe( detached.id() );
+				expect( AsyncTestSupport::isTerminated( detached ) ).toBeTrue();
+				expect( calls.get() ).toBe( 0 );
+			} );
+
+			it( "reaches runFork runs and detached Fibers through one close and retains their cleanup failures with the cleanup mark", () => {
+				var started = new CountDownLatch( 2 );
+				var managed = ManagedRuntime::make( Layer::scoped( ServiceTag::of( "forkDetach/FailedRelease" ),
+					Effect::acquireRelease( Effect::succeed( true ), ( value ) => Effect::fail( "service-release" ) ) ) );
+				var blockUntilInterrupted = ( string label ) => Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::fail( label & "-release" ) );
+				var run = managed.runFork( blockUntilInterrupted( "detached" ).forkDetach()
+					.flatMap( () => blockUntilInterrupted( "run" ) ) );
+				awaitLatch( started );
+
+				var closeExit = managed.close();
+				var failures = closeExit.cause().failures();
+				expect( failures.len() ).toBe( 3 );
+				expect( failures ).toInclude( "run-release" );
+				expect( failures ).toInclude( "detached-release" );
+				expect( failures.last() ).toBe( "service-release" );
+				expect( closeExit.cause().reasons().map( ( reason ) => reason.isCleanup() ) ).toBe( [ true, true, true ] );
+				expect( closeExit.cause().isInterrupted() ).toBeFalse();
+				expect( run.await().cause().isInterrupted() ).toBeTrue();
+			} );
+
+			it( "owns a Fiber detached from a run's finalizer while the runtime is open", () => {
+				var events = new CopyOnWriteArrayList();
+				var started = new CountDownLatch( 1 );
+				var managed = ManagedRuntime::make( Layer::scoped( ServiceTag::of( "forkDetach/FinalizerOwned" ),
+					Effect::acquireRelease( Effect::succeed( true ), ( value ) => Effect::sync( () => events.add( "service:released" ) ) ) ) );
+				var worker = Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "worker:stopped" ) ) );
+				managed.runSync( Effect::succeed( "done" ).ensuring( worker.forkDetach() ) );
+				awaitLatch( started );
+
+				expect( managed.close().isSuccess() ).toBeTrue();
+				expect( events.toArray() ).toBe( [ "worker:stopped", "service:released" ] );
+			} );
+
+			it( "reports observer terminal events for detached Fibers", () => {
+				var events = new CopyOnWriteArrayList();
+				var managed = ManagedRuntime::make(
+					Layer::succeed( ServiceTag::of( "forkDetach/Observed" ), true ),
+					{ observer: ( eventName, details ) => events.add( { name: eventName, fiberId: details.fiberId ?: "" } ) }
+				);
+				var completed = managed.runSync( Effect::succeed( "done" ).forkDetach() );
+				expect( completed.await().value() ).toBe( "done" );
+				var blocked = managed.runSync( Effect::fromBoxFuture( () => futureNew() ).forkDetach() );
+				AsyncTestSupport::awaitCondition( () => hasEvent( events, "fiber:started", blocked.id() ) );
+				managed.close();
+
+				expect( hasEvent( events, "fiber:started", completed.id() ) ).toBeTrue();
+				expect( hasEvent( events, "fiber:completed", completed.id() ) ).toBeTrue();
+				expect( hasEvent( events, "fiber:interrupted", blocked.id() ) ).toBeTrue();
+				expect( hasEvent( events, "fiber:completed", blocked.id() ) ).toBeFalse();
+			} );
+		} );
+	}
+
+	private boolean function hasEvent( required any events, required string eventName, required string fiberId ) {
+		for ( var event in arguments.events ) {
+			if ( event.name == arguments.eventName && event.fiberId == arguments.fiberId ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void function awaitLatch( required any latch ) {
+		if ( !arguments.latch.await( 5, TimeUnit::SECONDS ) ) {
+			throw( type: "bxeffect.testing.LatchTimeoutException", message: "Timed out waiting for latch" );
+		}
+	}
+
+}
