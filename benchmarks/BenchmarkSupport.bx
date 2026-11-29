@@ -1,8 +1,17 @@
 import java.lang.System;
+import models.effect.EffectRuntime@bxeffect;
 
 /** Warmup and sample collection shared by the repository benchmarks. */
 class {
 
+	/**
+	 * Runs warmups, then timed samples, and reports the last value with sample statistics.
+	 * `runs` counts every invocation, so side-effect checks derive from the configured counts.
+	 *
+	 * @operation Zero-argument function to measure.
+	 * @warmups Untimed invocations before sampling.
+	 * @sampleCount Timed invocations.
+	 */
 	static struct function measure(
 		required function operation,
 		numeric warmups = 1,
@@ -20,17 +29,23 @@ class {
 			measuredValue = operationToRun();
 			samples.append( int( ( System.nanoTime() - startedAt ) / 1000000 ) );
 		}
-		var ordered = [];
-		for ( var sample in samples ) {
-			ordered.append( sample );
-		}
+		var ordered = samples.duplicate();
 		ordered.sort( "numeric" );
 		return {
 			value : measuredValue,
 			samples : samples,
+			sampleCount : arguments.sampleCount,
+			runs : arguments.warmups + arguments.sampleCount,
 			minimumMs : ordered[ 1 ],
 			medianMs : ordered[ ceiling( ordered.len() / 2 ) ]
 		};
+	}
+
+	/**
+	 * Reports the executor a default runtime resolves, which `Effect::run*` boundaries use.
+	 */
+	static string function executor() {
+		return new EffectRuntime().executor();
 	}
 
 }

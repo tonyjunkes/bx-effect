@@ -193,6 +193,11 @@ The suite runs through the BoxLang CLI (via CommandBox or an OS install of BoxLa
 CI runs the TestBox suite and module-setting checks on BoxLang `1.18.0`, `latest`, and
 `snapshot`. For performance work, see the [benchmarks](benchmarks/README.md).
 
+The full suite includes a repeated, seeded stress package covering
+acquisition and cancellation, Layer contention, failed releases, shuffled
+completions, and simultaneous bounded Queue/PubSub shutdown. Repeat it on its
+own with the normal runner and `--directory=tests.specs.stress`.
+
 The [WireBox and ColdBox recipes](docs/native-integrations.md#wirebox-and-coldbox)
 show explicit runtime mappings and framework shutdown ownership. Framework
 specs live under `tests/specs/frameworks/wirebox` and

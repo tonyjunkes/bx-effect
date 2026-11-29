@@ -23,7 +23,7 @@ for ( index = 1; index <= branches; index++ ) {
 measurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs ) ) );
 result = measurement.value;
 
-if ( result.len() != branches || builds.get() != 6 ) {
+if ( result.len() != branches || builds.get() != measurement.runs ) {
 	throw(
 		type: "bxeffect.benchmarks.BenchmarkFailureException",
 		message: "Expected #branches# results and one shared build per run; got #result.len()# results and #builds.get()# builds"
@@ -31,6 +31,6 @@ if ( result.len() != branches || builds.get() != 6 ) {
 }
 
 writeOutput(
-	"executor=io-tasks branches=#branches# runs=6 samples=5 minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs#"
+	"executor=#BenchmarkSupport::executor()# branches=#branches# runs=#measurement.runs# samples=#measurement.sampleCount# minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs#"
 );
 </bx:script>
