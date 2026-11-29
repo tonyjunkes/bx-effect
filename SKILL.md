@@ -239,7 +239,10 @@ outputs; prefer `runForEach` or `runFold` for incremental processing.
 Use Deferred for one-shot signaling, Semaphore `withPermit` for scoped permits,
 Ref for shared state updated by pure functions (SynchronizedRef when the update is
 itself an Effect),
-Queue for FIFO buffering, and PubSub for broadcast. Queues and hubs are explicitly
+Queue for FIFO buffering, and PubSub for broadcast. Use FiberSet for workers
+started one at a time as events arrive and owned by one Scope; a fixed-size pool
+fed from a Queue is `Stream::fromQueue(queue).mapEffect(work, { concurrency: 8 })`
+instead. Queues and hubs are explicitly
 application-owned; shut them down at their lifetime boundary. `fromQueue` owns
 no Queue; `fromPubSub` owns only its per-consumer subscription. Their shutdown
 becomes normal Stream completion.
