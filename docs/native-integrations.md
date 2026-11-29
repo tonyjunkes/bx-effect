@@ -352,7 +352,8 @@ scheduler.task( "refresh-search-index" )
 	.every( 15, "minutes" );
 ```
 
-Use BX Effect `Schedule` only for retry/repeat inside one run. See BoxLang's
+Use BX Effect `Schedule` only for retry/repeat inside one run; `Schedule::cron` aligns
+those in-run waits to a calendar but never registers a task. See BoxLang's
 [Scheduled Tasks guide](https://boxlang.ortusbooks.com/boxlang-framework/asynchronous-programming/scheduled-tasks).
 
 ## Files
