@@ -284,11 +284,11 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
 					fast.complete( "fast" );
-					expect( fiber.terminationFuture().get( 5000 ).value() ).toBe( "fast" );
+					expect( AsyncTestSupport::awaitTermination( fiber ).value() ).toBe( "fast" );
 					expect( slow.isCancelled() ).toBeTrue();
 				} finally {
 					fiber.interrupt();
-					fiber.terminationFuture().get( 5000 );
+					AsyncTestSupport::awaitTermination( fiber );
 				}
 			} );
 
@@ -319,10 +319,10 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					expect( failed.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
 					pending.complete( "winner" );
-					expect( fiber.terminationFuture().get( 5000 ).value() ).toBe( "winner" );
+					expect( AsyncTestSupport::awaitTermination( fiber ).value() ).toBe( "winner" );
 				} finally {
 					fiber.interrupt();
-					fiber.terminationFuture().get( 5000 );
+					AsyncTestSupport::awaitTermination( fiber );
 				}
 			} );
 

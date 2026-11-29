@@ -35,7 +35,7 @@ class extends="testbox.system.BaseSpec" {
 						awaitGate( entered );
 						fiber.interrupt();
 						proceed.countDown();
-						var outcome = fiber.terminationFuture().get( 5000 );
+						var outcome = AsyncTestSupport::awaitTermination( fiber );
 						expect( outcome.cause().isInterrupted() ).toBeTrue();
 						expect( outcome.cause().isDefect() ).toBeFalse();
 						expect( outcome.cause().failures().len() ).toBe( width );
@@ -43,7 +43,7 @@ class extends="testbox.system.BaseSpec" {
 					} finally {
 						proceed.countDown();
 						fiber.interrupt();
-						fiber.terminationFuture().get( 5000 );
+						AsyncTestSupport::awaitTermination( fiber );
 					}
 				}
 			} );
@@ -70,7 +70,7 @@ class extends="testbox.system.BaseSpec" {
 						awaitGate( entered );
 						awaitBlockedWorkers( workers, 16 );
 						pending.complete( "shared" );
-						var outcome = fiber.terminationFuture().get( 5000 );
+						var outcome = AsyncTestSupport::awaitTermination( fiber );
 						expect( outcome.isSuccess() ).toBeTrue();
 						expect( outcome.value().len() ).toBe( 16 );
 						for ( var service in outcome.value() ) { expect( service ).toBe( "shared" ); }
@@ -79,7 +79,7 @@ class extends="testbox.system.BaseSpec" {
 					} finally {
 						pending.complete( "shared" );
 						fiber.interrupt();
-						fiber.terminationFuture().get( 5000 );
+						AsyncTestSupport::awaitTermination( fiber );
 					}
 				}
 			} );
@@ -105,14 +105,14 @@ class extends="testbox.system.BaseSpec" {
 					try {
 						awaitGate( entered );
 						for ( var index in order ) { pending[ index ].complete( index ); }
-						var outcome = fiber.terminationFuture().get( 5000 );
+						var outcome = AsyncTestSupport::awaitTermination( fiber );
 						expect( outcome.cause().kind() ).toBe( "Parallel" );
 						expect( outcome.cause().failures() ).toBe( [ 1, 3, 5, 7, 9, 11, 13, 15 ] );
 						expect( outcome.cause().isInterrupted() ).toBeFalse();
 						expect( outcome.cause().isDefect() ).toBeFalse();
 					} finally {
 						fiber.interrupt();
-						fiber.terminationFuture().get( 5000 );
+						AsyncTestSupport::awaitTermination( fiber );
 					}
 				}
 			} );
@@ -139,7 +139,7 @@ class extends="testbox.system.BaseSpec" {
 						expect( shutdowns[ 3 ] || shutdowns[ 4 ] ).toBeTrue();
 						expect( shutdowns[ 3 ] && shutdowns[ 4 ] ).toBeFalse();
 						for ( var index = 1; index <= producers.len(); index++ ) {
-							var outcome = producers[ index ].terminationFuture().get( 5000 );
+							var outcome = AsyncTestSupport::awaitTermination( producers[ index ] );
 							expect( outcome.cause().kind() ).toBe( "Fail" );
 							expect( outcome.cause().error()._tag ).toBe( index % 2 == 1 ? "QueueShutdown" : "PubSubShutdown" );
 						}
@@ -147,7 +147,7 @@ class extends="testbox.system.BaseSpec" {
 						expect( queueSource.size() ).toBe( 0 );
 					} finally {
 						Effect::runSync( queueSource.shutdown().zip( hub.shutdown() ) );
-						for ( var producer in producers ) { producer.interrupt(); producer.terminationFuture().get( 5000 ); }
+						for ( var producer in producers ) { producer.interrupt(); AsyncTestSupport::awaitTermination( producer ); }
 						for ( var subscription in subscriptions ) { Effect::runSync( subscription.unsubscribe() ); }
 					}
 				}

@@ -35,6 +35,30 @@ class extends="testbox.system.BaseSpec" {
 				} ) ).toThrow( type: "bxeffect.ScopeClosedException" );
 			} );
 
+			it( "interrupts admitted children without closing the Scope or its admission", () => {
+				var activeScope = new Scope();
+				var started = new AtomicInteger( 0 );
+				var pending = futureNew();
+				var program = Effect::fromBoxFuture( () => {
+					started.incrementAndGet();
+					return pending;
+				} );
+				var child = activeScope.forkChild( () => Effect::runFork( program ) );
+				try {
+					AsyncTestSupport::awaitCondition( () => started.get() == 1 );
+
+					expect( activeScope.interruptChildren() ).toBe( activeScope );
+
+					expect( AsyncTestSupport::awaitTermination( child ).cause().kind() ).toBe( "Interrupt" );
+					expect( activeScope.isClosed() ).toBeFalse();
+					var later = activeScope.forkChild( () => Effect::runFork( Effect::succeed( "admitted" ) ) );
+					expect( AsyncTestSupport::awaitTermination( later ).value() ).toBe( "admitted" );
+				} finally {
+					pending.cancel( true );
+					activeScope.shutdownChildren();
+				}
+			} );
+
 			it( "runs ensuring finalizers for success, expected failure, and defects", () => {
 				var events = [];
 				var finalizer = Effect::sync( () => events.append( "cleanup" ) );

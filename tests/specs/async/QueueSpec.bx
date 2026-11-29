@@ -1,5 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.Queue@bxeffect;
+import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -17,7 +18,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( queueSource.size() ).toBe( 1 );
 				var producer = Effect::runFork( queueSource.offer( "second" ) );
 				expect( queueSource.poll().get() ).toBe( "first" );
-				producer.terminationFuture().get( 5000 );
+				AsyncTestSupport::awaitTermination( producer );
 				expect( queueSource.poll().get() ).toBe( "second" );
 				Effect::runSync( queueSource.shutdown() );
 				expect( Effect::runSyncExit( invalid ).cause().kind() ).toBe( "Die" );

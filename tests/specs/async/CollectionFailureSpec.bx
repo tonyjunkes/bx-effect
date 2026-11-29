@@ -1,6 +1,7 @@
 import models.effect.Effect@bxeffect;
 import models.effect.internal.ThrowablePolicy@bxeffect;
 import java.lang.LinkageError;
+import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -19,7 +20,7 @@ class extends="testbox.system.BaseSpec" {
 							escapedError = error;
 						} finally {
 							fiber.interrupt();
-							fiber.terminationFuture().get( 3000 );
+							AsyncTestSupport::awaitTermination( fiber, 3000 );
 						}
 						expect( ThrowablePolicy::isFatal( escapedError ) ).toBeTrue(
 							"width=#width# mode=#failureMode# error=#isNull( escapedError ) ? 'none' : escapedError.message#"
