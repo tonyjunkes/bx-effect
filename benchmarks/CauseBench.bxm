@@ -1,0 +1,40 @@
+<bx:script>
+import models.effect.Cause@bxeffect;
+import benchmarks.BenchmarkSupport;
+
+// Build one left-skewed sequential tree and one balanced parallel tree with the
+// same leaves, so traversal cost is compared across shapes rather than sizes.
+leafCount = 4096;
+skewed = Cause::fail( 1 );
+leaves = [ skewed ];
+for ( index = 2; index <= leafCount; index++ ) {
+	leaf = Cause::fail( index );
+	skewed = Cause::sequential( skewed, leaf );
+	leaves.append( leaf );
+}
+while ( leaves.len() > 1 ) {
+	nextLevel = [];
+	for ( index = 1; index <= leaves.len(); index += 2 ) {
+		nextLevel.append( Cause::parallel( leaves[ index ], leaves[ index + 1 ] ) );
+	}
+	leaves = nextLevel;
+}
+balanced = leaves[ 1 ];
+
+for ( tree in [ { label: "skewed", node: skewed }, { label: "balanced", node: balanced } ] ) {
+	currentTree = tree.node;
+	measurement = BenchmarkSupport::measure( () => {
+		var mappedTree = currentTree.mapFailures( value => value + 1 );
+		return { count: mappedTree.failures().len(), rendered: mappedTree.pretty().len(), defect: mappedTree.isDefect() };
+	} );
+	if ( measurement.value.count != leafCount || measurement.value.rendered == 0 || measurement.value.defect ) {
+		throw(
+			type: "bxeffect.benchmarks.BenchmarkFailureException",
+			message: "Expected #leafCount# mapped #tree.label# failures without a defect; received #measurement.value.count#"
+		);
+	}
+	writeOutput(
+		"executor=#BenchmarkSupport::executor()# cause=#tree.label# leaves=#leafCount# samples=#measurement.sampleCount# minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs# "
+	);
+}
+</bx:script>

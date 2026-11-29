@@ -1,0 +1,44 @@
+/**
+ * Application recipe that turns BX Effect runtime observer events into counters.
+ * The application supplies the function that records one counter increment, so
+ * the kernel gains no metrics dependency.
+ */
+class {
+
+	variables.recordCounter = null;
+
+	/**
+	 * Configures the counter recorder.
+	 * @recordCounter Function receiving a counter name and invoked once per counted Fiber outcome.
+	 */
+	MetricsObserver function init( required function recordCounter ) {
+		variables.recordCounter = arguments.recordCounter;
+		return this;
+	}
+
+	/**
+	 * Creates an observer for an EffectRuntime from an application recording function.
+	 * @recordCounter Function receiving a counter name and invoked once per counted Fiber outcome.
+	 */
+	static MetricsObserver function make( required function recordCounter ) {
+		return new MetricsObserver( arguments.recordCounter );
+	}
+
+	/**
+	 * Counts terminal Fiber events as completed, failed, or interrupted; recorder failures are contained.
+	 * @eventName Runtime diagnostic event name.
+	 * @details Event-specific diagnostic fields; defaults to an empty struct.
+	 */
+	void function onEvent( required string eventName, struct details = {} ) {
+		try {
+			if ( arguments.eventName == "fiber:interrupted" ) {
+				variables.recordCounter( "bxeffect.fibers.interrupted" );
+			} else if ( arguments.eventName == "fiber:completed" ) {
+				variables.recordCounter( arguments.details.exit.isFailure() ? "bxeffect.fibers.failed" : "bxeffect.fibers.completed" );
+			}
+		} catch ( any ignored ) {
+			// Observers are diagnostic-only; a metrics backend failure never changes an Exit.
+		}
+	}
+
+}

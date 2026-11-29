@@ -81,6 +81,11 @@ for it. Releases also require a `## <version>` heading in `CHANGELOG.md`, and
 `tests/ci/release-workflow-test.sh` asserts the workflow structure. See
 [the workflows](.github/workflows) and [consumer fixture](tests/consumer/Smoke.bxm).
 
+The full suite includes a repeated, seeded stress package covering acquisition
+and cancellation, Layer contention, failed releases, shuffled completions and
+simultaneous bounded Queue/PubSub shutdown. Repeat it on its own with the normal
+runner and `--directory=tests.specs.stress`.
+
 ## Documentation snippets
 
 The default suite checks documentation examples. `tests/specs/docs/DocSnippetSpec.bx`

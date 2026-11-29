@@ -235,6 +235,8 @@ locally acquired handles. Fail-fast cleanup precedes outer recovery; return
 `Result` values for recoverable per-item failures. `runCollect` retains all
 outputs; prefer `runForEach` or `runFold` for incremental processing.
 Use Deferred for one-shot signaling, Semaphore `withPermit` for scoped permits,
+Ref for shared state updated by pure functions (SynchronizedRef when the update is
+itself an Effect),
 Queue for FIFO buffering, and PubSub for broadcast. Queues and hubs are explicitly
 application-owned; shut them down at their lifetime boundary. `fromQueue` owns
 no Queue; `fromPubSub` owns only its per-consumer subscription. Their shutdown

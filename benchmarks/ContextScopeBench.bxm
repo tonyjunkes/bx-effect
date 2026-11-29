@@ -41,7 +41,7 @@ scopeMeasurement = BenchmarkSupport::measure( () => Effect::runSync( scopeProgra
 if (
 	lookupMeasurement.value != "value"
 	|| provisionMeasurement.value != "value"
-	|| releases != scopeIterations * 6
+	|| releases != scopeIterations * scopeMeasurement.runs
 ) {
 	throw(
 		type: "bxeffect.benchmarks.BenchmarkFailureException",
@@ -50,6 +50,6 @@ if (
 }
 
 writeOutput(
-	"samples=5 lookupIterations=#lookupIterations# lookupMinMs=#lookupMeasurement.minimumMs# lookupMedianMs=#lookupMeasurement.medianMs# provisionIterations=#scopeIterations# provisionMinMs=#provisionMeasurement.minimumMs# provisionMedianMs=#provisionMeasurement.medianMs# scopeIterations=#scopeIterations# scopeMinMs=#scopeMeasurement.minimumMs# scopeMedianMs=#scopeMeasurement.medianMs#"
+	"executor=#BenchmarkSupport::executor()# samples=#scopeMeasurement.sampleCount# lookupIterations=#lookupIterations# lookupMinMs=#lookupMeasurement.minimumMs# lookupMedianMs=#lookupMeasurement.medianMs# provisionIterations=#scopeIterations# provisionMinMs=#provisionMeasurement.minimumMs# provisionMedianMs=#provisionMeasurement.medianMs# scopeIterations=#scopeIterations# scopeMinMs=#scopeMeasurement.minimumMs# scopeMedianMs=#scopeMeasurement.medianMs#"
 );
 </bx:script>
