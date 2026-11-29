@@ -404,7 +404,7 @@ class extends="testbox.system.BaseSpec" {
 				);
 				var branch = Effect::service( repository ).provide( shared );
 
-				expect( Effect::runSync( Effect::all( [ branch, branch ] ) ) )
+				expect( Effect::runSync( Effect::all( [ branch, branch ], { concurrency: "unbounded" } ) ) )
 					.toBe( [ "repository", "repository" ] );
 				expect( builds.get() ).toBe( 2 );
 			} );
@@ -425,7 +425,7 @@ class extends="testbox.system.BaseSpec" {
 				);
 				var branch = Effect::service( connection ).provide( shared );
 
-				expect( Effect::runSync( Effect::all( [ branch, branch ] ) ) )
+				expect( Effect::runSync( Effect::all( [ branch, branch ], { concurrency: "unbounded" } ) ) )
 					.toBe( [ "connection", "connection" ] );
 				expect( acquires.get() ).toBe( 2 );
 				expect( releases.get() ).toBe( 2 );

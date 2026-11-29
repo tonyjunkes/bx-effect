@@ -21,10 +21,10 @@ for ( index = 1; index <= branches; index++ ) {
 }
 
 // Nested provides reuse the enclosing build from each concurrent branch.
-nestedMeasurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs ).provide( shared ) ) );
+nestedMeasurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs, { concurrency: "unbounded" } ).provide( shared ) ) );
 nestedBuilds = builds.getAndSet( 0 );
 // Sibling provides each own a private build released when the branch exits.
-siblingMeasurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs ) ) );
+siblingMeasurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs, { concurrency: "unbounded" } ) ) );
 siblingBuilds = builds.get();
 
 if (
