@@ -248,7 +248,7 @@ class {
 		}
 		if ( sources.len() == 0 ) { return Stream::empty(); }
 		var window = min( limit, sources.len() );
-		return new Stream( () => Effect::sync( () => new MergeCursor( sources, window ) ) );
+		return new Stream( () => Effect::scope().map( ( currentScope ) => new MergeCursor( sources, window, currentScope.runRoot() ) ) );
 	}
 
 	/**
@@ -296,7 +296,10 @@ class {
 				throw( type: "bxeffect.InvalidStreamOptionException", message: "Stream.mapEffect() unordered must be boolean" );
 			}
 			if ( limit > 1 ) {
-				return transformCursor( sourceCursor => new ConcurrentMapCursor( sourceCursor, mapValue, limit, unordered ) );
+				var sourceStream = this;
+				return new Stream( () => Effect::scope().flatMap( ( currentScope ) => sourceStream.openCursor().map(
+					( sourceCursor ) => new ConcurrentMapCursor( sourceCursor, mapValue, limit, unordered, currentScope.runRoot() )
+				) ) );
 			}
 		}
 		return transformCursor( ( sourceCursor ) => new StreamCursor(

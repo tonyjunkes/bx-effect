@@ -1,5 +1,6 @@
 import models.effect.Deferred@bxeffect;
 import models.effect.Effect@bxeffect;
+import models.effect.Stream@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import tests.resources.AsyncTestSupport;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -188,14 +189,60 @@ class extends="testbox.system.BaseSpec" {
 				var program = Effect::scoped( source.cached().flatMap( ( memo ) =>
 					memo.fork().flatMap( () => started.await() ).as( memo )
 				) ).tap( () => Effect::sync( () => events.add( "scope:closed" ) ) );
-				var memo = Effect::runSync( program );
+				Effect::runSync( program );
 				expect( events.toArray() ).toBe( [ "source:stopped", "scope:closed" ] );
+			} );
 
-				// A caller reaching the memo after its owning Scope closed is interrupted instead of waiting forever.
-				var outcome = Effect::runSyncExit( memo );
-				expect( outcome.isFailure() ).toBeTrue();
-				expect( outcome.cause().isInterrupted() ).toBeTrue();
-				expect( events.toArray() ).toBe( [ "source:stopped", "scope:closed" ] );
+			it( "executes an escaped memo fresh, once, in each separate run that uses it", () => {
+				var calls = new AtomicInteger( 0 );
+				var memo = Effect::runSync( Effect::sync( () => calls.incrementAndGet() ).cached().flatMap( ( created ) => created.as( created ) ) );
+
+				expect( Effect::runSync( memo.zip( memo ) ) ).toBe( [ 2, 2 ] );
+				expect( Effect::runSync( memo ) ).toBe( 3 );
+				expect( calls.get() ).toBe( 3 );
+			} );
+
+			it( "does not share an in-flight execution with a concurrent separate run", () => {
+				var calls = new AtomicInteger( 0 );
+				var gate = Deferred::make();
+				var started = Deferred::make();
+				var holder = {};
+				var source = Effect::sync( () => calls.incrementAndGet() ).tap( () => started.succeed( true ) )
+					.flatMap( ( count ) => gate.await().as( count ) );
+				var first = Effect::runFork( source.cached().flatMap( ( memo ) => Effect::sync( () => holder.memo = memo ).flatMap( () => memo ) ) );
+				Effect::runSync( started.await() );
+
+				var second = Effect::runFork( holder.memo );
+				try {
+					expect( AsyncTestSupport::awaitCondition( () => calls.get() == 2 ) ).toBeTrue();
+				} finally {
+					Effect::runSync( gate.succeed( true ) );
+				}
+
+				expect( [ first.join(), second.join() ] ).toBe( [ 1, 2 ] );
+			} );
+
+			it( "shares one execution with concurrent Stream mappers of the same run", () => {
+				var calls = new AtomicInteger( 0 );
+				var program = Effect::sync( () => calls.incrementAndGet() ).cached().flatMap( ( memo ) =>
+					Stream::fromArray( [ 1, 2, 3, 4 ] ).mapEffect( ( value ) => memo, { concurrency: 4 } ).runCollect()
+				);
+
+				expect( Effect::runSync( program ) ).toBe( [ 1, 1, 1, 1 ] );
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "never strands or memoizes an interruption when the owning Scope closes as a caller starts", () => {
+				for ( var attemptNumber = 1; attemptNumber <= 25; attemptNumber++ ) {
+					var program = Effect::scope().flatMap( ( outer ) => Effect::scoped(
+						Effect::succeed( attemptNumber ).cached().flatMap( ( memo ) => memo.zip( memo ).forkIn( outer ) )
+					) ).flatMap( ( caller ) => Effect::sync( () => AsyncTestSupport::awaitTermination( caller, 2000 ) ) );
+
+					var outcome = Effect::runSync( program );
+
+					expect( outcome.isSuccess() ).toBeTrue( "attempt #attemptNumber#: #outcome.isSuccess() ? '' : outcome.cause().pretty()#" );
+					expect( outcome.value() ).toBe( [ attemptNumber, attemptNumber ] );
+				}
 			} );
 
 		} );

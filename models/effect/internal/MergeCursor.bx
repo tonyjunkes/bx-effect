@@ -15,7 +15,7 @@ class {
 	variables.sources = [];
 	variables.limit = 0;
 	variables.events = null;
-	variables.pumpScope = new Scope();
+	variables.pumpScope = null;
 	variables.gates = {};
 	variables.ready = new java.util.ArrayDeque();
 	variables.owed = [];
@@ -28,8 +28,10 @@ class {
 	 * Allocates private coordination without opening any source.
 	 * @sources Stream descriptions to open lazily, one per pump.
 	 * @concurrency Maximum simultaneously active sources and admission slots.
+	 * @runRoot Root Scope of the consuming run, so pumps belong to that run; null starts a separate run.
 	 */
-	MergeCursor function init( required array sources, required numeric concurrency ) {
+	MergeCursor function init( required array sources, required numeric concurrency, any runRoot = null ) {
+		variables.pumpScope = new Scope( isNull( arguments.runRoot ) ? null : arguments.runRoot );
 		variables.sources = arguments.sources;
 		variables.limit = arguments.concurrency;
 		// Admission bounds these messages to one value per active source plus one completion per source.
