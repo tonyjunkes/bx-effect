@@ -4,6 +4,8 @@ import models.effect.Effect@bxeffect;
 import models.effect.Result@bxeffect;
 import models.effect.internal.ThrowablePolicy@bxeffect;
 import tests.resources.AnnotatedError;
+import tests.resources.AnnotatedTaggedError;
+import tests.resources.PlainError;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -150,6 +152,27 @@ class extends="testbox.system.BaseSpec" {
 
 				expect( Effect::runSync( structProgram ) ).toBe( 7 );
 				expect( Effect::runSync( annotationProgram ) ).toBe( "annotated" );
+			} );
+
+			it( "resolves tags in documented order: _tag, @effectError, exception type, class name, native class", () => {
+				var thrown = null;
+				try {
+					throw( type = "app.PaymentDeclined", message = "declined" );
+				} catch ( any caught ) {
+					thrown = caught;
+				}
+				var recovers = ( error, tag ) => Effect::runSync(
+					Effect::fail( error )
+						.catchTag( tag, ( failure ) => Effect::succeed( "matched" ) )
+						.catchAll( ( failure ) => Effect::succeed( "unmatched" ) )
+				);
+
+				expect( recovers( new AnnotatedTaggedError(), "ExplicitFailure" ) ).toBe( "matched" );
+				expect( recovers( new AnnotatedTaggedError(), "AnnotatedFailure" ) ).toBe( "unmatched" );
+				expect( recovers( new AnnotatedError(), "AnnotatedFailure" ) ).toBe( "matched" );
+				expect( recovers( thrown, "app.PaymentDeclined" ) ).toBe( "matched" );
+				expect( recovers( new PlainError(), "tests.resources.PlainError" ) ).toBe( "matched" );
+				expect( recovers( createObject( "java", "java.lang.StringBuilder" ), "java.lang.StringBuilder" ) ).toBe( "matched" );
 			} );
 
 			it( "runs fallback Effects for expected failures only", () => {
