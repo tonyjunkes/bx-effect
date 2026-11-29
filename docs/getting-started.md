@@ -30,8 +30,8 @@ Effects are lazy descriptions. Nothing runs until a runtime boundary:
 
 ```boxlang
 program = Effect::try(
-    try: () => JSONDeserialize( '{"name":"Ada"}' ),
-    catch: error => { _tag: "InvalidUserData", message: error.message }
+	try: () => JSONDeserialize( '{"name":"Ada"}' ),
+	catch: error => { _tag: "InvalidUserData", message: error.message }
 );
 
 outcome = Effect::runSyncExit( program );

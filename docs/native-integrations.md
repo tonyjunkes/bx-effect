@@ -44,14 +44,14 @@ CacheLive = Layer::effect(
 	Effect::sync( () => cache( "default" ) )
 );
 
-cachedUser = Effect::service( CacheProvider ).flatMap( provider ->
+cachedUser = Effect::service( CacheProvider ).flatMap( provider =>
 	Effect::fromAttempt(
 		provider.get( "user:#userId#" ),
-		() -> { _tag: "CacheMiss", key: "user:#userId#" }
+		() => { _tag: "CacheMiss", key: "user:#userId#" }
 	)
 );
 
-loadedUser = Effect::service( CacheProvider ).flatMap( provider ->
+loadedUser = Effect::service( CacheProvider ).flatMap( provider =>
 	Effect::sync( () => provider.getOrSet(
 		"user:#userId#",
 		() => loadUser( userId ),
@@ -60,7 +60,7 @@ loadedUser = Effect::service( CacheProvider ).flatMap( provider ->
 );
 ```
 
-For async lookup, use `Effect::fromBoxFuture(() -> provider.getAsync(key))` and
+For async lookup, use `Effect::fromBoxFuture(() => provider.getAsync(key))` and
 then `Effect::fromAttempt`. `getOrSet` returns the value directly, so it
 belongs inside a lazy `sync` with a synchronous native value loader. Native
 BoxCache coordinates concurrent loads for a key. Numeric TTLs are in seconds;
@@ -98,10 +98,10 @@ separately:
 
 ```boxlang
 requestProgram = Effect::tryBoxFuture(
-	try: () -> http( requestUrl ).get().timeout( 10 ).throwOnError( false ).sendAsync(),
-	catch: error -> { _tag: "HttpTransportError", message: error.message }
+	try: () => http( requestUrl ).get().timeout( 10 ).throwOnError( false ).sendAsync(),
+	catch: error => { _tag: "HttpTransportError", message: error.message }
 )
-	.flatMap( response -> response.statusCode >= 200 && response.statusCode < 300
+	.flatMap( response => response.statusCode >= 200 && response.statusCode < 300
 		? Effect::succeed( response )
 		: Effect::fail( {
 			_tag : "HttpStatusError",
@@ -138,14 +138,14 @@ then owns connection management for each operation:
 DatabaseName = ServiceTag::of( "app/DatabaseName" );
 DatabaseLive = Layer::succeed( DatabaseName, "applicationDB" );
 
-records = Effect::service( DatabaseName ).flatMap( name ->
+records = Effect::service( DatabaseName ).flatMap( name =>
 	Effect::try(
-		try: () -> queryExecute(
+		try: () => queryExecute(
 			"SELECT id FROM records WHERE id = :id",
 			{ id: { value: 1, sqltype: "integer" } },
 			{ datasource: name }
 		),
-		catch: error -> { _tag: "DatabaseError", message: error.message }
+		catch: error => { _tag: "DatabaseError", message: error.message }
 	)
 );
 ```
@@ -302,11 +302,11 @@ Use `acquireRelease` for a handle and keep native file operations:
 ```boxlang
 contents = Effect::acquireRelease(
 	Effect::try(
-		try: () -> fileOpen( path, "read" ),
-		catch: error -> { _tag: "FileOpenError", message: error.message }
+		try: () => fileOpen( path, "read" ),
+		catch: error => { _tag: "FileOpenError", message: error.message }
 	),
-	handle -> Effect::sync( () -> fileClose( handle ) )
-).flatMap( handle -> Effect::sync( () -> fileRead( handle ) ) );
+	handle => Effect::sync( () => fileClose( handle ) )
+).flatMap( handle => Effect::sync( () => fileRead( handle ) ) );
 ```
 
 For many values, build a `Stream::acquireRelease` source around the handle so

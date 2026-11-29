@@ -78,6 +78,19 @@ spaces. Releases also require a `## <version>` heading in `CHANGELOG.md`, and
 `tests/ci/release-workflow-test.sh` asserts the workflow structure. See
 [the workflows](.github/workflows) and [consumer fixture](tests/consumer/Smoke.bxm).
 
+## Documentation snippets
+
+The default suite checks documentation examples. `tests/specs/docs/DocSnippetSpec.bx`
+reads every fenced `boxlang` block in `docs/*.md`, `README.md` and `SKILL.md`, and
+parses each one with BoxLang's `ortus.boxlang.compiler.parser.Parser`, which is
+available from 1.18.0. A block fails the check if it does not parse, uses a `->`
+lambda, or indents with spaces. Write doc closures with `=>`, because lambdas
+cannot see outer variables, outer arguments or user-defined functions. Snippets
+are parsed but not executed, so placeholders such as `userId` are allowed. The
+spec also runs the checker against `tests/resources/docs/seeded-snippets.md` to
+prove it reports each failure and ignores arrows in strings, comments and other
+fence languages. Keep that fixture outside `docs/`.
+
 ## Changes and evidence
 
 Trace behavior through callers, the [public inventory](docs/public-api.md), and

@@ -7,13 +7,13 @@ values with a `Context` or a `Layer`.
 Database = ServiceTag::of( "app/Database" );
 
 DatabaseLive = Layer::effect(
-    Database,
-    Effect::sync( () => datasource.getConnection() )
+	Database,
+	Effect::sync( () => datasource.getConnection() )
 );
 
 query = Effect::service( Database )
-    .map( db => db.query( "select 1" ) )
-    .provide( DatabaseLive );
+	.map( db => db.query( "select 1" ) )
+	.provide( DatabaseLive );
 ```
 
 Contexts are immutable by contract: provisioning copies the service map and

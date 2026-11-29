@@ -1,0 +1,82 @@
+import java.lang.Class;
+import ortus.boxlang.compiler.parser.Parser;
+import ortus.boxlang.compiler.parser.BoxSourceType;
+
+/**
+ * Extracts fenced `boxlang` blocks from Markdown files and reports snippets that
+ * use `->` lambdas or that BoxLang's own parser rejects.
+ */
+class {
+
+	/**
+	 * Returns every fenced `boxlang` block in a Markdown file.
+	 *
+	 * @markdownPath Absolute path of the Markdown file to scan.
+	 */
+	array function extractBlocks( required string markdownPath ) {
+		var blocks = [];
+		var lines = fileRead( arguments.markdownPath ).replace( char( 13 ), "", "all" ).listToArray( char( 10 ), true );
+		var current = javacast( "null", "" );
+		for ( var index = 1; index <= lines.len(); index++ ) {
+			var line = lines[ index ];
+			if ( isNull( current ) ) {
+				var opening = reFind( "^(\s*)```boxlang\s*$", line, 1, true );
+				if ( opening.pos[ 1 ] ) {
+					current = {
+						file: arguments.markdownPath,
+						line: index + 1,
+						indent: opening.len[ 2 ],
+						lines: []
+					};
+				}
+			} else if ( reFind( "^\s*```\s*$", line ) ) {
+				blocks.append( {
+					file: current.file,
+					line: current.line,
+					code: current.lines.toList( char( 10 ) )
+				} );
+				current = javacast( "null", "" );
+			} else {
+				current.lines.append( current.indent ? reReplace( line, "^\s{0,#current.indent#}", "" ) : line );
+			}
+		}
+		return blocks;
+	}
+
+	/**
+	 * Returns a readable finding for each space-indented line, parse issue and
+	 * `->` lambda in a block. Lambdas are found in the parsed syntax tree, so
+	 * `->` inside strings or comments is not reported. Spaces that align a doc
+	 * comment's `*` are allowed.
+	 *
+	 * @block A block returned by `extractBlocks()`.
+	 */
+	array function findings( required struct block ) {
+		var markdownPath = arguments.block.file;
+		var firstLine = arguments.block.line;
+		var problems = [];
+		var codeLines = arguments.block.code.listToArray( char( 10 ), true );
+		for ( var index = 1; index <= codeLines.len(); index++ ) {
+			if ( reFind( "^\t* +[^ *]", codeLines[ index ] ) ) {
+				problems.append( markdownPath & ":" & ( firstLine + index - 1 ) & " indents with spaces; use tabs" );
+			}
+		}
+
+		var parsed = new Parser().parse( arguments.block.code, BoxSourceType.BOXSCRIPT );
+		if ( !parsed.isCorrect() ) {
+			for ( var issue in parsed.getIssues() ) {
+				problems.append( markdownPath & ":" & firstLine & " does not parse: " & issue.getMessage() );
+			}
+			return problems;
+		}
+
+		var lambdaType = Class::forName( "ortus.boxlang.compiler.ast.expression.BoxLambda" );
+		for ( var lambda in parsed.getRoot().getDescendantsOfType( lambdaType ) ) {
+			problems.append(
+				markdownPath & ":" & ( firstLine + lambda.getPosition().getStart().getLine() - 1 ) & " uses a -> lambda; use a => closure"
+			);
+		}
+		return problems;
+	}
+
+}

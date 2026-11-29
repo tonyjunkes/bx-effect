@@ -18,14 +18,14 @@ ApplicationLive = Layer::succeed( DatabaseName, "applicationDB" );
 runtime = ManagedRuntime::make( ApplicationLive );
 try {
 	value = runtime.runSync(
-        Effect::service( DatabaseName ).flatMap( name => Effect::try(
-            try: () => queryExecute(
-                "SELECT id FROM records WHERE id = :id",
-                { id: { value: 1, sqltype: "integer" } },
-                { datasource: name }
-            ),
-            catch: error => { _tag: "DatabaseError", message: error.message }
-        ) )
+		Effect::service( DatabaseName ).flatMap( name => Effect::try(
+			try: () => queryExecute(
+				"SELECT id FROM records WHERE id = :id",
+				{ id: { value: 1, sqltype: "integer" } },
+				{ datasource: name }
+			),
+			catch: error => { _tag: "DatabaseError", message: error.message }
+		) )
 	);
 } finally {
 	closeExit = runtime.close();
@@ -75,10 +75,10 @@ global runtime or lifecycle interceptor:
 
 ```boxlang
 function onApplicationStart() {
-    var cacheTag = ServiceTag::of( "app/Cache" );
-    application.effectRuntime = ManagedRuntime::make(
-        Layer::effect( cacheTag, Effect::sync( () => cache( "default" ) ) )
-    );
+	var cacheTag = ServiceTag::of( "app/Cache" );
+	application.effectRuntime = ManagedRuntime::make(
+		Layer::effect( cacheTag, Effect::sync( () => cache( "default" ) ) )
+	);
 	return true;
 }
 

@@ -1,0 +1,49 @@
+import java.io.File;
+
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.root = new File( getDirectoryFromPath( getCurrentTemplatePath() ) & "../../../" ).getCanonicalPath() & "/";
+		variables.checker = new tests.resources.DocSnippets();
+	}
+
+	function run() {
+		describe( "Documentation snippets", () => {
+
+			it( "keeps every fenced boxlang block in the guides, README and usage skill parseable, tab-indented and free of -> lambdas", () => {
+				var guides = [];
+				guides.append( directoryList( root & "docs", false, "path", "*.md" ), true );
+				guides.append( root & "README.md" );
+				guides.append( root & "SKILL.md" );
+				var blockCount = 0;
+				var problems = [];
+				for ( var guide in guides ) {
+					for ( var block in checker.extractBlocks( guide ) ) {
+						blockCount++;
+						problems.append( checker.findings( block ), true );
+					}
+				}
+
+				expect( blockCount ).toBeGT( 0 );
+				if ( problems.len() ) {
+					fail( problems.toList( char( 10 ) ) );
+				}
+			} );
+
+			it( "reports seeded -> lambdas, unparseable blocks and space indentation, ignoring arrows in strings, comments and other languages", () => {
+				var fixture = root & "tests/resources/docs/seeded-snippets.md";
+				var blocks = checker.extractBlocks( fixture );
+				var problems = blocks.map( ( block ) => checker.findings( block ) );
+
+				expect( blocks.len() ).toBe( 4 );
+				expect( problems[ 1 ] ).toBe( [] );
+				expect( problems[ 2 ] ).toBe( [ fixture & ":14 uses a -> lambda; use a => closure" ] );
+				expect( problems[ 3 ] ).notToBeEmpty();
+				expect( problems[ 3 ][ 1 ] ).toInclude( fixture & ":22 does not parse:" );
+				expect( problems[ 4 ] ).toBe( [ fixture & ":30 indents with spaces; use tabs" ] );
+			} );
+
+		} );
+	}
+
+}
