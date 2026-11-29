@@ -1,0 +1,18 @@
+import models.effect.Effect@bxeffect;
+
+/** Observes a SynchronizedRef's write permit through its public behaviour. */
+class {
+
+	/**
+	 * Reports whether a no-op write cannot obtain the write permit within a short wait.
+	 *
+	 * @cell SynchronizedRef to probe; an unlocked cell is rewritten with its current value.
+	 * @waitMillis How long the probe waits for the permit before treating the cell as locked.
+	 */
+	static boolean function isLocked( required any cell, numeric waitMillis = 25 ) {
+		return !Effect::runSyncExit(
+			arguments.cell.modify( ( current ) => [ true, isNull( current ) ? null : current ] ).timeout( arguments.waitMillis )
+		).isSuccess();
+	}
+
+}

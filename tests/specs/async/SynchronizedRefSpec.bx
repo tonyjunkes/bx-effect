@@ -3,6 +3,8 @@ import models.effect.Deferred@bxeffect;
 import models.effect.SynchronizedRef@bxeffect;
 import java.util.concurrent.atomic.AtomicInteger;
 import tests.resources.AsyncTestSupport;
+import tests.resources.SynchronizedRefProbe;
+import java.lang.System;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -118,7 +120,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( died.cause().kind() ).toBe( "Die" );
 				expect( invalid.cause().defect().type ).toBe( "bxeffect.InvalidRefModificationException" );
 				expect( Effect::runSync( cell.get() ) ).toBe( 7 );
-				expect( cell.isLocked() ).toBeFalse();
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse();
 			} );
 
 			it( "leaves the value unchanged and releases the permit when an update is interrupted", () => {
@@ -130,13 +132,53 @@ class extends="testbox.system.BaseSpec" {
 				} ) );
 
 				expect( Effect::runSync( started.await() ) ).toBeTrue();
-				expect( cell.isLocked() ).toBeTrue();
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeTrue();
 				fiber.interrupt();
 
 				expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
 				expect( Effect::runSync( cell.get() ) ).toBe( 1 );
-				AsyncTestSupport::awaitCondition( () => !cell.isLocked() );
+				AsyncTestSupport::awaitCondition( () => !SynchronizedRefProbe::isLocked( cell ) );
 				expect( Effect::runSync( cell.updateAndGetEffect( ( value ) => Effect::succeed( value + 1 ) ) ) ).toBe( 2 );
+			} );
+
+			it( "discards a write whose update observed interruption before it committed", () => {
+				var holder = {};
+				var ready = Deferred::make();
+				var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
+				var selfInterrupting = ( value ) => {
+					holder.fiber.interrupt();
+					return value + 1;
+				};
+				holder.fiber = Effect::runFork( ready.await().flatMap( () => cell.update( selfInterrupting ) ) );
+				Effect::runSync( ready.succeed( true ) );
+
+				expect( AsyncTestSupport::awaitTermination( holder.fiber ).cause().kind() ).toBe( "Interrupt" );
+				expect( Effect::runSync( cell.get() ) ).toBe( 0 );
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse();
+			} );
+
+			it( "never loses, duplicates or reports success without a write under seeded interruption (seed 1102026)", () => {
+				var randomizer = new java.util.Random( 1102026 );
+				for ( var iteration = 1; iteration <= 200; iteration++ ) {
+					var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
+					var fiber = Effect::runFork( cell.updateAndGetEffect( ( value ) => Effect::sync( () => value + 1 ) ) );
+					var spinUntil = System::nanoTime() + randomizer.nextInt( 1500000 );
+					while ( System::nanoTime() < spinUntil ) {
+						// Busy-wait so the interrupt lands at a seeded point of the update.
+					}
+					fiber.interrupt();
+
+					var outcome = AsyncTestSupport::awaitTermination( fiber );
+					var stored = Effect::runSync( cell.get() );
+
+					if ( outcome.isSuccess() ) {
+						expect( [ outcome.value(), stored ] ).toBe( [ 1, 1 ], "iteration #iteration#" );
+					} else {
+						expect( outcome.cause().isInterrupted() ).toBeTrue( "iteration #iteration#" );
+						expect( [ 0, 1 ] ).toInclude( stored, "iteration #iteration#" );
+					}
+					expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse( "iteration #iteration#" );
+				}
 			} );
 
 			it( "honours an interrupt while waiting for the permit", () => {
@@ -152,7 +194,7 @@ class extends="testbox.system.BaseSpec" {
 					waiterRan.incrementAndGet();
 					return Effect::succeed( value + 100 );
 				} ) );
-				AsyncTestSupport::awaitCondition( () => cell.isLocked() );
+				AsyncTestSupport::awaitCondition( () => SynchronizedRefProbe::isLocked( cell ) );
 				expect( waiter.isDone() ).toBeFalse();
 
 				waiter.interrupt();
@@ -162,7 +204,7 @@ class extends="testbox.system.BaseSpec" {
 				Effect::runSync( release.succeed( true ) );
 				holder.join();
 				expect( Effect::runSync( cell.get() ) ).toBe( 11 );
-				expect( cell.isLocked() ).toBeFalse();
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse();
 			} );
 
 			it( "refreshes a shared token exactly once under contention", () => {

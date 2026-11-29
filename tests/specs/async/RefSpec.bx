@@ -80,13 +80,6 @@ class extends="testbox.system.BaseSpec" {
 					.toBe( "fresh" );
 			} );
 
-			it( "keeps its value in a JDK AtomicReference", () => {
-				var cell = Effect::runSync( Ref::make( 1 ) );
-				expect( cell.atomicReference() ).toBeInstanceOf( "java.util.concurrent.atomic.AtomicReference" );
-				cell.atomicReference().set( 7 );
-				expect( Effect::runSync( cell.get() ) ).toBe( 7 );
-			} );
-
 			it( "loses no updates across concurrent Fibers", () => {
 				var counter = Effect::runSync( Ref::make( 0 ) );
 				var increments = [];
@@ -130,7 +123,7 @@ class extends="testbox.system.BaseSpec" {
 				var program = cell.updateAndGet( ( value ) => {
 					attempts.incrementAndGet();
 					if ( interfered.compareAndSet( 0, 1 ) ) {
-						cell.atomicReference().set( 100 );
+						Effect::runSync( cell.set( 100 ) );
 					}
 					return value + 1;
 				} );
