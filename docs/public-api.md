@@ -1,6 +1,6 @@
 # Public API Inventory
 
-This page is the compatibility boundary for BX Effect `1.x`. Import every
+This page is the compatibility boundary for BX Effect `2.x`. Import every
 public class through the activated module mapping:
 
 ```boxlang
@@ -10,6 +10,10 @@ import models.effect.Effect@bxeffect;
 The supported API is the inventory below. Interpreter, cursor, and coordination
 methods used between module classes, and classes under `models.effect.internal`,
 are implementation details even when BoxLang permits calling them directly.
+
+Upgrading from 1.x? See the [migration guide](migrating-to-2.0.md). For names
+shared with Effect 4, the intentional differences, and native replacements, see
+[Coming from Effect](coming-from-effect.md).
 
 ## Effect values and outcomes
 
@@ -111,13 +115,14 @@ active sources; running pulls plus delivered values awaiting the next demand
 stay within it. The first source failure to complete fails the merged Stream
 after every opened source closes. See [Streams](streams.md#merging-pull-based-sources).
 
-## Compatibility policy for 1.x
+## Compatibility policy for 2.x
 
 BX Effect follows semantic versioning for the supported surface above:
 
 - patch releases preserve this inventory and documented semantics;
 - minor releases add compatible capabilities; breaking changes require a major
-  release and must be called out in the changelog and migration notes;
+  release and must be called out in the changelog and migration notes. The 2.0
+  changes are in the [migration guide](migrating-to-2.0.md);
 - additions require focused failure-channel, laziness, Context, and cleanup
   tests as applicable; and
 - removal, renaming, changed defaults, changed error tags, new eager work, or a

@@ -76,3 +76,7 @@ Wrap nullable APIs with native `Attempt` and `Effect::fromAttempt`, manual
 try/finally resources with `acquireRelease`, and existing BoxFuture pipelines
 with `fromBoxFuture`. Existing BoxLang caches, logging, schedulers, and
 executors remain the platform facilities to use.
+
+If you know Effect, [Coming from Effect](coming-from-effect.md) lists the names
+BX Effect shares with Effect 4 and where it differs. If you are upgrading from 1.x,
+follow the [migration guide](migrating-to-2.0.md).

@@ -12,7 +12,9 @@ or release resources when work finishes or is interrupted. You can introduce it
 around one operation and build from there.
 
 Inspired by [Effect](https://effect.website/), BX Effect provides its own API for
-BoxLang applications.
+BoxLang applications. Since 2.0 the names it shares with Effect 4 mean the same
+thing. If you know Effect, start with [Coming from Effect](docs/coming-from-effect.md);
+if you are upgrading from 1.x, follow the [migration guide](docs/migrating-to-2.0.md).
 
 ## Requirements
 
@@ -24,13 +26,13 @@ BoxLang applications.
 | Capability | What you can do |
 | --- | --- |
 | Workflow composition | Transform results with `map`, chain operations with `flatMap`, and observe values with `tap`. |
-| Error handling | Map synchronous or native future failures to expected errors while keeping defects and interruption distinguishable. Inspect complete outcomes with `Exit` and `Cause`. |
-| Retries and timing | Retry failed operations, cap backoff waits with `Schedule.maxDelay`, repeat successful ones, and set timeouts. |
-| Concurrency | Run batches with a concurrency limit, race operations for the first success (`race`) or first completion (`raceFirst`), fall back sequentially with `firstSuccessOf`, and manage running work through Fibers. Integrate existing `BoxFuture` APIs. |
+| Error handling | Map synchronous or native future failures to expected errors while keeping defects and interruption distinguishable. Recover the first expected failure with `catchAll`, `result()`, or `catchDefect`, and inspect complete outcomes with `Exit` and `Cause` (`reasons()` lists leaves and marks cleanup failures). |
+| Retries and timing | Retry failed operations, cap backoff waits with `Schedule.maxDelay`, repeat successful ones, set timeouts (`timeout`, `timeoutOption`), bound total retry time with `upTo`, and align a wait to a cron time with `Schedule::cron`. |
+| Concurrency | Run batches with a concurrency limit, race operations for the first success (`race`) or first completion (`raceFirst`), fall back sequentially with `firstSuccessOf`, and manage running work through Fibers, including `forkIn` and `forkDetach`. Integrate existing `BoxFuture` APIs. |
 | Resource cleanup | Pair acquisition with release and use `Effect::scoped` for local lifetimes that finish children and cleanup before following work. |
-| Dependency management | Supply services through `Context` and `Layer`, and reuse services across runs with `ManagedRuntime`. |
+| Dependency management | Supply services through `Context` and `Layer`, and reuse services across runs with `ManagedRuntime`. Each `provide` shares enclosing builds and releases its own at exit. |
 | Coordination | Signal completion with `Deferred`, limit access with `Semaphore`, share atomic state with `Ref` and `SynchronizedRef`, buffer work with `Queue`, broadcast through `PubSub`, and track workers started over time with `FiberSet`. |
-| Streams | Transform and consume sequences on demand, with explicit bounded concurrent mapping, Queue/PubSub sources, and cleanup when consumption ends. |
+| Streams | Transform and consume sequences on demand, with explicit bounded concurrent mapping, `merge` and `mergeAll` for fan-in, Queue/PubSub sources, and cleanup when consumption ends. |
 | Testing and diagnostics | Control time with `TestClock` and observe runtime events with an optional observer or logging adapter. |
 
 ## Installation
@@ -160,16 +162,18 @@ choose a guide for the next concern in your application:
 
 | Guide | Learn how to… |
 | --- | --- |
-| [Error handling and outcomes](docs/error-model.md) | Distinguish expected errors, defects, and interruption; work with `Exit`, `Cause`, and `Attempt`. |
+| [Error handling and outcomes](docs/error-model.md) | Distinguish expected errors, defects, and interruption; recover with the typed rule; work with `Exit`, `Cause`, and `Attempt`. |
 | [Resources and cleanup](docs/resources.md) | Acquire resources, register release actions, and handle cleanup failures. |
 | [Services and Layers](docs/services-and-layers.md) | Declare dependencies, provide implementations, and compose service setup. |
 | [ManagedRuntime](docs/managed-runtime.md) | Reuse application services across runs and shut them down safely. |
-| [Concurrency and coordination](docs/concurrency.md) | Use BoxFutures, Fibers, Deferred, Semaphore, Queue, and PubSub. |
+| [Concurrency and coordination](docs/concurrency.md) | Use BoxFutures, Fibers, racing, Deferred, Semaphore, Ref, FiberSet, Queue, and PubSub. |
 | [Streams](docs/streams.md) | Build and consume sequences with demand-driven processing and resource cleanup. |
 | [Schedules and timeouts](docs/schedules.md) | Configure retries, repeats, and timeouts, and test timing with `TestClock`. |
 | [Runtime observability](docs/observability.md) | Observe runtime events and connect an existing logger. |
 | [BoxLang integration recipes](docs/native-integrations.md) | Wrap HTTP, database, file, and asynchronous operations. |
-| [Public API and compatibility](docs/public-api.md) | Find the supported classes and methods for the 1.x API. |
+| [Coming from Effect](docs/coming-from-effect.md) | Find the names shared with Effect 4, the intentional differences, and the BoxLang-native replacements. |
+| [Migrating from 1.x to 2.0](docs/migrating-to-2.0.md) | Update typed recovery, racing, `all`, and Layer sharing code, with 1.x and 2.0 snippets. |
+| [Public API and compatibility](docs/public-api.md) | Find the supported classes and methods for the 2.x API. |
 
 ## Contributing & Testing
 
