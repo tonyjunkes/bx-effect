@@ -244,6 +244,18 @@ class extends="testbox.system.BaseSpec" {
 				expect( ThrowablePolicy::isFatal( escapedError ) ).toBeTrue();
 			} );
 
+			it( "copies tagged handler tables and handles only expected matching errors lazily", () => {
+				var calls = 0;
+				var handlers = { Missing: error => Effect::sync( () => { calls++; return error.id; } ) };
+				var program = Effect::fail( { _tag: "Missing", id: 42 } ).catchTags( handlers );
+				handlers.Missing = error => Effect::succeed( 0 );
+				expect( calls ).toBe( 0 );
+				expect( Effect::runSync( program ) ).toBe( 42 );
+				expect( calls ).toBe( 1 );
+				expect( Effect::runSyncExit( Effect::fail( "untagged" ).catchTags( handlers ) ).cause().error() ).toBe( "untagged" );
+				expect( Effect::runSyncExit( Effect::die( { _tag: "Missing" } ).catchTags( handlers ) ).cause().kind() ).toBe( "Die" );
+			} );
+
 		} );
 	}
 
