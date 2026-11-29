@@ -1,0 +1,284 @@
+import models.effect.Effect@bxeffect;
+import models.effect.Stream@bxeffect;
+import models.effect.context.Context@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Stream merge", () => {
+			it( "preserves per-source order and ends only after every source ends", () => {
+				var outcome = runProgram( Stream::fromArray( [ "a1", "a2", "a3" ] )
+					.merge( Stream::fromArray( [ "b1", "b2" ] ) ).runCollect() );
+				var values = outcome.value();
+				expect( values.len() ).toBe( 5 );
+				expect( values.filter( value => left( value, 1 ) == "a" ) ).toBe( [ "a1", "a2", "a3" ] );
+				expect( values.filter( value => left( value, 1 ) == "b" ) ).toBe( [ "b1", "b2" ] );
+			} );
+
+			it( "bounds running pulls plus delivered-but-unconsumed values by the window while the consumer stalls", () => {
+				for ( var window in [ 1, 2, 3 ] ) {
+					var pulls = [ new AtomicInteger(), new AtomicInteger(), new AtomicInteger() ];
+					var pullers = new java.util.concurrent.CopyOnWriteArrayList();
+					var stalled = new CountDownLatch( 1 );
+					var resume = new CountDownLatch( 1 );
+					var consumed = new java.util.concurrent.CopyOnWriteArrayList();
+					var sources = [];
+					for ( var sourceIndex = 1; sourceIndex <= 3; sourceIndex++ ) {
+						sources.append( countedSource( sourceIndex, pulls[ sourceIndex ], pullers ) );
+					}
+					var program = Stream::mergeAll( sources, { concurrency: window } ).take( 9 ).runForEach( value =>
+						Effect::sync( () => {
+							consumed.add( value );
+							if ( consumed.size() == 1 ) {
+								stalled.countDown();
+								awaitGate( resume );
+							}
+						} ) );
+					var fiber = Effect::runFork( program );
+					try {
+						awaitGate( stalled );
+						AsyncTestSupport::awaitCondition( () => totalOf( pulls ) == window );
+						// Every pump that pulled now waits for its slot; no further pull can start.
+						AsyncTestSupport::awaitCondition( () => allWaiting( pullers ) );
+						expect( totalOf( pulls ) ).toBe( window );
+						for ( var counter in pulls ) { expect( counter.get() ).toBeLTE( 1 ); }
+						resume.countDown();
+						expect( AsyncTestSupport::awaitTermination( fiber ).isSuccess() ).toBeTrue();
+						expect( consumed.size() ).toBe( 9 );
+						for ( var sourceIndex = 1; sourceIndex <= 3; sourceIndex++ ) {
+							var prefix = "s#sourceIndex#-";
+							var ofSource = consumed.toArray().filter( value => left( value, len( prefix ) ) == prefix );
+							for ( var position = 1; position <= ofSource.len(); position++ ) {
+								expect( ofSource[ position ] ).toBe( prefix & position );
+							}
+						}
+					} finally {
+						resume.countDown();
+						stopFiber( fiber );
+					}
+				}
+			} );
+
+			it( "never has more active sources than the mergeAll concurrency limit", () => {
+				var active = new AtomicInteger();
+				var peak = new AtomicInteger();
+				var sources = [];
+				for ( var sourceIndex = 1; sourceIndex <= 5; sourceIndex++ ) {
+					sources.append( Stream::acquireRelease(
+						Effect::sync( () => { peak.accumulateAndGet( active.incrementAndGet(), ( left, right ) => max( left, right ) ); return "r"; } ),
+						resource => Effect::sync( () => active.decrementAndGet() ),
+						resource => Stream::fromArray( [ "#resource#a", "#resource#b", "#resource#c" ] ) ) );
+				}
+				var outcome = runProgram( Stream::mergeAll( sources, { concurrency: 2 } ).runCollect() );
+				expect( outcome.value().len() ).toBe( 15 );
+				expect( peak.get() ).toBe( 2 );
+				expect( active.get() ).toBe( 0 );
+			} );
+
+			it( "is lazy and gives each consumer a fresh cursor", () => {
+				var opened = new AtomicInteger();
+				var source = Stream::acquireRelease( Effect::sync( () => opened.incrementAndGet() ),
+					resource => Effect::succeed( null ), resource => Stream::fromArray( [ 1, 2 ] ) );
+				var merged = source.merge( Stream::fromArray( [ 3 ] ) );
+				var program = merged.runCollect();
+				expect( opened.get() ).toBe( 0 );
+				expect( runProgram( program ).value().len() ).toBe( 3 );
+				expect( runProgram( program ).value().len() ).toBe( 3 );
+				expect( opened.get() ).toBe( 2 );
+				expect( runProgram( merged.take( 0 ).runCollect() ).value() ).toBeEmpty();
+				expect( opened.get() ).toBe( 2 );
+				expect( runProgram( Stream::mergeAll( [] ).runCollect() ).value() ).toBeEmpty();
+			} );
+
+			it( "fails with the first source failure to complete after interrupting others and closing every source", () => {
+				var log = new java.util.concurrent.CopyOnWriteArrayList();
+				var blockedEntered = new CountDownLatch( 1 );
+				var pending = futureNew();
+				var blocked = loggedSource( "blocked", log, Stream::fromEffect( Effect::fromBoxFuture( () => {
+					blockedEntered.countDown();
+					return pending;
+				} ) ), true );
+				var failing = loggedSource( "failing", log, Stream::fromEffect(
+					Effect::sync( () => awaitGate( blockedEntered ) ).flatMap( () => Effect::fail( "boom" ) ) ), false );
+				var outcome = runProgram( blocked.merge( failing ).runCollect().catchCause( failureCause => Effect::sync( () => {
+					return {
+						failures: failureCause.failures(),
+						marks: failureCause.reasons().map( reason => reason.error() & ":" & reason.isCleanup() ),
+						defect: failureCause.isDefect(),
+						log: log.toArray()
+					};
+				} ) ) );
+				expect( outcome.value().failures ).toBe( [ "boom", "release-blocked" ] );
+				expect( outcome.value().marks ).toBe( [ "boom:false", "release-blocked:true" ] );
+				expect( outcome.value().defect ).toBeFalse();
+				expect( arraySort( outcome.value().log, "text" ) ).toBe( [ "close-blocked", "close-failing" ] );
+				expect( pending.isCancelled() ).toBeTrue();
+			} );
+
+			it( "closes every source before Stream recovery opens its replacement", () => {
+				var log = new java.util.concurrent.CopyOnWriteArrayList();
+				var pending = futureNew();
+				var blocked = loggedSource( "blocked", log, Stream::fromEffect( Effect::fromBoxFuture( () => pending ) ), false );
+				var outcome = runProgram( blocked.merge( Stream::fail( "boom" ) )
+					.catchAll( error => Stream::suspend( () => Stream::succeed( "#error#:#log.size()#" ) ) ).runCollect() );
+				expect( outcome.value() ).toBe( [ "boom:1" ] );
+				expect( pending.isCancelled() ).toBeTrue();
+			} );
+
+			it( "stops admission on an early take, closing sources before following work without a replacement pull", () => {
+				var log = new java.util.concurrent.CopyOnWriteArrayList();
+				var fastPulls = new AtomicInteger();
+				var laterOpened = new AtomicInteger();
+				var pending = futureNew();
+				var fast = loggedSource( "fast", log, countedSource( 1, fastPulls, new java.util.concurrent.CopyOnWriteArrayList() ), false );
+				var blocked = loggedSource( "blocked", log, Stream::fromEffect( Effect::fromBoxFuture( () => pending ) ), false );
+				var later = Stream::suspend( () => { laterOpened.incrementAndGet(); return Stream::fromArray( [ "later" ] ); } );
+				var outcome = runProgram( Stream::mergeAll( [ fast, blocked, later ], { concurrency: 2 } ).take( 1 ).runCollect()
+					.map( values => { return { values: values, log: arraySort( log.toArray(), "text" ) }; } ) );
+				expect( outcome.value().values ).toBe( [ "s1-1" ] );
+				expect( outcome.value().log ).toBe( [ "close-blocked", "close-fast" ] );
+				expect( fastPulls.get() ).toBe( 1 );
+				expect( laterOpened.get() ).toBe( 0 );
+				expect( pending.isCancelled() ).toBeTrue();
+			} );
+
+			it( "closes every source when the consumer is interrupted and retains cleanup failures once", () => {
+				var log = new java.util.concurrent.CopyOnWriteArrayList();
+				var entered = new CountDownLatch( 2 );
+				var pending = [ futureNew(), futureNew() ];
+				var sources = [];
+				for ( var sourceIndex = 1; sourceIndex <= 2; sourceIndex++ ) {
+					sources.append( loggedSource( "s#sourceIndex#", log, blockedSource( entered, pending[ sourceIndex ] ), true ) );
+				}
+				var fiber = Effect::runFork( Stream::mergeAll( sources ).runDrain() );
+				try {
+					awaitGate( entered );
+				} finally {
+					fiber.interrupt();
+				}
+				var outcome = AsyncTestSupport::awaitTermination( fiber );
+				expect( outcome.cause().isInterrupted() ).toBeTrue();
+				expect( outcome.cause().isDefect() ).toBeFalse();
+				expect( arraySort( outcome.cause().failures(), "text" ) ).toBe( [ "release-s1", "release-s2" ] );
+				for ( var reason in outcome.cause().reasons() ) {
+					if ( reason.kind() == "Fail" ) { expect( reason.isCleanup() ).toBeTrue(); }
+				}
+				expect( arraySort( log.toArray(), "text" ) ).toBe( [ "close-s1", "close-s2" ] );
+				expect( pending[ 1 ].isCancelled() && pending[ 2 ].isCancelled() ).toBeTrue();
+			} );
+
+			it( "keeps a source's pull-acquired resources alive until that source closes", () => {
+				var released = new AtomicInteger();
+				var seen = new java.util.concurrent.CopyOnWriteArrayList();
+				var source = Stream::fromEffect( Effect::acquireRelease( Effect::succeed( "resource" ),
+					resource => Effect::sync( () => released.incrementAndGet() ) ) )
+					.flatMap( resource => Stream::fromArray( [ resource, resource ] ) );
+				var outcome = runProgram( source.merge( Stream::empty() ).runForEach( value =>
+					Effect::sync( () => seen.add( released.get() ) ) ) );
+				expect( outcome.isSuccess() ).toBeTrue();
+				expect( seen.toArray() ).toBe( [ 0, 0 ] );
+				expect( released.get() ).toBe( 1 );
+			} );
+
+			it( "runs sources with the consumer Context and restores it afterwards", () => {
+				var tag = ServiceTag::of( "stream/MergeLabel" );
+				var labelled = id => Stream::fromEffect( Effect::service( tag ).map( label => label & id ) );
+				var outcome = runProgram( Stream::mergeAll( [ labelled( 1 ), labelled( 2 ) ] )
+					.provide( Context::empty().add( tag, "ctx" ) ).runCollect()
+					.flatMap( values => Effect::service( tag ).exit().map( after => { return { values: arraySort( values, "text" ), after: after.isSuccess() }; } ) ) );
+				expect( outcome.value().values ).toBe( [ "ctx1", "ctx2" ] );
+				expect( outcome.value().after ).toBeFalse();
+			} );
+
+			it( "is stack-safe over long sources and a long merge chain", () => {
+				var many = [];
+				for ( var index = 1; index <= 2500; index++ ) { many.append( index ); }
+				var fiber = Effect::runFork( Stream::fromArray( many ).merge( Stream::fromArray( many ) )
+					.map( value => value * 2 ).runFold( 0, ( total, value ) => total + value ) );
+				try {
+					expect( AsyncTestSupport::awaitTermination( fiber, 60000 ).value() ).toBe( 2500 * 2501 * 2 );
+				} finally {
+					stopFiber( fiber );
+				}
+				var chained = Stream::succeed( 0 );
+				for ( var index = 1; index <= 20; index++ ) { chained = chained.merge( Stream::succeed( index ) ); }
+				expect( runProgram( chained.runFold( 0, ( total, value ) => total + value ) ).value() ).toBe( 210 );
+			} );
+
+			it( "rejects unsupported options and non-Stream sources eagerly", () => {
+				for ( var settings in [ { concurrency: 0 }, { concurrency: 1.5 }, { concurrency: "unbounded" }, { unordered: true } ] ) {
+					expect( () => Stream::mergeAll( [ Stream::empty() ], settings ) ).toThrow();
+				}
+				expect( () => Stream::mergeAll( [ Stream::empty(), "not a stream" ] ) ).toThrow();
+			} );
+		} );
+	}
+
+	private any function blockedSource( required any entered, required any pending ) {
+		var gate = arguments.entered;
+		var future = arguments.pending;
+		return Stream::fromEffect( Effect::fromBoxFuture( () => {
+			gate.countDown();
+			return future;
+		} ) );
+	}
+
+	private any function loggedSource( required string name, required any log, required any inner, required boolean failRelease ) {
+		var label = arguments.name;
+		var events = arguments.log;
+		var body = arguments.inner;
+		var failing = arguments.failRelease;
+		return Stream::acquireRelease( Effect::succeed( label ), resource => Effect::sync( () => events.add( "close-#resource#" ) )
+			.flatMap( () => failing ? Effect::fail( "release-#resource#" ) : Effect::succeed( null ) ), resource => body );
+	}
+
+	private any function countedSource( required numeric sourceIndex, required any counter, required any pullers ) {
+		var label = arguments.sourceIndex;
+		var pullCount = arguments.counter;
+		var threads = arguments.pullers;
+		return Stream::unfoldEffect( 1, position => Effect::sync( () => {
+			pullCount.incrementAndGet();
+			threads.add( java.lang.Thread::currentThread() );
+			return attempt( { value: "s#label#-#position#", state: position + 1 } );
+		} ) );
+	}
+
+	private numeric function totalOf( required array counters ) {
+		var total = 0;
+		for ( var counter in arguments.counters ) { total += counter.get(); }
+		return total;
+	}
+
+	private boolean function allWaiting( required any threads ) {
+		for ( var thread in arguments.threads.toArray() ) {
+			if ( thread.getState().toString() != "WAITING" ) { return false; }
+		}
+		return true;
+	}
+
+	private any function runProgram( required any program ) {
+		var fiber = Effect::runFork( arguments.program );
+		try {
+			// Generous ceiling for loaded CI hosts; every case completes in well under a second normally.
+			return AsyncTestSupport::awaitTermination( fiber, 20000 );
+		} finally {
+			stopFiber( fiber );
+		}
+	}
+
+	private void function stopFiber( required any fiber ) {
+		arguments.fiber.interrupt();
+		AsyncTestSupport::awaitTermination( arguments.fiber );
+	}
+
+	private void function awaitGate( required any gate ) {
+		if ( !arguments.gate.await( 5, TimeUnit::SECONDS ) ) {
+			throw( type: "bxeffect.testing.TestTimeoutException", message: "Stream merge gate timed out" );
+		}
+	}
+}

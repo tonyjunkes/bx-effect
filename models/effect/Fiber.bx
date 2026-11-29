@@ -130,6 +130,21 @@ class {
 	}
 
 	/**
+	 * Creates an internal handle sharing this execution, whose termination is reported by another signal.
+	 * Owners use it when their own bookkeeping must finish before anyone observes termination.
+	 *
+	 * @terminationSignal Future resolved with the terminal Exit once the owner's bookkeeping is done.
+	 */
+	Fiber function withTerminationFuture( required any terminationSignal ) {
+		return new Fiber(
+			future: variables.future,
+			fiberId: variables.fiberId,
+			control: variables.control,
+			terminationFuture: arguments.terminationSignal
+		);
+	}
+
+	/**
 	 * Checks whether this Fiber still owns a terminal cleanup failure.
 	 */
 	boolean function hasCleanupFailure() {

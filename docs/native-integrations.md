@@ -77,6 +77,8 @@ belongs inside a lazy `sync` with a synchronous native value loader. Native
 BoxCache coordinates concurrent loads for a key. Numeric TTLs are in seconds;
 `60` is one minute, and `0` makes an entry eternal. Expiration, idle timeout,
 eviction, and provider-specific loading behavior remain native policies.
+For a value needed several times within one run only, with no expiry or sharing
+across requests, use the in-run memo [`cached()`](concurrency.md#cached).
 See the [BoxCache provider API](https://boxlang.ortusbooks.com/boxlang-framework/caching/boxcache-provider)
 and the [tested loading recipe](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/CachedLookup.bx).
 
@@ -350,7 +352,8 @@ scheduler.task( "refresh-search-index" )
 	.every( 15, "minutes" );
 ```
 
-Use BX Effect `Schedule` only for retry/repeat inside one run. See BoxLang's
+Use BX Effect `Schedule` only for retry/repeat inside one run; `Schedule::cron` aligns
+those in-run waits to a calendar but never registers a task. See BoxLang's
 [Scheduled Tasks guide](https://boxlang.ortusbooks.com/boxlang-framework/asynchronous-programming/scheduled-tasks).
 
 ## Files

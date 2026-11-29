@@ -1,0 +1,175 @@
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import models.effect.Schedule@bxeffect;
+import models.effect.testing.TestClock@bxeffect;
+import java.time.Instant;
+import tests.resources.AsyncTestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Schedule::cron decisions", () => {
+			it( "waits until the next top of the hour", () => {
+				var hourly = Schedule::cron( "0 * * * *", "UTC" );
+				var decision = hourly.next( 0, null, 0, millisAt( "2026-01-05T10:15:30Z" ) );
+				expect( decision.continue ).toBeTrue();
+				expect( decision.delay ).toBe( 2670000 );
+				expect( decision.unit ).toBe( "milliseconds" );
+			} );
+
+			it( "treats the current fire time as spent and waits for the following one", () => {
+				var hourly = Schedule::cron( "0 * * * *", "UTC" );
+				expect( hourly.next( 0, null, 0, millisAt( "2026-01-05T11:00:00Z" ) ).delay ).toBe( 3600000 );
+				expect( hourly.next( 0, null, 0, millisAt( "2026-01-05T10:59:59.999Z" ) ).delay ).toBe( 1 );
+			} );
+
+			it( "skips the weekend for a weekday 09:00 expression", () => {
+				var weekdays = Schedule::cron( "0 9 * * 1-5", "UTC" );
+				var fridayMorning = millisAt( "2026-01-09T09:00:00Z" );
+				expect( weekdays.next( 0, null, 0, fridayMorning ).delay ).toBe( 3 * 86400000 );
+				expect( weekdays.next( 0, null, 0, millisAt( "2026-01-05T08:00:00Z" ) ).delay ).toBe( 3600000 );
+			} );
+
+			it( "supports six-field expressions with seconds", () => {
+				var quarterMinute = Schedule::cron( "*/15 * * * * *", "UTC" );
+				expect( quarterMinute.next( 0, null, 0, millisAt( "2026-01-05T00:00:07.250Z" ) ).delay ).toBe( 7750 );
+			} );
+
+			it( "evaluates the calendar in the supplied timezone", () => {
+				var newYork = Schedule::cron( "0 9 * * *", "America/New_York" );
+				// 13:00Z is 08:00 EST, so 09:00 local is one hour away.
+				expect( newYork.next( 0, null, 0, millisAt( "2026-01-05T13:00:00Z" ) ).delay ).toBe( 3600000 );
+			} );
+
+			it( "measures real elapsed time across a daylight-saving shift", () => {
+				var noon = Schedule::cron( "0 12 * * *", "America/New_York" );
+				// 2026-03-08 springs forward, so noon to noon is 23 hours of real time.
+				var decision = noon.next( 0, null, 0, millisAt( "2026-03-07T17:00:00Z" ) );
+				expect( decision.delay ).toBe( 23 * 3600000 );
+			} );
+
+			it( "ignores the recurrence count, value, and start time", () => {
+				var hourly = Schedule::cron( "0 * * * *", "UTC" );
+				var now = millisAt( "2026-01-05T10:15:30Z" );
+				var first = hourly.next( 0, null, 0, now );
+				var later = hourly.next( 7, "error", 123, now, 5 );
+				expect( later.delay ).toBe( first.delay );
+				expect( later.continue ).toBeTrue();
+			} );
+
+			it( "stops when no fire time exists in the native search horizon", () => {
+				var never = Schedule::cron( "0 0 31 2 *", "UTC" );
+				var decision = never.next( 0, null, 0, millisAt( "2026-01-05T10:15:30Z" ) );
+				expect( decision.continue ).toBeFalse();
+				expect( decision.delay ).toBe( 0 );
+			} );
+
+			it( "defaults to the system timezone and composes with other policies", () => {
+				var hourly = Schedule::cron( "0 * * * *" );
+				expect( hourly.next( 0, null, 0, 0 ).continue ).toBeTrue();
+				var bounded = Schedule::cron( "0 * * * *", "UTC" ).and( Schedule::recurs( 1 ) );
+				var now = millisAt( "2026-01-05T10:15:30Z" );
+				expect( bounded.next( 0, null, 0, now ).delay ).toBe( 2670000 );
+				expect( bounded.next( 1, null, 0, now ).continue ).toBeFalse();
+			} );
+		} );
+
+		describe( "Schedule::cron validation", () => {
+			it( "rejects malformed expressions when the value is built", () => {
+				for ( var bad in [ "", "   ", "* * *", "61 * * * *", "nonsense words here now ok", "* * * * * * * *" ] ) {
+					var expression = bad;
+					expect( () => Schedule::cron( expression ) ).toThrow( type: "bxeffect.InvalidScheduleException" );
+				}
+			} );
+
+			it( "rejects an unknown timezone when the value is built", () => {
+				expect( () => Schedule::cron( "0 * * * *", "Mars/Olympus" ) ).toThrow( type: "bxeffect.InvalidScheduleException" );
+			} );
+
+			it( "keeps the native diagnostic in the exception message", () => {
+				try {
+					Schedule::cron( "* * *" );
+					fail( "expected an invalid schedule" );
+				} catch ( bxeffect.InvalidScheduleException error ) {
+					expect( error.message ).toInclude( "* * *" );
+				}
+			} );
+		} );
+
+		describe( "Schedule::cron in retry and repeat", () => {
+			it( "retries at the next hour boundary under a TestClock", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var starts = new java.util.concurrent.CopyOnWriteArrayList();
+				// TestClock starts at the epoch, so each retry waits for the next top of the hour.
+				clock.advance( 20, "minutes" );
+				var attempt = Effect::sync( () => starts.add( clock.now() ) )
+					.flatMap( ( started ) => Effect::fail( "rate limited" ) );
+				var program = attempt.retry( Schedule::cron( "0 * * * *", "UTC" ).and( Schedule::recurs( 2 ) ) );
+				expect( starts.size() ).toBe( 0 );
+				var rootFiber = runtime.runFork( program );
+				try {
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+					expect( starts.toArray() ).toBe( [ 1200000 ] );
+					clock.advance( 39, "minutes" );
+					expect( starts.size() ).toBe( 1 );
+					clock.advance( 1, "minutes" );
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 && starts.size() == 2 );
+					clock.advance( 1, "hours" );
+					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
+					expect( outcome.cause().kind() ).toBe( "Fail" );
+					expect( outcome.cause().error() ).toBe( "rate limited" );
+					expect( starts.toArray() ).toBe( [ 1200000, 3600000, 7200000 ] );
+				} finally {
+					rootFiber.interrupt();
+				}
+			} );
+
+			it( "repeats on a calendar boundary and completes with the last value", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var runs = new java.util.concurrent.atomic.AtomicInteger( 0 );
+				var program = Effect::sync( () => runs.incrementAndGet() )
+					.repeat( Schedule::cron( "*/30 * * * * *", "UTC" ).and( Schedule::recurs( 2 ) ) );
+				var rootFiber = runtime.runFork( program );
+				try {
+					for ( var step in [ 30, 30 ] ) {
+						AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+						clock.advance( step, "seconds" );
+					}
+					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
+					expect( outcome.isSuccess() ).toBeTrue();
+					expect( outcome.value() ).toBe( 3 );
+					expect( clock.now() ).toBe( 60000 );
+				} finally {
+					rootFiber.interrupt();
+				}
+			} );
+
+			it( "interrupts a cron wait and runs finalizers", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var cleaned = new java.util.concurrent.atomic.AtomicInteger( 0 );
+				var program = Effect::fail( "boom" )
+					.ensuring( Effect::sync( () => cleaned.incrementAndGet() ) )
+					.retry( Schedule::cron( "0 * * * *", "UTC" ) );
+				var rootFiber = runtime.runFork( program );
+				try {
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+					expect( cleaned.get() ).toBe( 1 );
+					rootFiber.interrupt();
+					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
+					expect( outcome.cause().kind() ).toBe( "Interrupt" );
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 0 );
+				} finally {
+					rootFiber.interrupt();
+				}
+			} );
+		} );
+	}
+
+	private numeric function millisAt( required string isoInstant ) {
+		return Instant::parse( arguments.isoInstant ).toEpochMilli();
+	}
+
+}
