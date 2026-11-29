@@ -5,7 +5,7 @@ a factory so construction stays lazy:
 
 ```boxlang
 request = Effect::fromBoxFuture(
-    () => futureNew( () => httpClient.get( url ) )
+	() => futureNew( () => httpClient.get( url ) )
 );
 ```
 

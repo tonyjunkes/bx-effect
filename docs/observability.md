@@ -10,10 +10,10 @@ Pass an observer function when constructing an `EffectRuntime`:
 import models.effect.EffectRuntime@bxeffect;
 
 runtime = new EffectRuntime( {
-    observer: ( eventName, details ) => writeLog(
-        text: "BX Effect event: #eventName#",
-        type: "information"
-    )
+	observer: ( eventName, details ) => writeLog(
+		text: "BX Effect event: #eventName#",
+		type: "information"
+	)
 } );
 ```
 

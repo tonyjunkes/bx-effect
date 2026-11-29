@@ -5,15 +5,15 @@ Start at a boundary; an application does not need to be rewritten.
 ```boxlang
 // Before
 try {
-    return service.fetch( id );
+	return service.fetch( id );
 } catch ( any error ) {
-    return fallback;
+	return fallback;
 }
 
 // After
 return Effect::try(
-    try: () => service.fetch( id ),
-    catch: error => { _tag: "FetchFailed", cause: error }
+	try: () => service.fetch( id ),
+	catch: error => { _tag: "FetchFailed", cause: error }
 ).orElse( Effect::succeed( fallback ) );
 ```
 
