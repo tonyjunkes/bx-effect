@@ -28,6 +28,7 @@ class {
 	variables.executorName = null;
 	variables.clock = null;
 	variables.observer = null;
+	variables.detachOwner = null;
 
 	/**
 	 * Configures the execution boundary without starting any program.
@@ -143,6 +144,18 @@ class {
 			variables.executorName = resolveDefaultExecutor();
 		}
 		return variables.executorName;
+	}
+
+	/**
+	 * Internal: routes `forkDetach` admission from every interpreter of this runtime, including
+	 * finalizers, to an owner. The owner's `admitDetached( program, context )` returns the
+	 * started Fiber, or null when it no longer admits work.
+	 *
+	 * @owner Runtime-private owner such as ManagedRuntime.
+	 */
+	EffectRuntime function ownDetachedFibers( required any owner ) {
+		variables.detachOwner = arguments.owner;
+		return this;
 	}
 
 	/**
@@ -773,6 +786,22 @@ class {
 							&& ( isNull( arguments.controlState ) || !arguments.controlState.isInterrupted() )
 							? { kind: "Succeed", value: interruptedFiber() }
 							: interruptionOrDefectInstruction( error, arguments.controlState );
+					}
+					break;
+
+				case "ForkDetach":
+					try {
+						// A detached Fiber owns a fresh root Scope and Layer memo: it outlives
+						// this lifetime, so it never reuses a build this lifetime releases.
+						var detachedFiber = isNull( variables.detachOwner )
+							? runForkWithContext( current.effect, runtimeContext )
+							: variables.detachOwner.admitDetached( current.effect, runtimeContext );
+						current = {
+							kind : "Succeed",
+							value : isNull( detachedFiber ) ? interruptedFiber() : detachedFiber
+						};
+					} catch ( any error ) {
+						current = interruptionOrDefectInstruction( error, arguments.controlState );
 					}
 					break;
 
@@ -1513,7 +1542,7 @@ class {
 	 */
 	private any function runFinalizer( required function finalizer, required Context finalizerContext ) {
 		try {
-			return new EffectRuntime( { executor: executor(), clock: variables.clock } ).runSyncExitWithContext(
+			return finalizerRuntime().runSyncExitWithContext(
 				arguments.finalizer(),
 				arguments.finalizerContext
 			);
@@ -1521,6 +1550,18 @@ class {
 			ThrowablePolicy::rethrowIfFatal( error );
 			return Exit::failure( Cause::die( error ) );
 		}
+	}
+
+	/**
+	 * Creates a runtime for one finalizer that keeps this runtime's executor, Clock and detached-Fiber owner.
+	 */
+	private EffectRuntime function finalizerRuntime() {
+		var cleanupRuntime = new EffectRuntime( { executor: executor(), clock: variables.clock } );
+		// Work a finalizer detaches stays owned by the runtime that ran the finalizer.
+		if ( !isNull( variables.detachOwner ) ) {
+			cleanupRuntime.ownDetachedFibers( variables.detachOwner );
+		}
+		return cleanupRuntime;
 	}
 
 	/**
@@ -1533,7 +1574,7 @@ class {
 			var finalizerProgram = structKeyExists( arguments.finalizerEntry, "kind" )
 				? arguments.finalizerEntry.release( arguments.finalizerEntry.resource )
 				: arguments.finalizerEntry.finalizer();
-			return new EffectRuntime( { executor: executor(), clock: variables.clock } ).runSyncExitWithContext(
+			return finalizerRuntime().runSyncExitWithContext(
 				finalizerProgram,
 				arguments.finalizerEntry.context
 			);

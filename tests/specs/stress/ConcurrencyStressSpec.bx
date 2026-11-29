@@ -1,5 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
 import models.effect.Exit@bxeffect;
 import models.effect.PubSub@bxeffect;
 import models.effect.Queue@bxeffect;
@@ -347,6 +348,51 @@ class extends="testbox.system.BaseSpec" {
 						forker.interrupt();
 						AsyncTestSupport::awaitTermination( forker );
 					}
+				}
+			} );
+
+			it( "owns or immediately interrupts every detached Fiber while its ManagedRuntime closes concurrently", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var detachedTag = ServiceTag::of( "stress/DetachedService" );
+					var released = new AtomicInteger();
+					var started = new AtomicInteger();
+					var stopped = new AtomicInteger();
+					var stoppedAfterRelease = new AtomicInteger();
+					var handles = new java.util.concurrent.CopyOnWriteArrayList();
+					var managed = ManagedRuntime::make( Layer::scoped( detachedTag, Effect::acquireRelease(
+						Effect::succeed( "service" ),
+						( value ) => Effect::sync( () => released.incrementAndGet() )
+					) ) );
+					// Acquisition registers its release atomically, so every started worker is stopped exactly once.
+					var worker = Effect::acquireRelease(
+						Effect::service( detachedTag ).flatMap( () => Effect::sync( () => started.incrementAndGet() ) ),
+						( value ) => Effect::sync( () => {
+							if ( released.get() > 0 ) {
+								stoppedAfterRelease.incrementAndGet();
+							}
+							return stopped.incrementAndGet();
+						} )
+					).flatMap( () => Effect::fromBoxFuture( () => futureNew() ) );
+					var detachUntilRejected = ( next ) => worker.forkDetach().flatMap( ( detached ) => Effect::sync( () => {
+						handles.add( detached );
+						// Admitted workers wait forever, so a finished one means the runtime stopped admitting.
+						return !detached.isDone();
+					} ) ).flatMap( ( keepGoing ) => keepGoing ? Effect::suspend( () => next( next ) ) : Effect::succeed( handles.size() ) );
+					var forker = managed.runFork( detachUntilRejected( detachUntilRejected ) );
+					AsyncTestSupport::awaitCondition( () => handles.size() > 0, 5000 );
+					sleep( randomizer.nextInt( 4 ) );
+
+					var closeExit = managed.close();
+					expect( closeExit.isSuccess() ).toBeTrue();
+					expect( released.get() ).toBe( 1 );
+					AsyncTestSupport::awaitTermination( forker );
+					for ( var detached in handles ) {
+						expect( AsyncTestSupport::isTerminated( detached ) ).toBeTrue();
+						expect( detached.await().cause().isInterrupted() ).toBeTrue();
+					}
+					expect( stopped.get() ).toBe( started.get() );
+					expect( stoppedAfterRelease.get() ).toBe( 0 );
 				}
 			} );
 

@@ -845,6 +845,19 @@ class {
 	}
 
 	/**
+	 * Starts a Fiber when executed that the current Scope does not own, with the current Context.
+	 * Under EffectRuntime the application must keep the Fiber and interrupt it. Under
+	 * ManagedRuntime it joins the runtime's active runs, which `close` interrupts and awaits
+	 * before releasing managed services; a closing or closed runtime yields an interrupted Fiber.
+	 */
+	Effect function forkDetach() {
+		return new Effect( {
+			kind : "ForkDetach",
+			effect : this
+		} );
+	}
+
+	/**
 	 * Starts a child Fiber when executed, admitted to the given Scope instead of the current one.
 	 * The target Scope interrupts and awaits the child before running its own finalizers.
 	 * A Scope that is closing or closed yields an already-interrupted Fiber.
