@@ -9,8 +9,8 @@ import models.effect.Effect@bxeffect;
 import models.effect.Stream@bxeffect;
 
 program = Stream::fromArray( users )
-	.filter( user -> user.active )
-	.mapEffect( user -> saveUser( user ) )
+	.filter( user => user.active )
+	.mapEffect( user => saveUser( user ) )
 	.take( 100 )
 	.runCollect();
 
@@ -42,10 +42,10 @@ batch size is private and should not be used as an application contract.
 Attempt to finish or present `{ value, state }` to continue:
 
 ```boxlang
-pages = Stream::unfoldEffect( 1, page ->
+pages = Stream::unfoldEffect( 1, page =>
 	page > 5
 		? Effect::succeed( attempt() )
-		: fetchPage( page ).map( response -> attempt( {
+		: fetchPage( page ).map( response => attempt( {
 			value : response,
 			state : page + 1
 		} ) )

@@ -193,6 +193,14 @@ The suite runs through the BoxLang CLI (via CommandBox or an OS install of BoxLa
 CI runs the TestBox suite and module-setting checks on BoxLang `1.18.0`, `latest`, and
 `snapshot`. For performance work, see the [benchmarks](benchmarks/README.md).
 
+The suite also checks documentation snippets. `tests/specs/docs/DocSnippetSpec.bx`
+reads every fenced `boxlang` block in `docs/*.md`, this README and `SKILL.md`, and
+parses each one with BoxLang's own parser. A block fails the check if it does not
+parse, if it uses a `->` lambda, or if it indents with spaces. Write doc closures
+with `=>`, because lambdas cannot see outer variables, outer arguments or
+user-defined functions. Snippets are parsed but not executed, so placeholders
+such as `userId` are allowed.
+
 The [WireBox and ColdBox recipes](docs/native-integrations.md#wirebox-and-coldbox)
 show explicit runtime mappings and framework shutdown ownership. Framework
 specs live under `tests/specs/frameworks/wirebox` and

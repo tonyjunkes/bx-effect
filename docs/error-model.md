@@ -6,7 +6,7 @@ from `sync`, mappers, handlers, or async futures become defects instead.
 
 ```boxlang
 program = Effect::fail( { _tag: "UserNotFound", id: userId } )
-    .catchTag( "UserNotFound", error => Effect::succeed( anonymousUser ) );
+	.catchTag( "UserNotFound", error => Effect::succeed( anonymousUser ) );
 ```
 
 `catchAll` handles only expected failures. Use `catchCause` when deliberately

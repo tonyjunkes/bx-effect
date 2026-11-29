@@ -41,8 +41,8 @@ Effects are lazy descriptions. Nothing runs until a runtime boundary:
 
 ```boxlang
 program = Effect::try(
-    try: () => httpClient.get( "/users/42" ),
-    catch: error => { _tag: "RequestFailed", message: error.message }
+	try: () => httpClient.get( "/users/42" ),
+	catch: error => { _tag: "RequestFailed", message: error.message }
 );
 
 exit = Effect::runSyncExit( program );
