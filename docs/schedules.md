@@ -50,6 +50,30 @@ with `{ _tag: "TimeoutError", duration, unit }` and requests interruption for
 the losing fiber. Delays use the runtime Clock; the default live Clock delegates
 to BoxFuture's native delayed executor.
 
+`timeoutOption( duration, unit )` is the same race, but reports the deadline as
+absence instead of a `TimeoutError`: the Effect succeeds with a present native
+`Attempt` when the source completes first and an empty `Attempt` when the delay
+wins. Source failures and defects keep their own channels, so an expected error
+that happens to carry the `TimeoutError` tag is never mistaken for the
+deadline, which `timeout().catchTag( "TimeoutError" )` cannot tell apart. A
+source that succeeds with `null` also reads as empty.
+
+```boxlang
+recommendations = Effect::tryBoxFuture(
+	try: () => http( recommendationsUrl ).get().timeout( 10 ).sendAsync(),
+	catch: error => { _tag: "RecommendationsError", message: error.message }
+).timeoutOption( 2, "seconds" );
+
+page = recommendations.map( panel => renderPage( panel.isPresent() ? panel.get() : "" ) );
+```
+
+The slow panel is simply absent past its deadline and the page renders without
+it. Past the deadline the pending native future is cancelled, which is
+interruption, so the outcome is an empty `Attempt` rather than a transport
+error. BoxFuture's `completeOnTimeout` supplies a fallback value but neither
+interrupts the Effect nor runs its finalizers; `timeoutOption` builds on
+`timeout` and awaits them.
+
 Timeouts are **cooperative**. The runtime interrupts and awaits the losing
 Fiber, including its finalizers, before returning. Synchronous user code that
 ignores cancellation and slow cleanup can therefore extend execution beyond

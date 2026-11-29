@@ -57,6 +57,27 @@ an unprovided application dependency. Its error detail includes the requested
 tag and a sorted list of tags available in that Context, which makes wiring
 mistakes diagnosable without inventing a Layer dependency graph.
 
+Use `Effect::serviceOption( tag )` for a service the program can run without. It
+succeeds with a native `Attempt`, present when the tag is bound in the current
+Context and empty otherwise, and never raises the missing-service defect.
+Context is read at execution time, so nested `provide` boundaries restore as for
+`Effect::service`. A service bound to `null` reads as absent.
+
+```boxlang
+Metrics = ServiceTag::of( "app/Metrics" );
+
+handled = Effect::serviceOption( Metrics ).flatMap( metrics =>
+	handleRequest().tap( response => metrics.isPresent()
+		? Effect::sync( () => metrics.get().count( "requests" ) )
+		: Effect::succeed( null )
+	)
+);
+```
+
+A Layer can provide the optional service in production while tests omit it. Use
+`Effect::service` when the dependency is required: WireBox also throws for an
+unmapped name, and the defect keeps its tag diagnostics.
+
 `Layer.merge` is intentionally an ordered recipe, not a declared dependency
 graph: later Layers can consume services from earlier ones. BX Effect does not
 attempt to infer dependency cycles from arbitrary builder closures. Graph

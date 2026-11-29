@@ -828,6 +828,17 @@ class {
 					}
 					break;
 
+				case "AccessServiceOption":
+					try {
+						current = {
+							kind : "Succeed",
+							value : runtimeContext.has( current.tag ) ? attempt( runtimeContext.get( current.tag ) ) : attempt()
+						};
+					} catch ( any error ) {
+						current = interruptionOrDefectInstruction( error, arguments.controlState );
+					}
+					break;
+
 					case "ProvideContext":
 					continuations.addLast( {
 						kind : "RestoreContext",
