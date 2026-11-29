@@ -216,4 +216,4 @@ tree. It writes JSON totals and server output under `.boxlang/framework-integrat
 failed or empty test runs fail the command. Set `MINISERVER_JAR` to
 a MiniServer JAR when its launcher is not on PATH, or
 `BX_EFFECT_FRAMEWORK_PORT` to change the default port `8951`.
-Both test configurations keep CFML compatibility disabled.
+The CLI and HTTP suites share `tests/boxlang.json`, which keeps CFML compatibility disabled.

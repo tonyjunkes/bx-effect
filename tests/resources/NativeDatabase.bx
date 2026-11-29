@@ -1,5 +1,6 @@
 import ortus.boxlang.runtime.jdbc.DataSource;
 import java.lang.Class;
+import java.lang.System;
 
 /** Test-only Derby fixture; each instance owns one named pool and an in-memory database. */
 class {
@@ -8,6 +9,7 @@ class {
 
 	/** Creates a unique native datasource and a simple parameterized-write target. */
 	NativeDatabase function init() {
+		redirectDerbyLog();
 		variables.databaseName = "bxeffect_" & replace( createUUID(), "-", "", "all" );
 		variables.pool = DataSource::fromStruct( variables.databaseName, {
 			driver: "derby", connectionString: "jdbc:derby:memory:#variables.databaseName#;create=true",
@@ -16,6 +18,14 @@ class {
 		bindToCurrentContext();
 		queryExecute( "CREATE TABLE records (id INT PRIMARY KEY)", [], { datasource: variables.databaseName } );
 		return this;
+	}
+
+	/** Sends Derby's error log into the isolated BoxLang home unless the JVM already chose a location. */
+	private void function redirectDerbyLog() {
+		if ( isNull( System::getProperty( "derby.stream.error.file" ) ) ) {
+			var runtimeHome = getBoxRuntime().getRuntimeHome().toAbsolutePath().toString();
+			System::setProperty( "derby.stream.error.file", runtimeHome & "/derby.log" );
+		}
 	}
 
 	/** Returns the datasource name for native transaction and query options. */

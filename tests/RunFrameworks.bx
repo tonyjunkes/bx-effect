@@ -35,7 +35,7 @@ class {
 		var host = new WebServer(
 			command: launcher & " --host 127.0.0.1 --port " & port & " --webroot " & quotePath( root )
 				& " --serverHome " & quotePath( output & "/home" )
-				& " --configPath " & quotePath( root & "/tests/frameworks/boxlang.json" ) & " --health-check",
+				& " --configPath " & quotePath( root & "/tests/boxlang.json" ) & " --health-check",
 			url: baseURL & "/health/ready", timeout: 60, workingDirectory: root
 		);
 		try {
