@@ -20,7 +20,8 @@ connection = Effect::acquireRelease(
 
 Use `ensuring` for an unconditional cleanup Effect and `onExit` when cleanup
 needs the complete `Exit`. If cleanup fails, BX Effect retains that failure: it
-replaces a prior success or is appended sequentially to the program Cause.
+replaces a prior success or is appended sequentially to the program Cause. The
+retained leaves report `isCleanup()`; see [error model](error-model.md#inspecting-a-cause).
 
 Use `Effect::scoped(program)` when several acquisitions and forked children
 should share a shorter lifetime than the entire runtime run:

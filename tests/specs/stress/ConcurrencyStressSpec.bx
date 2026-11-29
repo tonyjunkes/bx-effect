@@ -4,6 +4,8 @@ import models.effect.Exit@bxeffect;
 import models.effect.PubSub@bxeffect;
 import models.effect.Queue@bxeffect;
 import models.effect.Scope@bxeffect;
+import models.effect.Deferred@bxeffect;
+import models.effect.SynchronizedRef@bxeffect;
 import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import java.util.concurrent.CountDownLatch;
@@ -215,6 +217,59 @@ class extends="testbox.system.BaseSpec" {
 					} finally {
 						forker.interrupt();
 						AsyncTestSupport::awaitTermination( forker );
+					}
+				}
+			} );
+
+			it( "serialises SynchronizedRef contention while waiters are interrupted", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var width = 9 + randomizer.nextInt( 8 );
+					var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
+					var holding = Deferred::make();
+					var release = Deferred::make();
+					var entered = new CountDownLatch( width );
+					var workers = new java.util.concurrent.CopyOnWriteArrayList();
+					var holder = Effect::runFork( cell.updateEffect( ( value ) => {
+						return holding.succeed( true ).flatMap( () => release.await() ).map( () => value + 1 );
+					} ) );
+					var waiters = [];
+					try {
+						Effect::runSync( holding.await() );
+						for ( var index = 1; index <= width; index++ ) {
+							waiters.append( Effect::runFork(
+								Effect::sync( () => { workers.add( java.lang.Thread::currentThread() ); entered.countDown(); } )
+									.flatMap( () => cell.updateEffect( ( value ) => Effect::succeed( value + 1 ) ) )
+							) );
+						}
+						awaitGate( entered );
+						awaitBlockedWorkers( workers, width );
+						var cancelled = 0;
+						for ( var waiter in waiters ) {
+							if ( randomizer.nextBoolean() ) {
+								waiter.interrupt();
+								cancelled++;
+							}
+						}
+						Effect::runSync( release.succeed( true ) );
+						expect( AsyncTestSupport::awaitTermination( holder ).isSuccess() ).toBeTrue();
+						var completed = 0;
+						for ( var waiter in waiters ) {
+							var outcome = AsyncTestSupport::awaitTermination( waiter );
+							if ( outcome.isSuccess() ) {
+								completed++;
+							} else {
+								expect( outcome.cause().isInterrupted() ).toBeTrue();
+							}
+						}
+						expect( completed + cancelled ).toBe( width );
+						expect( Effect::runSync( cell.get() ) ).toBe( 1 + completed );
+						AsyncTestSupport::awaitCondition( () => !cell.isLocked(), 5000 );
+					} finally {
+						Effect::runSync( release.succeed( true ) );
+						holder.interrupt();
+						AsyncTestSupport::awaitTermination( holder );
+						for ( var waiter in waiters ) { waiter.interrupt(); AsyncTestSupport::awaitTermination( waiter ); }
 					}
 				}
 			} );

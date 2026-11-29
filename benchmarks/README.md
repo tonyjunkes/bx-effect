@@ -43,6 +43,11 @@ full-GC requests make the readings indicative, not allocation profiles or
 byte-size guarantees for arbitrary sources. These timings describe those
 workloads, not arbitrary HTTP latency.
 
+Both Stream benchmarks wait with `fiber.terminationFuture().get( 30000 )`, a
+non-public Fiber method, on purpose: `fiber.await()` returns at public
+completion, before finalization finishes, so only the termination future makes
+the timing include cleanup and lets `drainedHeap` be read after finalization.
+
 ## Running
 
 Run benchmarks from the repository root with the isolated test BoxLang home, so

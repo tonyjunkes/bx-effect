@@ -122,6 +122,8 @@ class extends="testbox.system.BaseSpec" {
 					: Effect::sync( () => awaitGate( entered ) ).flatMap( () => Effect::fail( "mapped" ) ),
 					{ concurrency: 3 } ).runCollect() );
 				expect( outcome.cause().failures() ).toBe( [ "mapped", "release" ] );
+				expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+					.toBe( [ "mapped:false", "release:true" ] );
 				expect( pending.isCancelled() ).toBeTrue();
 				expect( input.isShutdown() ).toBeFalse();
 			} );
@@ -198,7 +200,7 @@ class extends="testbox.system.BaseSpec" {
 				var streamProgram = Stream::fromArray( [ 1 ] ).mapEffect( value =>
 					Effect::fail( "business" ).ensuring( Effect::fail( "release" ) ), { concurrency: 2 } ).runDrain();
 				var outcome = runProgram( streamProgram.fork().flatMap( child =>
-					Effect::sync( () => AsyncTestSupport::awaitTermination( child ) ).as( "parent" ) ) );
+					Effect::fromBoxFuture( () => child.terminationFuture() ).as( "parent" ) ) );
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
 			} );
 

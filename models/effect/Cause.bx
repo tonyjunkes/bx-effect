@@ -4,7 +4,9 @@ import java.util.ArrayDeque;
  * Describes why an Effect failed.
  *
  * Cause values are immutable by contract. Expected errors, defects, and
- * interruption remain distinct all the way to an Exit.
+ * interruption remain distinct all the way to an Exit. A leaf may also carry
+ * a cleanup-origin mark when the runtime retained it from a finalizer,
+ * release, or child cleanup; the mark never changes the tree or its channels.
  */
 class {
 
@@ -12,6 +14,7 @@ class {
 	variables.causeValue = null;
 	variables.leftCause = null;
 	variables.rightCause = null;
+	variables.cleanupOrigin = false;
 
 	/**
 	 * Stores an internal leaf or composite Cause; prefer the named constructors.
@@ -20,14 +23,17 @@ class {
 	 * @causeValue Leaf payload: expected error, defect, or Fiber identifier.
 	 * @leftCause First child of a composite Cause; absent for a leaf.
 	 * @rightCause Second child of a composite Cause; absent for a leaf.
+	 * @cleanupOrigin Whether a leaf was retained from cleanup; ignored for composites.
 	 */
 	Cause function init(
 		required string causeKind,
 		any causeValue,
 		any leftCause,
-		any rightCause
+		any rightCause,
+		boolean cleanupOrigin = false
 	) {
 		variables.causeKind = arguments.causeKind;
+		variables.cleanupOrigin = arguments.cleanupOrigin && !isComposite();
 		if ( structKeyExists( arguments, "causeValue" ) ) {
 			variables.causeValue = arguments.causeValue;
 		}
@@ -138,6 +144,39 @@ class {
 	}
 
 	/**
+	 * Reports whether this leaf was retained from cleanup; composites report false.
+	 */
+	boolean function isCleanup() {
+		return variables.cleanupOrigin;
+	}
+
+	/**
+	 * Searches the whole tree for a leaf retained from cleanup.
+	 */
+	boolean function hasCleanup() {
+		var pending = new ArrayDeque();
+		pending.addLast( this );
+		while ( !pending.isEmpty() ) {
+			var currentCause = pending.removeLast();
+			if ( currentCause.isCleanup() ) {
+				return true;
+			}
+			if ( currentCause.kind() == "Sequential" || currentCause.kind() == "Parallel" ) {
+				pending.addLast( currentCause.right() );
+				pending.addLast( currentCause.left() );
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Returns this tree with every leaf marked as retained from cleanup, reusing already-marked subtrees.
+	 */
+	Cause function asCleanup() {
+		return rebuildLeaves( ( leaf ) => leaf.isCleanup() ? null : copyLeaf( leaf, leaf.error(), true ) );
+	}
+
+	/**
 	 * Searches the whole tree for an expected-error leaf.
 	 */
 	boolean function isFailure() {
@@ -162,52 +201,51 @@ class {
 	 * Collects expected errors without flattening other channels into errors.
 	 */
 	array function failures() {
-		return collectValues( "Fail" );
+		return reasons()
+			.filter( ( reason ) => reason.kind() == "Fail" )
+			.map( ( reason ) => reason.error() );
 	}
 
 	/**
 	 * Collects defects from the whole tree.
 	 */
 	array function defects() {
-		return collectValues( "Die" );
+		return reasons()
+			.filter( ( reason ) => reason.kind() == "Die" )
+			.map( ( reason ) => reason.defect() );
 	}
 
 	/**
-	 * Rebuilds expected-error leaves iteratively while retaining all other nodes and tree structure.
+	 * Flattens the tree iteratively into its Fail, Die, and Interrupt leaves in left-to-right order.
+	 */
+	array function reasons() {
+		var leaves = [];
+		var pending = new ArrayDeque();
+		pending.addLast( this );
+		// Push right before left so the stack yields leaves in tree order.
+		while ( !pending.isEmpty() ) {
+			var currentCause = pending.removeLast();
+			if ( currentCause.kind() == "Sequential" || currentCause.kind() == "Parallel" ) {
+				pending.addLast( currentCause.right() );
+				pending.addLast( currentCause.left() );
+			} else {
+				leaves.append( currentCause );
+			}
+		}
+		return leaves;
+	}
+
+	/**
+	 * Rebuilds expected-error leaves iteratively while retaining cleanup marks, all other nodes, and tree structure.
 	 *
 	 * @mapper Callback receiving each expected error and returning its replacement; other leaves are untouched.
 	 */
 	Cause function mapFailures( required function mapper ) {
-		var pending = new ArrayDeque();
-		pending.addLast( { node: this, visited: false } );
-		// The visited frame rebuilds its parent only after both children have
-		// been mapped. Push right before left to preserve left-to-right order.
-		var mapped = new ArrayDeque();
-		while ( !pending.isEmpty() ) {
-			var frame = pending.removeLast();
-			var currentCause = frame.node;
-			if ( frame.visited ) {
-				var mappedRight = mapped.removeLast();
-				var mappedLeft = mapped.removeLast();
-				mapped.addLast( currentCause.kind() == "Sequential"
-					? Cause::sequential( mappedLeft, mappedRight )
-					: Cause::parallel( mappedLeft, mappedRight )
-				);
-				continue;
-			}
-
-			if ( currentCause.kind() == "Sequential" || currentCause.kind() == "Parallel" ) {
-				pending.addLast( { node: currentCause, visited: true } );
-				pending.addLast( { node: currentCause.right(), visited: false } );
-				pending.addLast( { node: currentCause.left(), visited: false } );
-			} else {
-				mapped.addLast( currentCause.kind() == "Fail"
-					? Cause::fail( arguments.mapper( currentCause.error() ) )
-					: currentCause
-				);
-			}
-		}
-		return mapped.removeLast();
+		var failureMapper = arguments.mapper;
+		return rebuildLeaves( ( leaf ) => leaf.kind() == "Fail"
+			? copyLeaf( leaf, failureMapper( leaf.error() ), leaf.isCleanup() )
+			: null
+		);
 	}
 
 	/**
@@ -253,26 +291,73 @@ class {
 	}
 
 	/**
-	 * Traverses leaves iteratively in left-to-right order.
+	 * Rebuilds the tree iteratively from replacement leaves, reusing every unchanged subtree.
 	 *
-	 * @targetKind Cause node kind to locate in the tree.
+	 * @leafMapper Callback receiving each leaf and returning its replacement, or null to keep it.
 	 */
-	private array function collectValues( required string targetKind ) {
-		var values = [];
+	private Cause function rebuildLeaves( required function leafMapper ) {
 		var pending = new ArrayDeque();
-		pending.addLast( this );
-
+		pending.addLast( { node: this, visited: false } );
+		// The visited frame rebuilds its parent only after both children have
+		// been mapped. Push right before left to preserve left-to-right order.
+		var mapped = new ArrayDeque();
 		while ( !pending.isEmpty() ) {
-			var current = pending.removeLast();
-			if ( current.kind() == arguments.targetKind ) {
-				values.append( arguments.targetKind == "Fail" ? current.error() : current.defect() );
-			} else if ( current.kind() == "Sequential" || current.kind() == "Parallel" ) {
-				pending.addLast( current.right() );
-				pending.addLast( current.left() );
+			var frame = pending.removeLast();
+			var currentCause = frame.node;
+			if ( frame.visited ) {
+				var mappedRight = mapped.removeLast();
+				var mappedLeft = mapped.removeLast();
+				if ( !mappedLeft.changed && !mappedRight.changed ) {
+					mapped.addLast( { node: currentCause, changed: false } );
+					continue;
+				}
+				mapped.addLast( {
+					node : currentCause.kind() == "Sequential"
+						? Cause::sequential( mappedLeft.node, mappedRight.node )
+						: Cause::parallel( mappedLeft.node, mappedRight.node ),
+					changed : true
+				} );
+				continue;
+			}
+
+			if ( currentCause.kind() == "Sequential" || currentCause.kind() == "Parallel" ) {
+				pending.addLast( { node: currentCause, visited: true } );
+				pending.addLast( { node: currentCause.right(), visited: false } );
+				pending.addLast( { node: currentCause.left(), visited: false } );
+			} else {
+				var replacement = arguments.leafMapper( currentCause );
+				mapped.addLast( isNull( replacement )
+					? { node: currentCause, changed: false }
+					: { node: replacement, changed: true }
+				);
 			}
 		}
+		return mapped.removeLast().node;
+	}
 
-		return values;
+	/**
+	 * Copies a leaf with a replacement expected error and cleanup mark.
+	 *
+	 * @leaf Fail, Die, or Interrupt leaf to copy.
+	 * @error Replacement expected error; used only for Fail leaves.
+	 * @cleanupOrigin Mark to give the copy.
+	 */
+	private static Cause function copyLeaf( required Cause leaf, any error, required boolean cleanupOrigin ) {
+		var leafValue = arguments.leaf.kind() == "Fail"
+			? ( isNull( arguments.error ) ? null : arguments.error )
+			: arguments.leaf.kind() == "Die" ? arguments.leaf.defect() : arguments.leaf.fiberId();
+		return new Cause(
+			causeKind : arguments.leaf.kind(),
+			causeValue : leafValue,
+			cleanupOrigin : arguments.cleanupOrigin
+		);
+	}
+
+	/**
+	 * Reads whether this node is a Sequential or Parallel composite.
+	 */
+	private boolean function isComposite() {
+		return variables.causeKind == "Sequential" || variables.causeKind == "Parallel";
 	}
 
 	/**
