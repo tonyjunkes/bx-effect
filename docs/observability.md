@@ -59,5 +59,30 @@ or a named BoxLang `writeLog` target. `LoggingObserver::make(target, levels)`
 accepts per-event levels plus `"*"` for the default. It configures no appenders
 or interceptors and contains formatting/logger failures.
 
-Metrics, interceptor bridges, and OpenTelemetry remain separate opt-in adapter
-work rather than module settings or kernel dependencies.
+## Metrics counters
+
+[`examples/observability/MetricsObserver.bx`](../examples/observability/MetricsObserver.bx)
+shows an application-owned observer that counts terminal Fiber events as
+`bxeffect.fibers.completed`, `bxeffect.fibers.failed` (a completed Fiber whose
+Exit is a failure), and `bxeffect.fibers.interrupted`. The application supplies
+the function that records one counter increment, so the kernel has no metrics
+dependency. In a ColdBox application, build the runtime with the observer where
+the application binds it:
+
+```boxlang
+import examples.observability.MetricsObserver;
+import models.effect.EffectRuntime@bxeffect;
+
+runtime = new EffectRuntime( {
+	observer: MetricsObserver::make( ( counterName ) => {
+		myMetrics.increment( counterName );
+	} )
+} );
+```
+
+The recipe stays diagnostic-only: an exception from the recording function is
+contained and changes no Exit or cleanup. A spec runs it through a runtime
+boundary in `tests/specs/native/MetricsObserverSpec.bx`.
+
+Interceptor bridges and OpenTelemetry remain separate opt-in adapter work
+rather than module settings or kernel dependencies.
