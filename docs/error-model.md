@@ -245,6 +245,7 @@ Namespaces describe stable public areas rather than mirroring every directory.
 | --- | --- |
 | Core and shared exceptions | `bxeffect.InvalidDeferredOutcomeException`, `bxeffect.EffectFailureException`, `bxeffect.ScopeClosedException` |
 | Invalid Ref updates | `bxeffect.InvalidRefModificationException` when a `modify` or `modifyEffect` function does not produce `[ result, next ]`, raised lazily as a defect |
+| Empty racing arrays | `bxeffect.EmptyRaceException`, `bxeffect.EmptyRaceAllException`, `bxeffect.EmptyRaceFirstException`, `bxeffect.EmptyFirstSuccessException`, thrown when the program is built |
 | Invalid messages | `bxeffect.InvalidQueueValueException`, `bxeffect.InvalidPubSubValueException` for null writes, raised lazily as defects |
 | Context and service tags | `bxeffect.context.MissingServiceException`, `bxeffect.context.InvalidServiceTagException` |
 | Observability | `bxeffect.observability.InvalidLoggingObserverLevelException`, `bxeffect.observability.InvalidLoggingObserverTargetException` |

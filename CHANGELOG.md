@@ -2,6 +2,90 @@
 
 All notable changes to BX Effect are documented here.
 
+## 2.0.0 - 11-28-2026
+
+BX Effect 2.0 gives the names it shares with Effect 4 Effect 4's meaning, keeps
+each 1.x behaviour under its Effect 4 name, and adds capabilities that
+complement BoxLang. Read the [migration guide](docs/migrating-to-2.0.md) before
+upgrading and [Coming from Effect](docs/coming-from-effect.md) for the reasons
+and the intentional differences, recorded in
+[ADR 0003](docs/adr/0003-effect-alignment-and-complementary-features.md).
+
+### Breaking changes
+
+- **Typed recovery.** `catchAll`, `catchIf`, `catchTag`, `catchTags`, `orElse` and
+  `Stream.catchAll` now handle the first primary expected failure of a Cause
+  that holds no defect and no retained cleanup failure, so failures accumulated
+  by `all( ..., { mode: "accumulate" } )` and a `Fail` next to an `Interrupt` are
+  recoverable. The tag operators test only that first failure. A Cause that
+  holds a defect, a retained cleanup failure, or only interruptions propagates
+  unchanged. This includes a Cause that is only a retained cleanup failure, such
+  as a failed release after a successful body, which 1.x `catchAll` handled and
+  discarded; use `catchCause` to handle it deliberately.
+- **`tapError`, `retry` and `mapError`.** `tapError` observes the first failure
+  and re-emits the original Cause. `retry` retries `Fail` plus `Interrupt` and
+  accumulated Causes, and its final Cause is the first `Fail` alone. `mapError`
+  maps every failure, primary and cleanup, in place. Recovery never clears a
+  pending interruption of the running Fiber.
+- **Racing.** `race` and `raceAll` resolve with the first success and fail with a
+  parallel Cause in input order only when every contender fails. The 1.x `race`,
+  which resolved with the first completion, is now `raceFirst`. `firstSuccessOf`
+  runs its alternatives one after another and fails with the last alternative's
+  Cause, stopping at a defect, an interruption or a failed cleanup; the 1.x
+  concurrent behaviour is `race` or `raceAll`. `raceAll` throws
+  `bxeffect.EmptyRaceAllException` and `raceFirst` throws
+  `bxeffect.EmptyRaceFirstException` for an empty array.
+- **`Effect::all` is sequential by default.** It defaults to `concurrency: 1`
+  with no child Fibers, like `forEach`. Pass `concurrency: "unbounded"` for the
+  1.x behaviour. Branches that wait on each other, such as a Deferred completed
+  by a later branch, hang without it.
+- **Layer memo forking.** Each `provide` forks the memo: it reuses builds of
+  enclosing provides, local Scopes and the runtime, sibling provides build
+  separately, and a provide releases its own builds when its program exits.
+  Provide a Layer once at the outer level to share it. `provide( layer, { local: true } )`
+  and `Layer::fresh( layer )` rebuild. ManagedRuntime still builds its application
+  Layer once.
+
+### Added
+
+- `Cause.reasons()` flattens a Cause into its `Fail`, `Die` and `Interrupt` leaves
+  in order. Every site that retains a cleanup failure marks it, readable through
+  `isCleanup()` on a leaf and `hasCleanup()` on a Cause, with `asCleanup()` to
+  mark a tree. The mark changes no `kind()`, tree shape, `failures()` or `defects()`.
+- `Effect.result()`, `ignore()`, `retryOrElse( policy, fallback )` and
+  `catchDefect( handler )`, built on the typed recovery rule.
+- `Effect.timeoutOption( duration, unit )`, `Effect.onInterrupt( cleanup )` and
+  `Effect::serviceOption( tag )`.
+- `Effect::raceAll( effects )` and `Effect::raceFirst( effects )`.
+- `Layer::fresh( layer )` and the `local` option of `provide`.
+- `Schedule::during( duration, unit )`, `upTo( duration, unit )` and
+  `addDelay( fn )`, with an optional `startedAt` argument on `next`. Budgets read
+  the runtime Clock, so `TestClock` makes them deterministic.
+- `Schedule::cron( expression, timezone )`, which computes in-run delays through
+  BoxLang's native `CronExpression`. The BoxLang Scheduler still owns recurring jobs.
+- `Ref` and `SynchronizedRef`, backed by JDK atomics, with effectful updates
+  serialised through one interruptible permit.
+- `Effect::scope()` and `forkIn( scope )` for Fibers owned by a chosen Scope.
+- `forkDetach()` for Fibers the current Scope does not own. Under ManagedRuntime,
+  detached Fibers register with its active runs, so `close` interrupts and awaits
+  them before releasing managed services.
+- `FiberSet` for workers started over time and owned by one Scope.
+- `Stream.merge( other )` and `Stream::mergeAll( streams, { concurrency } )`, with
+  the same bounded admission as concurrent `mapEffect`.
+- `Effect.cached()`, an in-run memo that complements BoxCache.
+- A metrics observer example at `examples/observability/MetricsObserver.bx`.
+- ADR 0003, [Effect alignment and complementary features](docs/adr/0003-effect-alignment-and-complementary-features.md).
+- The [Coming from Effect](docs/coming-from-effect.md) and
+  [migration](docs/migrating-to-2.0.md) guides. The public API inventory,
+  guides, README and portable `SKILL.md` describe 2.0, and the doc-snippet check
+  parses every fenced example.
+
+### Maintenance
+
+- Reorganise the specs by contract, remove dead scaffolding and test hygiene
+  issues, consolidate CI, and check documentation snippets in the default suite.
+  The supported runtime is unchanged: BoxLang 1.18.0 and later with Java 21+.
+
 ## 1.4.0 - 11-16-2026
 
 - Add lazy `Effect::tryBoxFuture(try:, catch:)` for native asynchronous operations
