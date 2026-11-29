@@ -244,18 +244,24 @@ class {
 	 * @program Child program, including its own local resource lifetime.
 	 * @ownerScope Internal owner responsible for interruption and cleanup claims.
 	 * @interruptWhenClosed Whether a Scope that no longer admits children yields an interrupted Fiber instead of a defect.
+	 * @admitChild Optional callback receiving the child starter; it starts, tracks, and returns the child inside Scope admission.
 	 */
 	static Effect function forkInScopeInstruction(
 		required Effect program,
 		required any ownerScope,
-		boolean interruptWhenClosed = false
+		boolean interruptWhenClosed = false,
+		any admitChild = null
 	) {
-		return new Effect( {
+		var instruction = {
 			kind : "Fork",
 			effect : arguments.program,
 			ownerScope : arguments.ownerScope,
 			interruptWhenClosed : arguments.interruptWhenClosed
-		} );
+		};
+		if ( !isNull( arguments.admitChild ) ) {
+			instruction.admitChild = arguments.admitChild;
+		}
+		return new Effect( instruction );
 	}
 
 	/**
@@ -870,6 +876,19 @@ class {
 	Effect function fork() {
 		return new Effect( {
 			kind : "Fork",
+			effect : this
+		} );
+	}
+
+	/**
+	 * Starts a Fiber when executed that the current Scope does not own, with the current Context.
+	 * Under EffectRuntime the application must keep the Fiber and interrupt it. Under
+	 * ManagedRuntime it joins the runtime's active runs, which `close` interrupts and awaits
+	 * before releasing managed services; a closing or closed runtime yields an interrupted Fiber.
+	 */
+	Effect function forkDetach() {
+		return new Effect( {
+			kind : "ForkDetach",
 			effect : this
 		} );
 	}

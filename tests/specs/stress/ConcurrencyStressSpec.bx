@@ -1,11 +1,13 @@
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
 import models.effect.Exit@bxeffect;
 import models.effect.PubSub@bxeffect;
 import models.effect.Queue@bxeffect;
 import models.effect.Stream@bxeffect;
 import models.effect.Scope@bxeffect;
 import models.effect.Deferred@bxeffect;
+import models.effect.FiberSet@bxeffect;
 import models.effect.SynchronizedRef@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
@@ -346,6 +348,129 @@ class extends="testbox.system.BaseSpec" {
 						forker.interrupt();
 						AsyncTestSupport::awaitTermination( forker );
 					}
+				}
+			} );
+
+			it( "owns or immediately interrupts every detached Fiber while its ManagedRuntime closes concurrently", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var detachedTag = ServiceTag::of( "stress/DetachedService" );
+					var released = new AtomicInteger();
+					var started = new AtomicInteger();
+					var stopped = new AtomicInteger();
+					var stoppedAfterRelease = new AtomicInteger();
+					var handles = new java.util.concurrent.CopyOnWriteArrayList();
+					var managed = ManagedRuntime::make( Layer::scoped( detachedTag, Effect::acquireRelease(
+						Effect::succeed( "service" ),
+						( value ) => Effect::sync( () => released.incrementAndGet() )
+					) ) );
+					// Acquisition registers its release atomically, so every started worker is stopped exactly once.
+					var worker = Effect::acquireRelease(
+						Effect::service( detachedTag ).flatMap( () => Effect::sync( () => started.incrementAndGet() ) ),
+						( value ) => Effect::sync( () => {
+							if ( released.get() > 0 ) {
+								stoppedAfterRelease.incrementAndGet();
+							}
+							return stopped.incrementAndGet();
+						} )
+					).flatMap( () => Effect::fromBoxFuture( () => futureNew() ) );
+					var detachUntilRejected = ( next ) => worker.forkDetach().flatMap( ( detached ) => Effect::sync( () => {
+						handles.add( detached );
+						// Admitted workers wait forever, so a finished one means the runtime stopped admitting.
+						return !detached.isDone();
+					} ) ).flatMap( ( keepGoing ) => keepGoing ? Effect::suspend( () => next( next ) ) : Effect::succeed( handles.size() ) );
+					var forker = managed.runFork( detachUntilRejected( detachUntilRejected ) );
+					AsyncTestSupport::awaitCondition( () => handles.size() > 0, 5000 );
+					sleep( randomizer.nextInt( 4 ) );
+
+					var closeExit = managed.close();
+					expect( closeExit.isSuccess() ).toBeTrue();
+					expect( released.get() ).toBe( 1 );
+					AsyncTestSupport::awaitTermination( forker );
+					for ( var detached in handles ) {
+						expect( AsyncTestSupport::isTerminated( detached ) ).toBeTrue();
+						expect( detached.await().cause().isInterrupted() ).toBeTrue();
+					}
+					expect( stopped.get() ).toBe( started.get() );
+					expect( stoppedAfterRelease.get() ).toBe( 0 );
+				}
+			} );
+
+			it( "stops every FiberSet member before its Scope's finalizers while a dispatcher keeps running members", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var targetScope = new Scope();
+					var workers = new EffectRuntime().runSyncExitWithContext( FiberSet::make(), Context::empty(), null, targetScope ).value();
+					var started = new AtomicInteger();
+					var stopped = new AtomicInteger();
+					var atFinalizer = new java.util.concurrent.atomic.AtomicReference();
+					targetScope.addFinalizer( () => workers.size().map( ( remaining ) => {
+						atFinalizer.set( { started: started.get(), stopped: stopped.get(), size: remaining } );
+						return null;
+					} ), Context::empty() );
+					var handles = new java.util.concurrent.CopyOnWriteArrayList();
+					var blocking = Effect::sync( () => started.incrementAndGet() )
+						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var quick = Effect::succeed( "delivered" );
+					var dispatchForever = ( next ) => workers.run( handles.size() % 3 == 0 ? quick : blocking )
+						.flatMap( ( member ) => Effect::sync( () => handles.add( member ) ) )
+						.flatMap( () => Effect::suspend( () => next( next ) ) );
+					var dispatcher = Effect::runFork( dispatchForever( dispatchForever ) );
+					var waiter = Effect::runFork( workers.join() );
+					try {
+						AsyncTestSupport::awaitCondition( () => handles.size() > 2, 5000 );
+						sleep( randomizer.nextInt( 4 ) );
+						var closeExit = new EffectRuntime().closeScopeWithExit( Exit::success( null ), targetScope );
+						expect( closeExit.isSuccess() ).toBeTrue();
+						var snapshot = atFinalizer.get();
+						expect( snapshot.stopped ).toBe( snapshot.started );
+						expect( snapshot.size ).toBe( 0 );
+						expect( AsyncTestSupport::awaitTermination( waiter ).isSuccess() ).toBeTrue();
+						var late = Effect::runSync( workers.run( blocking ) );
+						expect( late.await().cause().kind() ).toBe( "Interrupt" );
+					} finally {
+						dispatcher.interrupt();
+						AsyncTestSupport::awaitTermination( dispatcher );
+					}
+					for ( var member in handles ) {
+						expect( AsyncTestSupport::isTerminated( member ) ).toBeTrue();
+					}
+					expect( stopped.get() ).toBe( started.get() );
+					expect( Effect::runSync( workers.size() ) ).toBe( 0 );
+				}
+			} );
+
+			it( "clears a FiberSet while members remove themselves and another Fiber keeps adding", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var width = 9 + randomizer.nextInt( 8 );
+					var started = new AtomicInteger();
+					var stopped = new AtomicInteger();
+					var blocking = Effect::sync( () => started.incrementAndGet() )
+						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var program = FiberSet::make().flatMap( ( workers ) => {
+						var churn = Effect::forEach( [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 ], ( index ) => workers.run( Effect::succeed( index ) ) );
+						var blockers = [];
+						for ( var index = 1; index <= width; index++ ) {
+							blockers.append( index % 2 == 0 ? Effect::succeed( index ) : blocking );
+						}
+						return churn.fork().flatMap( ( churner ) => Effect::forEach( blockers, ( member ) => workers.run( member ) )
+							.flatMap( ( members ) => workers.clear().map( () => {
+								var unstopped = members.filter( ( member ) => !AsyncTestSupport::isTerminated( member ) ).len();
+								return { unstopped: unstopped, started: started.get(), stopped: stopped.get() };
+							} ) )
+							.flatMap( ( afterClear ) => Effect::sync( () => AsyncTestSupport::awaitTermination( churner ) )
+								.flatMap( () => workers.awaitEmpty() )
+								.flatMap( () => workers.join() )
+								.flatMap( () => workers.size() )
+								.map( ( finalSize ) => afterClear.append( { finalSize: finalSize } ) ) ) );
+					} );
+					var outcome = Effect::runSync( program );
+					expect( outcome.unstopped ).toBe( 0 );
+					expect( outcome.stopped ).toBe( outcome.started );
+					expect( outcome.finalSize ).toBe( 0 );
 				}
 			} );
 

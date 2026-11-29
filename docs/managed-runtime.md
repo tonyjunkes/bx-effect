@@ -70,6 +70,89 @@ Use `close()` or another `closeFuture()` view to await the final cleanup outcome
 Release failures from a partially built application Layer are retained when
 closing overlaps its interrupted acquisition.
 
+## Application-lived background work
+
+Recurring jobs belong to the BoxLang Scheduler: let a scheduled task call
+`runtime.runSync( program )` on each tick (see the
+[Scheduler recipe](native-integrations.md#scheduled-tasks)). The Scheduler owns the timing, but
+it does not order a long-lived consumer against the runtime's Layer services.
+For a consumer that runs until the application stops, let the ManagedRuntime
+own it. Then closing the runtime interrupts the consumer and waits for it to
+finish before the services it uses are released.
+
+Two calls give that ownership. `runtime.runFork( program )` starts a consumer
+from outside any run. A program already running inside a run, such as a startup
+program that must do some work first, starts one with `program.forkDetach()`.
+A detached Fiber is not owned by the Scope of the run that forked it. It joins
+the same active runs that `runFork` registers, and `close()` and `closeFuture()`
+handle both the same way:
+
+1. Close stops admitting work.
+2. It interrupts every active run and detached Fiber, and waits for each to finish.
+3. It releases the managed services once.
+
+Cleanup failures from detached Fibers are kept, marked as cleanup, ahead of
+managed-service cleanup in the closing Exit. Detaching while the runtime is
+closing or closed yields an already-interrupted Fiber without running it.
+
+For example, an outbox consumer starts when an application module loads. It
+must stop before the datasource Layer is released on unload or reinit, so no
+in-flight write loses its connection:
+
+```boxlang
+import models.effect.Effect@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
+import models.effect.Queue@bxeffect;
+import models.effect.Stream@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+
+OutboxDatasource = ServiceTag::of( "app/OutboxDatasource" );
+
+function onLoad() {
+	variables.outbox = Queue::unbounded();
+	variables.effectRuntime = ManagedRuntime::make(
+		Layer::succeed( OutboxDatasource, "applicationDB" )
+	);
+	var markPublished = entry => Effect::service( OutboxDatasource ).flatMap( name => Effect::try(
+		try: () => queryExecute(
+			"UPDATE outbox SET published = 1 WHERE id = :id",
+			{ id: { value: entry.id, sqltype: "integer" } },
+			{ datasource: name }
+		),
+		catch: error => { _tag: "OutboxWriteError", message: error.message }
+	) ).catchAll( error => Effect::sync( () => writeLog( text: error.message, type: "Error", log: "outbox" ) ) );
+	var consumer = Stream::fromQueue( variables.outbox ).runForEach( markPublished );
+	// The startup run requeues unpublished rows, then hands the consumer to the runtime.
+	variables.effectRuntime.runSync(
+		requeueUnpublished( variables.outbox ).flatMap( () => consumer.forkDetach() )
+	);
+}
+
+function onUnload() {
+	// Interrupts and awaits the consumer, then releases the datasource Layer once.
+	var closeExit = variables.effectRuntime.close();
+	if ( closeExit.isFailure() ) {
+		writeLog( text: closeExit.cause().pretty(), type: "Error", log: "outbox" );
+	}
+}
+```
+
+A detached Fiber inherits the forking Context. Under a ManagedRuntime, the
+application services in that Context stay valid until `close()`, which stops
+the Fiber first. It also reuses application Layer builds when it provides one of
+those Layers. Services provided by an enclosing `provide`, and resources acquired
+in an enclosing Scope, are different. They are released when that region exits,
+even while the detached Fiber still runs. If the detached Fiber needs such a
+service beyond the region, provide the Layer inside the detached program
+(`worker.provide( layer ).forkDetach()`). Each detached Fiber starts with its
+own Scope and Layer memo, so it builds those services itself and releases them
+when it ends. It never reuses a build from the region that forked it.
+
+Under a plain `EffectRuntime`, nothing owns a detached Fiber. It keeps running
+after the forking run's Scope closes, so keep the returned Fiber and interrupt
+it when the work should stop.
+
 ## Application lifecycle recipe
 
 Keep ownership explicit in `Application.bx`; BX Effect does not install a
