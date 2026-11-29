@@ -75,6 +75,11 @@ runs `box package show` and installs a staged production package into an
 isolated consumer. A Windows stable-runtime lane checks module activation, real
 framework startup/shutdown, and an installed consumer in a path containing
 spaces. Releases also require a `## <version>` heading in `CHANGELOG.md`, and
+The full suite includes a repeated, seeded stress package covering acquisition
+and cancellation, Layer contention, failed releases, shuffled completions and
+simultaneous bounded Queue/PubSub shutdown. Repeat it on its own with the normal
+runner and `--directory=tests.specs.stress`.
+
 `tests/ci/release-workflow-test.sh` asserts the workflow structure. See
 [the workflows](.github/workflows) and [consumer fixture](tests/consumer/Smoke.bxm).
 

@@ -38,9 +38,9 @@ second scheduler or a custom continuation framework.
 
 Consequently, `runFuture` and `runFutureExit` return immediately, while their
 interpreter task may wait in a virtual thread. `runSync` is the explicit
-caller-blocking boundary. The async and concurrency benchmarks exercise 64 and
-256 concurrently delayed branches; retain those checks when changing executor
-or async-boundary behavior.
+caller-blocking boundary. The concurrency benchmark exercises up to 256
+concurrently delayed branches; retain its checks when changing executor or
+async-boundary behavior.
 
 Use `io-tasks` for programs that wait for child work. A bounded executor can
 starve if all its workers wait for children submitted to the same pool.
