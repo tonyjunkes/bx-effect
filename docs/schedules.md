@@ -9,8 +9,8 @@ polling.repeat( Schedule::spaced( 1, "seconds" ) );
 request.timeout( 5, "seconds" );
 ```
 
-Available constructors are `recurs`, `spaced`, `fixed`, `exponential`, and
-`during`. Schedules can be composed with `and`, `or`, `whileInput`, `untilInput`,
+Available constructors are `recurs`, `spaced`, `fixed`, `exponential`, `during`,
+and `cron`. Schedules can be composed with `and`, `or`, `whileInput`, `untilInput`,
 `maxDelay`, `upTo`, `addDelay`, and `jittered`:
 
 ```boxlang
@@ -89,6 +89,61 @@ without it:
 ```boxlang
 decision = Schedule::during( 100 ).next( 0, null, 0, 120, 0 );
 // decision.continue is false: 120 ms have elapsed against a 100 ms budget
+```
+
+## Cron-aligned waits
+
+`Schedule::cron( expression, timezone )` waits until the next fire time of a cron
+expression. It wraps BoxLang's native `CronExpression` (available on the 1.18.0
+minimum runtime), so it accepts the five-field Unix and six-field Quartz forms the
+native Scheduler accepts, and BX Effect contains no cron parser of its own. The
+optional `timezone` is a Java zone name such as `America/New_York`; it defaults to
+the system timezone.
+
+**The BoxLang Scheduler still owns recurring jobs.** `cron` only computes a delay
+for a retry or repeat inside one run. It registers no task, persists nothing, and
+adds no overlap or catch-up policy. To run work on a calendar, use a Scheduler
+task and keep `Schedule` for retries within that task.
+
+Two in-run workflows fit it. After a vendor's rate-limit window is spent, a retry
+waits for the next top of the hour instead of backing off blindly:
+
+```boxlang
+import models.effect.Schedule@bxeffect;
+
+nextHour = Schedule::cron( "0 * * * *", "UTC" ).and( Schedule::recurs( 3 ) );
+retried = callVendor().retry( nextHour );
+```
+
+A poller started through `ManagedRuntime.runFork` repeats at weekday 09:00 inside
+that one run, with no Scheduler task registered:
+
+```boxlang
+weekdayMornings = Schedule::cron( "0 9 * * 1-5", "America/New_York" );
+poller = pollInbox().repeat( weekdayMornings.upTo( 7, "days" ) );
+fiber = managedRuntime.runFork( poller );
+```
+
+The delay is measured from the runtime Clock, so a fire time equal to the current
+time counts as spent and the next one is used. The recurrence count, value, and
+start time do not change the delay. Calendar math runs in the supplied zone and
+the delay is real elapsed time, so a daylight-saving shift lengthens or shortens
+the wait. An expression with no fire time inside the native four-year search
+horizon, such as `0 0 31 2 *`, stops the Schedule. A malformed expression or an
+unknown timezone throws `bxeffect.InvalidScheduleException` when the Schedule is
+built, not when it runs. Bound a cron Schedule with `recurs`, `upTo`, or
+`whileInput`, since on its own it repeats indefinitely.
+
+`TestClock` starts at the epoch, so under test the first fire time is computed
+from 1970-01-01T00:00Z. Advance the clock to the instant you want, then assert
+the delays:
+
+```boxlang
+import models.effect.Schedule@bxeffect;
+
+hourly = Schedule::cron( "0 * * * *", "UTC" );
+decision = hourly.next( 0, null, 0, 20 * 60000 );
+// decision.delay is 2400000: 40 minutes remain until 01:00
 ```
 
 ## Adding to delays
