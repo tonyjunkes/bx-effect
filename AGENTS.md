@@ -87,10 +87,10 @@ box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.executor-overr
 ```
 
 - For ColdBox HTTP changes, run `box run-script test:frameworks`; the normal CLI suite skips these HTTP-only cases. MiniServer setup and reports are documented in [README.md](README.md#contributing--testing).
-- For metadata/packaging changes, run `box package show`. Keep version changes aligned in `box.json`, `ModuleConfig.bx`, `CHANGELOG.md`, and the release workflow; runtime support changes also touch README, test configs, and both CI matrices.
+- For metadata/packaging changes, run `box package show`. Keep version changes aligned in `box.json`, `ModuleConfig.bx`, `CHANGELOG.md`, and the release workflow; runtime support changes also touch README, test configs, and the CI matrix in `.github/workflows/verify.yml`.
 - For interpreter/composition changes, run the relevant [benchmarks](benchmarks/README.md). Recorded elapsed time uses imported `java.lang.System.nanoTime()` converted to milliseconds; `getTickCount()` has produced anomalous CLI readings.
 - Behavior changes require focused coverage for applicable laziness, failure channels, Context isolation, cancellation, and cleanup contracts. Public API changes also update the inventory, guides, and examples.
-- CI tests the minimum runtime, latest, and snapshot, including executor overrides. The release workflow also checks an isolated installed consumer before automatic publishing from `main`.
+- PR and release workflows both call the reusable `.github/workflows/verify.yml`, which tests the minimum runtime, latest, and snapshot, including executor overrides. Its latest leg also runs `box package show` and checks an isolated installed consumer, so packaging problems surface on PRs. Before automatic publishing from `main`, the release workflow also requires a `## <version>` heading in `CHANGELOG.md`; `tests/ci/release-workflow-test.sh` asserts this workflow structure.
 
 ## Agent skills
 
