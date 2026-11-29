@@ -36,7 +36,9 @@ value or a Cause.
 ### Typed recovery
 
 `catchAll`, `catchIf`, `catchTag`, `catchTags`, `orElse`, `tapError`, `retry`,
-and `Stream.catchAll` follow one rule:
+and `Stream.catchAll` follow one rule. `result`, `ignore`, and `retryOrElse`
+compose them, and `catchDefect` applies its mirror image (see
+[recovery operators](#recovery-operators)):
 
 - A Cause that contains any `Die` skips the handler and propagates unchanged.
   Its expected failures stay `Fail`. Effect 4 converts them to defects instead;
@@ -89,6 +91,53 @@ the framework error handler. To return every accumulated message, handle the
 complete Cause and read `cause.failures()`, checking `cause.hasCleanup()` and
 `cause.isDefect()` first. BoxLang try/catch sees one exception and has no typed
 channel; `catchCause` and Exit inspection are the native-style alternative.
+
+### Recovery operators
+
+Four operators encode the typed recovery rule once, so application code does
+not rebuild it by hand around `catchCause`:
+
+- `result()` succeeds with `Result::success( value )` or
+  `Result::failure( error )` for the first primary `Fail`. A Cause with a
+  defect, a retained cleanup failure, or only interruption propagates unchanged.
+- `ignore()` succeeds with null on success or on an expected failure. The same
+  Causes propagate unchanged.
+- `retryOrElse( policy, fallback )` is `retry( policy )` followed by
+  `catchAll( fallback )`. The fallback receives the final expected failure and
+  returns an Effect. A Cause that `retry` does not handle is neither retried nor
+  passed to the fallback.
+- `catchDefect( handler )` receives the first `Die` of a Cause that holds no
+  retained cleanup failure. A pure expected failure, an interruption-only Cause,
+  and a defect together with a retained cleanup failure (including a defect
+  thrown by a finalizer) propagate unchanged; use `catchCause` for those.
+
+The native alternative to each is `try/catch` or `catchCause` with
+`cause.isDefect()` and `cause.hasCleanup()`. Attempt has no error channel, so
+nothing native converts a failure into a `Result`.
+
+A request boundary can answer expected failures with 4xx, turn a defect such as
+a null in a mapper into a 500 with a correlation id, and still let a failed
+release reach the framework error handler. A best-effort audit write after the
+response uses `ignore()`, and a transient HTTP failure can fall back to a cached
+copy:
+
+```boxlang
+fetchProfile = loadProfileFromApi( id )
+	.retryOrElse( Schedule::recurs( 2 ), error => loadCachedProfile( id ) );
+
+audited = fetchProfile
+	.tap( profile => writeAuditLog( profile ).ignore() )
+	.map( profile => { status: 200, body: profile } )
+	.catchAll( failure => Effect::succeed( { status: 404, body: failure } ) )
+	.catchDefect( defect => Effect::sync( () => {
+		correlationId = createUUID();
+		writeLog( text: "#correlationId#: #defect.message#", type: "error", log: "application" );
+		return { status: 500, body: { correlationId: correlationId } };
+	} ) );
+```
+
+`result()` is the building block for per-item outcomes in
+[streams](streams.md#bounded-concurrent-mapping).
 
 ### Inspecting a Cause
 

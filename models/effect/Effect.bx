@@ -863,6 +863,51 @@ class {
 	}
 
 	/**
+	 * Succeeds with a Result: Result.success for a value, or Result.failure for the first primary expected failure under the typed recovery rule.
+	 * A Cause with a defect, a retained cleanup failure, or only interruption propagates unchanged.
+	 */
+	Effect function result() {
+		return map( ( value ) => Result::success( value ) )
+			.catchAll( ( error ) => Effect::succeed( Result::failure( error ) ) );
+	}
+
+	/**
+	 * Succeeds with null on success or on an expected failure handled under the typed recovery rule.
+	 * A Cause with a defect, a retained cleanup failure, or only interruption propagates unchanged.
+	 */
+	Effect function ignore() {
+		return catchAll( ( ignored ) => Effect::succeed( null ) ).asVoid();
+	}
+
+	/**
+	 * Retries according to a Schedule, then recovers the final expected failure with the fallback under the typed recovery rule.
+	 * A Cause that retry does not handle is neither retried nor passed to the fallback.
+	 *
+	 * @policy Schedule-compatible object or shorthand struct with a times count.
+	 * @fallback Callback receiving the final first primary expected error and returning a recovery Effect.
+	 */
+	Effect function retryOrElse( required any policy, required function fallback ) {
+		return retry( arguments.policy ).catchAll( arguments.fallback );
+	}
+
+	/**
+	 * Recovers the first defect of a Cause that holds no retained cleanup failure; every other Cause propagates unchanged.
+	 * Use catchCause to handle a Cause that also holds a retained cleanup failure, including a defect thrown by a finalizer.
+	 *
+	 * @handler Callback receiving the first defect and returning a recovery Effect.
+	 */
+	Effect function catchDefect( required function handler ) {
+		var defectHandler = arguments.handler;
+		return Effect::typedRecoveryInstruction( this, ( failureCause ) => {
+			var recoverable = CauseRecovery::recoverableDefect( failureCause );
+			if ( recoverable.isPresent() ) {
+				return defectHandler( recoverable.get().defect() );
+			}
+			return Effect::haltInstruction( failureCause );
+		} );
+	}
+
+	/**
 	 * Applies the typed recovery rule, handing the first primary expected failure to the handler when the predicate accepts it.
 	 *
 	 * @predicate Callback receiving the first primary expected error and returning whether to recover it.

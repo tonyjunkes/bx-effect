@@ -52,6 +52,23 @@ class {
 	}
 
 	/**
+	 * Selects the Die leaf catchDefect may handle: the first defect, in left-to-right order, of a Cause that holds no retained cleanup failure.
+	 *
+	 * @failureCause Cause to inspect; the result Attempt is empty when the Cause holds no defect or holds a retained cleanup failure, which must propagate unchanged.
+	 */
+	static any function recoverableDefect( required any failureCause ) {
+		if ( hasRetainedCleanup( arguments.failureCause ) ) {
+			return attempt();
+		}
+		for ( var reason in arguments.failureCause.reasons() ) {
+			if ( reason.kind() == "Die" ) {
+				return attempt( reason );
+			}
+		}
+		return attempt();
+	}
+
+	/**
 	 * Reports whether the Cause holds an interruption leaf naming the given Fiber.
 	 *
 	 * @failureCause Cause to inspect.
