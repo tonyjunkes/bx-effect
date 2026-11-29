@@ -85,12 +85,12 @@ class extends="testbox.system.BaseSpec" {
 				var child = Effect::sync( () => awaitLatch( innerClosed ) )
 					.flatMap( () => Effect::service( tag ).provide( serviceLayer ) )
 					.map( ( value ) => { value: value, releasedBeforeUse: released.contains( value ) } );
-				var program = Effect::service( tag ).provide( serviceLayer ).flatMap( ( outerValue ) => Effect::scope().flatMap( ( outerScope ) =>
+				var program = Effect::service( tag ).flatMap( ( outerValue ) => Effect::scope().flatMap( ( outerScope ) =>
 					Effect::scoped( Effect::service( tag ).provide( serviceLayer ).flatMap( () => child.forkIn( outerScope ) ) )
 						.tap( () => Effect::sync( () => innerClosed.countDown() ) )
 						.flatMap( ( childFiber ) => Effect::sync( () => childFiber.join() ) )
 						.map( ( childResult ) => { outer: outerValue, child: childResult } )
-				) );
+				) ).provide( serviceLayer );
 				var outcome = Effect::runSync( program );
 				expect( outcome.outer ).toBe( 1 );
 				expect( outcome.child ).toBe( { value: 1, releasedBeforeUse: false } );
