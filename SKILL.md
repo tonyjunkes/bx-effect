@@ -232,7 +232,10 @@ output. The window counts running and completed-undelivered mappings. A subseque
 pull refills it; `take(1)` may start up to eight mappings and awaits their cleanup.
 Concurrent mappers have local Scopes, so return computed values rather than
 locally acquired handles. Fail-fast cleanup precedes outer recovery; return
-`Result` values for recoverable per-item failures. `runCollect` retains all
+`Result` values for recoverable per-item failures. Fan in independent pull-based
+sources with `a.merge(b)` or `Stream::mergeAll(streams, { concurrency: N })`:
+each source keeps its order, runs at most one value ahead, and every opened
+source closes before following work or recovery. `runCollect` retains all
 outputs; prefer `runForEach` or `runFold` for incremental processing.
 Use Deferred for one-shot signaling, Semaphore `withPermit` for scoped permits,
 Queue for FIFO buffering, and PubSub for broadcast. Queues and hubs are explicitly

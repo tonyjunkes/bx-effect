@@ -21,7 +21,7 @@ for ( index = 1; index <= 256; index++ ) { rows.append( index ); }
 readRow = index => Effect::sync( () => fileRead( payloadPath ) );
 try {
 	executorName = BenchmarkSupport::executor();
-	for ( scenario in [ "sequential", "batched", "ordered", "unordered" ] ) {
+	for ( scenario in [ "sequential", "batched", "ordered", "unordered", "merged" ] ) {
 		mapped = BenchmarkSupport::streamScenario( scenario, rows, readRow, 8 );
 		measurement = BenchmarkSupport::measure( () => Effect::runSync( mapped.runFold( 0, ( total, value ) => total + value.len() ) ) );
 		if ( measurement.value != rows.len() * payloadBytes ) {
@@ -66,6 +66,61 @@ try {
 			Thread::sleep( 50 );
 			drained = ManagementFactory::getMemoryMXBean().getHeapMemoryUsage().getUsed();
 			writeOutput( "executor=#executorName# window=#limit# stalledReads=#limit# drainedReads=#reads.get()# baselineHeap=#before# stalledHeap=#stalled# drainedHeap=#drained# " );
+		} finally {
+			pending.complete( null );
+			if ( !isNull( fiber ) ) {
+				fiber.interrupt();
+				fiber.awaitTermination();
+			}
+		}
+	}
+
+	// Stall the consumer on its first merged value while every source fills its slot.
+	// The window bounds reads to one per active source until the consumer asks again.
+	for ( limit in [ 8, 32, 128 ] ) {
+		entered = new CountDownLatch( limit );
+		stalled = new CountDownLatch( 1 );
+		pending = futureNew();
+		reads = new AtomicInteger();
+		consumed = new AtomicInteger();
+		readCounted = index => readRow( index ).map( contents => {
+			reads.incrementAndGet();
+			entered.countDown();
+			return contents;
+		} );
+		mergeRows = [];
+		for ( index = 1; index <= admissionRows; index++ ) { mergeRows.append( index ); }
+		mergeSources = BenchmarkSupport::streamScenario( "merged", mergeRows, readCounted, limit );
+		System::gc();
+		Thread::sleep( 50 );
+		before = ManagementFactory::getMemoryMXBean().getHeapMemoryUsage().getUsed();
+		fiber = Effect::runFork( mergeSources.runForEach( contents => {
+			if ( consumed.incrementAndGet() == 1 ) {
+				stalled.countDown();
+				return Effect::fromBoxFuture( () => pending ).asVoid();
+			}
+			return Effect::succeed( null );
+		} ) );
+		try {
+			if ( !entered.await( 10, TimeUnit::SECONDS ) || !stalled.await( 10, TimeUnit::SECONDS ) ) {
+				throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Merge did not fill its window" );
+			}
+			System::gc();
+			Thread::sleep( 50 );
+			stalledHeap = ManagementFactory::getMemoryMXBean().getHeapMemoryUsage().getUsed();
+			if ( reads.get() != limit ) {
+				throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Merge exceeded admission while stalled" );
+			}
+			pending.complete( null );
+			outcome = fiber.await();
+			if ( outcome.isFailure() || consumed.get() != admissionRows || reads.get() != admissionRows ) {
+				throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Merge failed to drain after a stall" );
+			}
+			fiber = null;
+			System::gc();
+			Thread::sleep( 50 );
+			drained = ManagementFactory::getMemoryMXBean().getHeapMemoryUsage().getUsed();
+			writeOutput( "executor=#executorName# mergeWindow=#limit# stalledReads=#limit# drainedReads=#reads.get()# baselineHeap=#before# stalledHeap=#stalledHeap# drainedHeap=#drained# " );
 		} finally {
 			pending.complete( null );
 			if ( !isNull( fiber ) ) {
