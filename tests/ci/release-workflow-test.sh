@@ -83,8 +83,11 @@ tag_fixture() { git -c tag.gpgsign=false tag --annotate 1.2.0 --message 'Release
 expect_output() { grep -Fxq "$1" "$GITHUB_OUTPUT"; }
 expect_failure() { if "$@"; then echo 'Expected failure, but command succeeded.' >&2; return 1; fi; }
 
+# Prints the body of a workflow's top-level `on:` block.
+triggers() { awk '/^on:$/ { found=1; next } found && /^[^ ]/ { exit } found { print }' "$1"; }
+
 main_trigger() {
-  awk '/^on:$/ { found=1; next } found && /^[^ ]/ { exit } found { print }' "$workflow" |
+  triggers "$workflow" |
     grep -A2 '^  push:$' | grep -Fxq '      - main'
   grep -Fxq '    needs: [tests, windows]' "$workflow"
   grep -Fxq '  cancel-in-progress: false' "$workflow"
@@ -93,7 +96,7 @@ main_trigger() {
 # Both entry points delegate verification to the one reusable workflow.
 job() { awk -v name="  $1:" '$0 == name { found=1; next } found && /^  [^ ]/ { exit } found { print }' "$2"; }
 shared_verification() {
-  awk '/^on:$/ { found=1; next } found && /^[^ ]/ { exit } found { print }' "$verify" | grep -Fxq '  workflow_call:'
+  triggers "$verify" | grep -Fxq '  workflow_call:'
   job tests "$workflow" | grep -Fxq '    uses: ./.github/workflows/verify.yml'
   job tests "$workflow" | grep -Fxq "    if: github.ref == 'refs/heads/main'"
   job tests "$pr" | grep -Fxq '    uses: ./.github/workflows/verify.yml'
@@ -102,7 +105,7 @@ shared_verification() {
   expect_failure grep -q '^    steps:$' <(job tests "$workflow")
   expect_failure grep -q 'boxlang-version' "$pr" "$workflow"
   # Both entry points also run the reusable Windows consumer lane; release gates publishing on it.
-  awk '/^on:$/ { found=1; next } found && /^[^ ]/ { exit } found { print }' "$windows" | grep -Fxq '  workflow_call:'
+  triggers "$windows" | grep -Fxq '  workflow_call:'
   job windows "$workflow" | grep -Fxq '    uses: ./.github/workflows/windows.yml'
   job windows "$workflow" | grep -Fxq "    if: github.ref == 'refs/heads/main'"
   job windows "$pr" | grep -Fxq '    uses: ./.github/workflows/windows.yml'
@@ -152,12 +155,17 @@ testbox_gates() {
   step 'Verify module setting override' "$verify" | grep -Fq 'tests/boxlang.executor-override.json'
 }
 pinned_actions() {
-  if grep -h 'uses:' "$workflows"/*.yml | grep -Eq '@(main|master|develop)([[:space:]]|$)'; then
-    echo 'Workflows must not reference moving branch refs.' >&2
-    return 1
-  fi
-  grep -Eq '^        uses: ortus-boxlang/setup-boxlang@[0-9a-f]{40} # [0-9]+\.[0-9]+\.[0-9]+$' "$verify"
-  grep -Eq '^      - uses: ortus-boxlang/setup-boxlang@[0-9a-f]{40} # [0-9]+\.[0-9]+\.[0-9]+$' "$windows"
+  local line count=0
+  # Reusable workflows in this repository (`uses: ./...`) are the only unpinned references.
+  while IFS= read -r line; do
+    [[ "$line" == *'uses: ./'* ]] && continue
+    if [[ ! "$line" =~ uses:\ [^@[:space:]]+@[0-9a-f]{40}\ \#\ [0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "Action must pin a full 40-character commit SHA with a version comment: $line" >&2
+      return 1
+    fi
+    ((count+=1))
+  done < <(grep -h '^[[:space:]-]*uses:' "$workflows"/*.yml)
+  [[ "$count" -ge 6 ]]
 }
 publication_guards() {
   local name
