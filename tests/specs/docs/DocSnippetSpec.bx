@@ -10,7 +10,7 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "Documentation snippets", () => {
 
-			it( "keeps every fenced boxlang block in the guides, README and usage skill parseable, tab-indented and free of -> lambdas", () => {
+			it( "keeps every fenced boxlang, bx, bxs and cfscript block in the guides, README and usage skill parseable, tab-indented and free of -> lambdas", () => {
 				var guides = [];
 				guides.append( directoryList( root & "docs", false, "path", "*.md" ), true );
 				guides.append( root & "README.md" );
@@ -30,17 +30,21 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
-			it( "reports seeded -> lambdas, unparseable blocks and space indentation, ignoring arrows in strings, comments and other languages", () => {
+			it( "reports seeded -> lambdas, unparseable blocks and space indentation in every checked fence language and attribute form, ignoring arrows in strings, comments and other languages", () => {
 				var fixture = root & "tests/resources/docs/seeded-snippets.md";
 				var blocks = checker.extractBlocks( fixture );
 				var problems = blocks.map( ( block ) => checker.findings( block ) );
 
-				expect( blocks.len() ).toBe( 4 );
+				expect( blocks.len() ).toBe( 8 );
 				expect( problems[ 1 ] ).toBe( [] );
 				expect( problems[ 2 ] ).toBe( [ fixture & ":14 uses a -> lambda; use a => closure" ] );
 				expect( problems[ 3 ] ).notToBeEmpty();
 				expect( problems[ 3 ][ 1 ] ).toInclude( fixture & ":22 does not parse:" );
 				expect( problems[ 4 ] ).toBe( [ fixture & ":30 indents with spaces; use tabs" ] );
+				expect( blocks.map( ( block ) => block.language ) ).toBe( [ "boxlang", "boxlang", "boxlang", "boxlang", "bx", "bxs", "cfscript", "boxlang" ] );
+				for ( var seeded = 5; seeded <= 8; seeded++ ) {
+					expect( problems[ seeded ] ).toBe( [ fixture & ":#36 + ( seeded - 5 ) * 5# uses a -> lambda; use a => closure" ] );
+				}
 			} );
 
 		} );

@@ -17,7 +17,7 @@ class {
 			var responseData = outcome.cause().error();
 			var responseStatus = 400;
 		} else {
-			throw( type: "bxeffect.examples.GreetingException", message: outcome.cause().pretty() );
+			throw( type: "examples.GreetingException", message: outcome.cause().pretty() );
 		}
 		arguments.event.noRender();
 		bx:header statusCode=responseStatus;
