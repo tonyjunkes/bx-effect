@@ -1188,12 +1188,15 @@ class {
 	}
 
 	/**
-	 * Selects the Layer memo of a targeted fork's owning lifetime so children never reuse services released by a nested region.
+	 * Selects the Layer memo that was current when the target Scope's lifetime began, before any provide
+	 * or nested region inside it. A targeted child may outlive every such provide or region, so it never
+	 * reuses builds they release when they exit; it shares only builds owned at its Scope's own level.
+	 * A Scope this interpreter did not open shares no builds.
 	 *
 	 * @ownerScope Scope admitting the child.
 	 * @currentScope Scope of the forking interpreter.
 	 * @currentMemo Layer memo of the forking interpreter.
-	 * @continuations Pending frames; each local-lifetime frame records the enclosing Scope and memo it restores.
+	 * @continuations Pending frames; each local-lifetime and provide frame records the enclosing Scope and memo it restores.
 	 */
 	private any function ownerLayerMemo(
 		required any ownerScope,
@@ -1201,18 +1204,25 @@ class {
 		required any currentMemo,
 		required any continuations
 	) {
-		if ( arguments.ownerScope === arguments.currentScope ) {
-			return arguments.currentMemo;
-		}
+		var selected = arguments.ownerScope === arguments.currentScope ? arguments.currentMemo : null;
+		var scopeAbove = arguments.currentScope;
+		// Walk outward from the innermost frame. Each frame restores the Scope and memo below it.
 		var frames = arguments.continuations.descendingIterator();
 		while ( frames.hasNext() ) {
 			var frame = frames.next();
-			if ( frame.kind == "CloseLocalScope" && frame.scope === arguments.ownerScope ) {
-				return frame.layerMemo;
+			if ( frame.kind != "CloseLocalScope" && frame.kind != "CloseProvide" ) {
+				continue;
 			}
+			if ( scopeAbove === arguments.ownerScope && !( frame.scope === arguments.ownerScope ) ) {
+				// This frame opened the target Scope: everything outward belongs to enclosing lifetimes.
+				break;
+			}
+			if ( frame.scope === arguments.ownerScope ) {
+				selected = frame.layerMemo;
+			}
+			scopeAbove = frame.scope;
 		}
-		// A Scope from another run or Fiber shares no builds with this interpreter.
-		return new LayerMemo();
+		return isNull( selected ) ? new LayerMemo() : selected;
 	}
 
 	/**
