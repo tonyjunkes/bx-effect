@@ -4,8 +4,10 @@ import models.effect.ManagedRuntime@bxeffect;
 import models.effect.Exit@bxeffect;
 import models.effect.PubSub@bxeffect;
 import models.effect.Queue@bxeffect;
+import models.effect.Stream@bxeffect;
 import models.effect.Scope@bxeffect;
 import models.effect.Deferred@bxeffect;
+import models.effect.FiberSet@bxeffect;
 import models.effect.SynchronizedRef@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
@@ -120,6 +122,130 @@ class extends="testbox.system.BaseSpec" {
 						expect( outcome.cause().isInterrupted() ).toBeFalse();
 						expect( outcome.cause().isDefect() ).toBeFalse();
 					} finally {
+						fiber.interrupt();
+						AsyncTestSupport::awaitTermination( fiber );
+					}
+				}
+			} );
+
+			it( "stops concurrent mapEffect on an early take without a replacement mapping", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var width = 8 + randomizer.nextInt( 8 );
+					var limit = 2 + randomizer.nextInt( 6 );
+					var unordered = randomizer.nextBoolean();
+					var winner = unordered ? 1 + randomizer.nextInt( limit ) : 1;
+					var entered = new CountDownLatch( limit );
+					var calls = new AtomicInteger();
+					var released = new AtomicInteger();
+					var sourceReleased = new AtomicInteger();
+					var pending = [];
+					var values = [];
+					for ( var index = 1; index <= width; index++ ) {
+						pending.append( futureNew() );
+						values.append( index );
+					}
+					var source = Stream::acquireRelease( Effect::succeed( "source" ),
+						resource => Effect::sync( () => sourceReleased.incrementAndGet() ), resource => Stream::fromArray( values ) );
+					var program = source.mapEffect( value => gatedMapping( pending[ value ], entered, calls, released ),
+						{ concurrency: limit, unordered: unordered } ).take( 1 ).runCollect()
+						.map( collected => {
+							return { values: collected, released: released.get(), sourceReleased: sourceReleased.get() };
+						} );
+					var fiber = Effect::runFork( program );
+					try {
+						awaitGate( entered );
+						pending[ winner ].complete( winner );
+						var outcome = AsyncTestSupport::awaitTermination( fiber ).value();
+						expect( outcome.values ).toBe( [ winner ] );
+						expect( outcome.released ).toBe( limit );
+						expect( outcome.sourceReleased ).toBe( 1 );
+						expect( calls.get() ).toBe( limit );
+						for ( var index = 1; index <= limit; index++ ) {
+							if ( index != winner ) { expect( pending[ index ].isCancelled() ).toBeTrue(); }
+						}
+					} finally {
+						for ( var future in pending ) { future.complete( 0 ); }
+						fiber.interrupt();
+						AsyncTestSupport::awaitTermination( fiber );
+					}
+				}
+			} );
+
+			it( "stops mergeAll on an early take, closing admitted sources and opening no later one", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var width = 3 + randomizer.nextInt( 6 );
+					var limit = 1 + randomizer.nextInt( width );
+					var winner = 1 + randomizer.nextInt( limit );
+					var entered = new CountDownLatch( limit );
+					var opened = new AtomicInteger();
+					var closes = new java.util.concurrent.CopyOnWriteArrayList();
+					var pending = [];
+					var sources = [];
+					for ( var index = 1; index <= width; index++ ) {
+						pending.append( futureNew() );
+						sources.append( gatedSource( index, pending[ index ], entered, opened, closes, false ) );
+					}
+					var program = Stream::mergeAll( sources, { concurrency: limit } ).take( 1 ).runCollect()
+						.map( collected => {
+							return { values: collected, closes: closes.size() };
+						} );
+					var fiber = Effect::runFork( program );
+					try {
+						awaitGate( entered );
+						pending[ winner ].complete( winner );
+						var outcome = AsyncTestSupport::awaitTermination( fiber ).value();
+						expect( outcome.values ).toBe( [ winner ] );
+						expect( outcome.closes ).toBe( limit );
+						expect( opened.get() ).toBe( limit );
+						for ( var index = 1; index <= limit; index++ ) {
+							if ( index != winner ) { expect( pending[ index ].isCancelled() ).toBeTrue(); }
+						}
+					} finally {
+						for ( var future in pending ) { future.complete( 0 ); }
+						fiber.interrupt();
+						AsyncTestSupport::awaitTermination( fiber );
+					}
+				}
+			} );
+
+			it( "fails a merge on its first completed source failure, retaining each release failure once", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var width = 3 + randomizer.nextInt( 6 );
+					var failing = 1 + randomizer.nextInt( width );
+					var entered = new CountDownLatch( width );
+					var opened = new AtomicInteger();
+					var closes = new java.util.concurrent.CopyOnWriteArrayList();
+					var pending = [];
+					var sources = [];
+					for ( var index = 1; index <= width; index++ ) {
+						pending.append( futureNew() );
+						sources.append( gatedSource( index, pending[ index ], entered, opened, closes, index != failing ) );
+					}
+					var program = Stream::mergeAll( sources ).runDrain().catchCause( failureCause => Effect::sync( () => {
+						return { failures: failureCause.failures(), reasons: failureCause.reasons(), closes: closes.size() };
+					} ) );
+					var fiber = Effect::runFork( program );
+					try {
+						awaitGate( entered );
+						pending[ failing ].complete( "fail" );
+						var outcome = AsyncTestSupport::awaitTermination( fiber ).value();
+						expect( outcome.closes ).toBe( width );
+						expect( outcome.failures.len() ).toBe( width );
+						expect( outcome.failures[ 1 ] ).toBe( "boom-#failing#" );
+						for ( var reason in outcome.reasons ) {
+							expect( reason.isCleanup() ).toBe( reason.error() != "boom-#failing#" );
+						}
+						for ( var index = 1; index <= width; index++ ) {
+							if ( index != failing ) {
+								expect( pending[ index ].isCancelled() ).toBeTrue();
+								expect( arrayFind( outcome.failures, "release-#index#" ) ).toBeGT( 0 );
+							}
+						}
+					} finally {
+						for ( var future in pending ) { future.complete( 0 ); }
 						fiber.interrupt();
 						AsyncTestSupport::awaitTermination( fiber );
 					}
@@ -270,6 +396,121 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+			it( "stops every FiberSet member before its Scope's finalizers while a dispatcher keeps running members", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var targetScope = new Scope();
+					var workers = new EffectRuntime().runSyncExitWithContext( FiberSet::make(), Context::empty(), null, targetScope ).value();
+					var started = new AtomicInteger();
+					var stopped = new AtomicInteger();
+					var atFinalizer = new java.util.concurrent.atomic.AtomicReference();
+					targetScope.addFinalizer( () => workers.size().map( ( remaining ) => {
+						atFinalizer.set( { started: started.get(), stopped: stopped.get(), size: remaining } );
+						return null;
+					} ), Context::empty() );
+					var handles = new java.util.concurrent.CopyOnWriteArrayList();
+					var blocking = Effect::sync( () => started.incrementAndGet() )
+						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var quick = Effect::succeed( "delivered" );
+					var dispatchForever = ( next ) => workers.run( handles.size() % 3 == 0 ? quick : blocking )
+						.flatMap( ( member ) => Effect::sync( () => handles.add( member ) ) )
+						.flatMap( () => Effect::suspend( () => next( next ) ) );
+					var dispatcher = Effect::runFork( dispatchForever( dispatchForever ) );
+					var waiter = Effect::runFork( workers.join() );
+					try {
+						AsyncTestSupport::awaitCondition( () => handles.size() > 2, 5000 );
+						sleep( randomizer.nextInt( 4 ) );
+						var closeExit = new EffectRuntime().closeScopeWithExit( Exit::success( null ), targetScope );
+						expect( closeExit.isSuccess() ).toBeTrue();
+						var snapshot = atFinalizer.get();
+						expect( snapshot.stopped ).toBe( snapshot.started );
+						expect( snapshot.size ).toBe( 0 );
+						expect( AsyncTestSupport::awaitTermination( waiter ).isSuccess() ).toBeTrue();
+						var late = Effect::runSync( workers.run( blocking ) );
+						expect( late.await().cause().kind() ).toBe( "Interrupt" );
+					} finally {
+						dispatcher.interrupt();
+						AsyncTestSupport::awaitTermination( dispatcher );
+					}
+					for ( var member in handles ) {
+						expect( AsyncTestSupport::isTerminated( member ) ).toBeTrue();
+					}
+					expect( stopped.get() ).toBe( started.get() );
+					expect( Effect::runSync( workers.size() ) ).toBe( 0 );
+				}
+			} );
+
+			it( "clears a FiberSet while members remove themselves and another Fiber keeps adding", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var width = 9 + randomizer.nextInt( 8 );
+					var started = new AtomicInteger();
+					var stopped = new AtomicInteger();
+					var blocking = Effect::sync( () => started.incrementAndGet() )
+						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var program = FiberSet::make().flatMap( ( workers ) => {
+						var churn = Effect::forEach( [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 ], ( index ) => workers.run( Effect::succeed( index ) ) );
+						var blockers = [];
+						for ( var index = 1; index <= width; index++ ) {
+							blockers.append( index % 2 == 0 ? Effect::succeed( index ) : blocking );
+						}
+						return churn.fork().flatMap( ( churner ) => Effect::forEach( blockers, ( member ) => workers.run( member ) )
+							.flatMap( ( members ) => workers.clear().map( () => {
+								var unstopped = members.filter( ( member ) => !AsyncTestSupport::isTerminated( member ) ).len();
+								return { unstopped: unstopped, started: started.get(), stopped: stopped.get() };
+							} ) )
+							.flatMap( ( afterClear ) => Effect::sync( () => AsyncTestSupport::awaitTermination( churner ) )
+								.flatMap( () => workers.awaitEmpty() )
+								.flatMap( () => workers.join() )
+								.flatMap( () => workers.size() )
+								.map( ( finalSize ) => afterClear.append( { finalSize: finalSize } ) ) ) );
+					} );
+					var outcome = Effect::runSync( program );
+					expect( outcome.unstopped ).toBe( 0 );
+					expect( outcome.stopped ).toBe( outcome.started );
+					expect( outcome.finalSize ).toBe( 0 );
+				}
+			} );
+
+			it( "shares one cached run across contending callers while a random subset is interrupted", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var width = 6 + randomizer.nextInt( 8 );
+					var calls = new AtomicInteger();
+					var gate = Deferred::make();
+					var source = Effect::sync( () => calls.incrementAndGet() ).flatMap( ( count ) => gate.await().as( count ) );
+					var interruptedMask = [];
+					for ( var index = 1; index <= width; index++ ) {
+						interruptedMask.append( index > 1 && randomizer.nextBoolean() );
+					}
+					var program = source.cached().flatMap( ( memo ) => {
+						var callers = [];
+						return Effect::forEach( interruptedMask, () => memo.fork().tap( ( caller ) => Effect::sync( () => callers.append( caller ) ) ) )
+							.flatMap( () => Effect::sync( () => {
+								AsyncTestSupport::awaitCondition( () => calls.get() == 1, 5000 );
+								for ( var index = 1; index <= width; index++ ) {
+									if ( interruptedMask[ index ] ) {
+										callers[ index ].interrupt();
+									}
+								}
+								return null;
+							} ) )
+							.flatMap( () => gate.succeed( true ) )
+							.flatMap( () => Effect::sync( () => callers.map( ( caller, index ) => interruptedMask[ index ] ? "interrupted" : caller.join() ) ) );
+					} );
+					var results = Effect::runSync( program );
+					for ( var index = 1; index <= width; index++ ) {
+						// An interrupted caller may have finished before the interruption landed.
+						if ( !interruptedMask[ index ] ) {
+							expect( results[ index ] ).toBe( 1 );
+						}
+					}
+					expect( calls.get() ).toBe( 1 );
+				}
+			} );
+
 			it( "serialises SynchronizedRef contention while waiters are interrupted", () => {
 				var randomizer = new Random( 1102026 );
 				for ( var iteration = 1; iteration <= 12; iteration++ ) {
@@ -352,6 +593,55 @@ class extends="testbox.system.BaseSpec" {
 			}
 			return true;
 		}, 5000 );
+	}
+
+	/**
+	 * Builds one mapper call that waits for its own native future and counts its release.
+	 *
+	 * @pending Native future completed or cancelled by the test controller.
+	 * @entered Rendezvous counting admitted mappings.
+	 * @calls Mapper invocation counter.
+	 * @released Mapper release counter.
+	 */
+	private any function gatedMapping( required any pending, required any entered, required any calls, required any released ) {
+		var waiter = arguments.pending;
+		var rendezvous = arguments.entered;
+		var releases = arguments.released;
+		arguments.calls.incrementAndGet();
+		return Effect::fromBoxFuture( () => { rendezvous.countDown(); return waiter; } )
+			.ensuring( Effect::sync( () => releases.incrementAndGet() ) );
+	}
+
+	/**
+	 * Builds one merge source whose first pull waits for its own native future; a
+	 * "fail" completion fails the pull. Release is logged and optionally fails.
+	 *
+	 * @index Source position, used in its failure values.
+	 * @pending Native future completed or cancelled by the test controller.
+	 * @entered Rendezvous counting admitted source pulls.
+	 * @opened Source acquisition counter.
+	 * @closes Release log.
+	 * @failRelease Whether release fails after logging.
+	 */
+	private any function gatedSource(
+		required numeric index,
+		required any pending,
+		required any entered,
+		required any opened,
+		required any closes,
+		required boolean failRelease
+	) {
+		var label = arguments.index;
+		var waiter = arguments.pending;
+		var rendezvous = arguments.entered;
+		var openCount = arguments.opened;
+		var releaseLog = arguments.closes;
+		var failing = arguments.failRelease;
+		return Stream::acquireRelease( Effect::sync( () => openCount.incrementAndGet() ), resource =>
+			Effect::sync( () => releaseLog.add( label ) ).flatMap( () => failing ? Effect::fail( "release-#label#" ) : Effect::succeed( null ) ),
+			resource => Stream::fromEffect( Effect::fromBoxFuture( () => { rendezvous.countDown(); return waiter; } )
+				.flatMap( value => value == "fail" ? Effect::fail( "boom-#label#" ) : Effect::succeed( value ) ) )
+				.concat( Stream::fromArray( [ "after-#label#" ] ) ) );
 	}
 
 	/**

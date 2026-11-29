@@ -166,6 +166,54 @@ Each `await()` creates a dependent native future for that waiter. Interrupting
 one waiting Fiber therefore does not cancel the shared Deferred or other
 waiters; the original signal can still be completed.
 
+## cached
+
+`program.cached()` is an in-run memo. It succeeds with an Effect that runs
+`program` at most once and replays the resulting `Exit` to every caller: the
+same value, the same expected failure, the same defect, and a failure retained
+from cleanup keeps its cleanup mark. It complements BoxCache and does not
+replace it: there is no expiry, key, eviction or cross-run storage, and each
+execution of `cached()` creates a new memo that ends with the Scope current
+when `cached()` ran. A separate run executes the source again.
+
+Several sub-programs and concurrent branches of one request often need the same
+tenant-configuration lookup. Wrapping it in `cached()` runs the JDBC query once
+for that request, and every branch sees the same value or the same failure:
+
+```boxlang
+import models.effect.Effect@bxeffect;
+
+loadTenant = Effect::try(
+	try: () => queryExecute(
+		"SELECT * FROM tenant_config WHERE tenant_id = :id",
+		{ id: tenantId },
+		{ datasource: "app" }
+	)
+);
+
+request = loadTenant.cached().flatMap( tenant =>
+	Effect::all( [
+		tenant.map( config => config.recordCount ),
+		tenant.map( config => listToArray( config.columnList ) )
+	], { concurrency: "unbounded" } )
+);
+```
+
+Concurrent first callers share one in-flight run, as the Layer memo does for
+service builds. The run is a child of the Scope that owns the memo, not of the
+caller that happened to start it, so interrupting any one caller, including the
+first, never cancels it for the others. Each waiter reads the shared outcome
+through its own dependent future, as `Deferred.await()` does. When the owning
+Scope closes it interrupts and awaits an in-flight run first, and a caller
+reaching the memo afterward is interrupted instead of waiting. The run
+executes with the Context of the caller that starts it; later callers replay the
+result whatever Context they provide.
+
+Real caching, such as expiry or sharing across requests, belongs to BoxCache
+`getOrSet`; see [the BoxCache recipe](native-integrations.md#boxcache). Use
+`cached()` for a value that is expensive to compute but only needs to be
+computed once while a single run is working.
+
 ## Semaphore
 
 `Semaphore` coordinates a bounded number of concurrent critical sections. It
@@ -259,6 +307,92 @@ interruptible while waiting, and make a program non-lazy. BoxCache suits shared
 values with expiry or eviction. State that lives for the whole application
 belongs in the `application` scope or in a ManagedRuntime Layer; a Ref is for
 state shared by Fibers within one program or service.
+
+## FiberSet
+
+`FiberSet` manages a group of workers that arrive over time as one unit. A
+webhook dispatcher, for example, starts one Fiber per delivery as deliveries
+arrive, tracks them together, and drains or clears them on shutdown.
+
+```boxlang
+import models.effect.Effect@bxeffect;
+import models.effect.Deferred@bxeffect;
+import models.effect.FiberSet@bxeffect;
+
+ready = Deferred::make();
+stopping = Deferred::make();
+
+// The dispatcher run's Scope owns the set and every delivery Fiber.
+dispatcher = Effect::runFork(
+	FiberSet::make()
+		.tap( ( deliveries ) => ready.succeed( deliveries ) )
+		.flatMap( ( deliveries ) => stopping.await().flatMap( ( drain ) => {
+			return drain ? deliveries.awaitEmpty() : deliveries.clear();
+		} ) )
+);
+deliveries = Effect::runSync( ready.await() );
+
+// Each incoming delivery starts one member while the dispatcher is running.
+Effect::runSync( deliveries.run( sendWebhook( delivery ) ) );
+
+// On shutdown, drain in-flight deliveries (or pass false to cancel them).
+Effect::runSync( stopping.succeed( true ) );
+dispatcher.await();
+```
+
+`FiberSet::make()` is an Effect that creates a set owned by the current Scope:
+the innermost `Effect::scoped` region or the run's root. Members are ordinary
+children of that Scope, admitted the same way as
+[`forkIn`](resources.md#forking-into-an-outer-scope), so there is no second
+ownership model.
+
+- `run( effect )` forks a member with the Context at the call site and returns
+  its Fiber. The member removes itself from the set when it terminates.
+  Registration happens while the Scope admits the child, so interrupting the
+  Fiber that calls `run` never leaves an untracked member.
+- `join()` waits until the set is empty. As soon as any member ends with an
+  expected failure or a defect, it fails with that member's complete Cause,
+  without waiting for or interrupting the other members. The first failure is
+  kept, so later joins report it too. Interrupted members are not failures.
+- `awaitEmpty()` waits until no members remain, whatever their outcomes.
+- `clear()` interrupts the current members and waits for each to finish its
+  finalizers. The set keeps admitting new members afterwards.
+- `size()` returns the number of live members.
+
+`make` and every set operation are lazy Effects. Waiting in `join`,
+`awaitEmpty`, and `clear` is interruptible, and
+interrupting one waiter does not affect the set or other waiters.
+
+Closing the owning Scope stops admission, interrupts and awaits every member,
+and only then runs that Scope's finalizers, so members can still use resources
+the Scope acquired. After the Scope stops admitting, `run` returns an
+already-interrupted Fiber that never runs its program and is not tracked. A
+set made inside a short run, such as a `runSync` that only returns the set, is
+therefore already closed; keep the owning run or region alive for as long as
+members should start, as the dispatcher above does.
+
+Use FiberSet for dynamic membership with individual cancellation: workers are
+added one at a time as events arrive, and each member's Fiber can still be
+interrupted on its own. BoxLang executors track tasks, but not Effect Fibers,
+Scope ordering, or interruption, and `Effect::forEach` and `Effect::all` with
+`concurrency` need all their input up front.
+
+A fixed-size pool fed from a queue does not need FiberSet. Use concurrent
+[`Stream.mapEffect`](streams.md#bounded-concurrent-mapping) over
+[`Stream::fromQueue`](streams.md#queue-and-pubsub-bridges) instead. It bounds
+the running workers, applies backpressure to producers, and ends when the Queue
+shuts down:
+
+```boxlang
+import models.effect.Queue@bxeffect;
+import models.effect.Stream@bxeffect;
+
+deliveryQueue = Queue::bounded( 256 );
+
+pool = Stream::fromQueue( deliveryQueue )
+	.mapEffect( ( delivery ) => sendWebhook( delivery ), { concurrency: 8 } )
+	.runDrain();
+```
 
 ## Queue
 

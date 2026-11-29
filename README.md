@@ -29,7 +29,7 @@ BoxLang applications.
 | Concurrency | Run batches with a concurrency limit, race operations, and manage running work through Fibers. Integrate existing `BoxFuture` APIs. |
 | Resource cleanup | Pair acquisition with release and use `Effect::scoped` for local lifetimes that finish children and cleanup before following work. |
 | Dependency management | Supply services through `Context` and `Layer`, and reuse services across runs with `ManagedRuntime`. |
-| Coordination | Signal completion with `Deferred`, limit access with `Semaphore`, share atomic state with `Ref` and `SynchronizedRef`, buffer work with `Queue`, and broadcast through `PubSub`. |
+| Coordination | Signal completion with `Deferred`, limit access with `Semaphore`, share atomic state with `Ref` and `SynchronizedRef`, buffer work with `Queue`, broadcast through `PubSub`, and track workers started over time with `FiberSet`. |
 | Streams | Transform and consume sequences on demand, with explicit bounded concurrent mapping, Queue/PubSub sources, and cleanup when consumption ends. |
 | Testing and diagnostics | Control time with `TestClock` and observe runtime events with an optional observer or logging adapter. |
 
