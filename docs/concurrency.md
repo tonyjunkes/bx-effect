@@ -229,7 +229,8 @@ interruption remains best effort if arbitrary user code itself is running.
 Queue state is deliberately not Scope-owned and is never closed automatically.
 The application that creates a Queue owns its lifetime and should execute
 `shutdown()` when its producers and consumers must stop. Queue does not imply a
-subscription, broadcast, or Stream/Sink API.
+subscription or broadcast. To consume a Queue as a Stream, use
+[`Stream::fromQueue`](streams.md#queue-and-pubsub-bridges).
 
 ## PubSub
 
@@ -292,4 +293,5 @@ Fiber interruption Cause and does not deliver or consume a later value.
 
 This intentionally omits Effect v4's replay, dropping, sliding, batch, and
 implicit Scope-owned subscription strategies. Those need separate semantics and
-tests before BX Effect broadens the API, and PubSub is not a Stream/Sink API.
+tests before BX Effect broadens the API. To consume a PubSub as a Stream, use
+[`Stream::fromPubSub`](streams.md#queue-and-pubsub-bridges).

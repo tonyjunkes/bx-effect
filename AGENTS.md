@@ -1,6 +1,6 @@
 # AGENTS.md
 
-BX Effect is an Effect-inspired BoxLang module (BoxLang 1.18.0+, Java 21+).
+BX Effect is an Effect-inspired BoxLang module. [CONTRIBUTING.md](CONTRIBUTING.md) states the supported BoxLang and Java baselines.
 Explicit user instructions take precedence; nested AGENTS.md files govern their subtree.
 
 ## Sources and boundaries
@@ -66,34 +66,19 @@ Paths in the implementation column are relative to `models/effect/`.
 
 ## Verification
 
-Run from the repository root after `box install`:
+Commands, runtime selection, report paths, and focused runs are in
+[CONTRIBUTING.md](CONTRIBUTING.md#prepare-and-test). Run them from the repository
+root after `box install`. Agent-specific rules:
 
-```bash
-box run-script test:prepare
-box run-script test
-```
-
-For focused iteration, choose the relevant package from the table above:
-
-```bash
-box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json testbox/system/runners/BoxLangRunner.bx --directory=tests.specs.core --stream --write-report=false --properties-summary=false --stacktrace=short
-```
-
-- Keep `--bx-home .boxlang/test` for checkout specs/benchmarks so an installed module cannot shadow the checkout. Standalone CLI/CI uses `boxlang` in place of `box boxlang cli`.
-- Prepare pinned framework sources after dependency installation or runtime switches; [CONTRIBUTING.md](CONTRIBUTING.md#prepare-and-test) explains bytecode compatibility. Native compiler `main` exits the JVM; the preparation runner uses its public per-file API.
-- Inspect TestBox totals: require positive passes, zero failures, and zero errors; process exit status alone is insufficient. Both workflows enforce this with JSON reports.
-- Use absolute TestBox report paths. For focused discovery, `--directory` selects one package; use `--bundles` for a specific bundle.
-- Before handoff, run the full suite when feasible. For module/runtime settings, also run the executor override:
-
-```bash
-box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.executor-override.json testbox/system/runners/BoxLangRunner.bx --directory=tests.specs.module --stream --write-report=false --properties-summary=false --stacktrace=short
-```
-
-- For ColdBox HTTP changes, run `box run-script test:frameworks`; the normal CLI suite skips these HTTP-only cases. MiniServer setup and reports are documented in [CONTRIBUTING.md](CONTRIBUTING.md#framework-and-consumer-checks).
+- Inspect TestBox totals: require positive passes, zero failures, and zero errors; process exit status alone is insufficient.
+- Run the focused package from the table above while iterating, and the full suite before handoff when feasible.
+- For module/runtime settings, also run the executor override from CONTRIBUTING.
+- Native compiler `main` exits the JVM; the preparation runner uses its public per-file API.
+- For ColdBox HTTP changes, run `box run-script test:frameworks`; the normal CLI suite skips these HTTP-only cases. See [CONTRIBUTING.md](CONTRIBUTING.md#framework-and-consumer-checks).
 - For metadata/packaging changes, run `box package show`. Keep version changes aligned in `box.json`, `ModuleConfig.bx`, `CHANGELOG.md`, and the release workflow; runtime support changes also touch README, CONTRIBUTING, test configs, the CI matrix in `.github/workflows/verify.yml`, and the Windows runtime in `.github/workflows/windows.yml`.
 - For interpreter/composition changes, run the relevant [benchmarks](benchmarks/README.md). Recorded elapsed time uses imported `java.lang.System.nanoTime()` converted to milliseconds; `getTickCount()` has produced anomalous CLI readings.
 - Behavior changes require focused coverage for applicable laziness, failure channels, Context isolation, cancellation, and cleanup contracts. Public API changes also update the inventory, guides, and examples.
-- PR and release workflows both call the reusable `.github/workflows/verify.yml`, which tests the minimum runtime, latest, and snapshot, including executor overrides. Every leg prepares framework dependencies first; its latest leg also runs `box package show` and checks an isolated installed consumer, so packaging problems surface on PRs. Both workflows also call `.github/workflows/windows.yml` for Windows module, framework, and consumer checks; release publishing waits for it. Before automatic publishing from `main`, the release workflow also requires a `## <version>` heading in `CHANGELOG.md`; `tests/ci/release-workflow-test.sh` asserts this workflow structure.
+- CI behavior is described only in [CONTRIBUTING.md](CONTRIBUTING.md#framework-and-consumer-checks); update it there when workflows change. `tests/ci/release-workflow-test.sh` asserts the release workflow structure.
 
 ## Agent skills
 

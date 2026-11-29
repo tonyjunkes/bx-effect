@@ -1,0 +1,11 @@
+@effectError( "AnnotatedFailure" )
+class {
+
+	property name="_tag" default="ExplicitFailure";
+
+	function init() {
+		variables._tag = "ExplicitFailure";
+		this._tag = "ExplicitFailure";
+	}
+
+}
