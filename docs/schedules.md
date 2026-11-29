@@ -192,8 +192,22 @@ absence instead of a `TimeoutError`: the Effect succeeds with a present native
 `Attempt` when the source completes first and an empty `Attempt` when the delay
 wins. Source failures and defects keep their own channels, so an expected error
 that happens to carry the `TimeoutError` tag is never mistaken for the
-deadline, which `timeout().catchTag( "TimeoutError" )` cannot tell apart. A
-source that succeeds with `null` also reads as empty.
+deadline, which `timeout().catchTag( "TimeoutError" )` cannot tell apart.
+
+A BoxLang `Attempt` cannot hold `null`, so a source that succeeds with `null`
+also reads as empty: `timeoutOption` cannot tell a `null` success from a missed
+deadline. When a `null` success matters, use `timeout` and recover its tag
+instead:
+
+```boxlang
+lookup = findOptionalRecord( id ).timeout( 2, "seconds" ).catchTag(
+	"TimeoutError",
+	error => Effect::succeed( { timedOut: true } )
+);
+```
+
+The source's `null` then arrives as `null`, and only the deadline becomes the
+fallback value.
 
 ```boxlang
 recommendations = Effect::tryBoxFuture(

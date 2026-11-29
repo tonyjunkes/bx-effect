@@ -16,6 +16,17 @@ class {
 	variables.closed = new java.util.concurrent.atomic.AtomicBoolean( false );
 	variables.acceptingChildren = new java.util.concurrent.atomic.AtomicBoolean( true );
 	variables.lock = new java.util.concurrent.locks.ReentrantLock();
+	variables.runRoot = null;
+
+	/**
+	 * Creates a run's root Scope, or a Scope that belongs to an existing run.
+	 *
+	 * @runRoot Internal: root Scope of the run this Scope belongs to; null makes this Scope a run root.
+	 */
+	Scope function init( any runRoot = null ) {
+		variables.runRoot = isNull( arguments.runRoot ) ? this : arguments.runRoot;
+		return this;
+	}
 
 	/**
 	 * Registers cleanup and its Context atomically; closed Scopes reject registration.
@@ -75,7 +86,21 @@ class {
 	 * closes this local Scope before its owner terminates.
 	 */
 	Scope function openLocalScope() {
-		return withChildAdmission( () => new Scope() );
+		return withChildAdmission( () => new Scope( variables.runRoot ) );
+	}
+
+	/**
+	 * Internal: reads the root Scope of the run this Scope belongs to; per-run state is keyed by it.
+	 */
+	Scope function runRoot() {
+		return variables.runRoot;
+	}
+
+	/**
+	 * Internal: reports, without locking, whether the Scope still admits children.
+	 */
+	boolean function isAdmitting() {
+		return !variables.closed.get() && variables.acceptingChildren.get();
 	}
 
 	/**

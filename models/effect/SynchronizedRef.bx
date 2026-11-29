@@ -5,9 +5,10 @@ import bxModules.bxEffect.models.effect.Semaphore;
 /**
  * A Ref whose writes are serialised by one interruptible Semaphore permit.
  *
- * Plain updates keep Ref's semantics, while the Effect-returning updates run
- * their Effect once, inside the permit. A failed, defective, or interrupted
- * update leaves the value unchanged and releases the permit. Reads do not wait.
+ * Every write, plain or Effect-returning, runs its update once inside the
+ * permit. A failed, defective, or interrupted update leaves the value
+ * unchanged and releases the permit; a successful one never reports
+ * interruption. Reads do not wait.
  */
 class {
 
@@ -48,7 +49,8 @@ class {
 	 * @value Replacement value; may be null.
 	 */
 	Effect function set( any value ) {
-		return locked( variables.ref.set( isNull( arguments.value ) ? null : arguments.value ) );
+		var replacement = isNull( arguments.value ) ? null : arguments.value;
+		return transition( ( current ) => Effect::succeed( null ), ( current, ignored ) => [ null, replacement ] );
 	}
 
 	/**
@@ -57,7 +59,8 @@ class {
 	 * @value Replacement value; may be null.
 	 */
 	Effect function getAndSet( any value ) {
-		return locked( variables.ref.getAndSet( isNull( arguments.value ) ? null : arguments.value ) );
+		var replacement = isNull( arguments.value ) ? null : arguments.value;
+		return transition( ( current ) => Effect::succeed( null ), ( current, ignored ) => [ current, replacement ] );
 	}
 
 	/**
@@ -66,7 +69,7 @@ class {
 	 * @updater Pure function receiving the current value and returning the next one.
 	 */
 	Effect function update( required function updater ) {
-		return locked( variables.ref.update( arguments.updater ) );
+		return transition( pureStep( arguments.updater ), ( current, next ) => [ null, next ] );
 	}
 
 	/**
@@ -75,7 +78,7 @@ class {
 	 * @updater Pure function receiving the current value and returning the next one.
 	 */
 	Effect function getAndUpdate( required function updater ) {
-		return locked( variables.ref.getAndUpdate( arguments.updater ) );
+		return transition( pureStep( arguments.updater ), ( current, next ) => [ current, next ] );
 	}
 
 	/**
@@ -84,7 +87,7 @@ class {
 	 * @updater Pure function receiving the current value and returning the next one.
 	 */
 	Effect function updateAndGet( required function updater ) {
-		return locked( variables.ref.updateAndGet( arguments.updater ) );
+		return transition( pureStep( arguments.updater ), ( current, next ) => [ next, next ] );
 	}
 
 	/**
@@ -93,7 +96,7 @@ class {
 	 * @modifier Pure function receiving the current value and returning [ result, next ].
 	 */
 	Effect function modify( required function modifier ) {
-		return locked( variables.ref.modify( arguments.modifier ) );
+		return transition( pureStep( arguments.modifier ), ( current, outcome ) => validModification( outcome ) );
 	}
 
 	/**
@@ -129,56 +132,62 @@ class {
 	 * @modifier Function receiving the current value and returning an Effect of [ result, next ].
 	 */
 	Effect function modifyEffect( required function modifier ) {
-		return transition( arguments.modifier, ( current, outcome ) => {
-			if ( isNull( arguments.outcome ) || !isArray( arguments.outcome ) || arguments.outcome.len() != 2 ) {
-				throw(
-					type: "bxeffect.InvalidRefModificationException",
-					message: "Ref modify functions must return [ result, next ]"
-				);
-			}
-			return arguments.outcome;
-		} );
+		return transition( arguments.modifier, ( current, outcome ) => validModification( outcome ) );
 	}
 
 	/**
-	 * Reports whether a writer currently holds the write permit.
-	 */
-	boolean function isLocked() {
-		return variables.writeLock.availablePermits() == 0;
-	}
-
-	/**
-	 * Exposes the backing native AtomicReference for interop and inspection.
-	 */
-	any function atomicReference() {
-		return variables.ref.atomicReference();
-	}
-
-	/**
-	 * Runs an Effect-producing step inside the write permit and stores its next value on success.
+	 * Runs a step inside the write permit, then commits its next value and returns the permit in one release.
+	 * The release starts only once the update's outcome is fixed and cannot be interrupted, so a write is
+	 * stored exactly when the update succeeds.
 	 *
 	 * @step Function receiving the current value and returning an Effect.
 	 * @shape Function mapping the current value and step outcome to [ result, next ].
 	 */
 	private Effect function transition( required function step, required function shape ) {
 		var backingRef = variables.ref;
+		var writeLock = variables.writeLock;
 		var stepFunction = arguments.step;
 		var shapeFunction = arguments.shape;
-		return locked(
-			backingRef.get().flatMap( ( current ) => stepFunction( current ).flatMap( ( outcome ) => {
-				var shaped = shapeFunction( current, outcome );
-				return backingRef.set( shaped[ 2 ] ).map( () => shaped[ 1 ] );
-			} ) )
-		);
+		return Effect::suspend( () => {
+			var pending = { next: null };
+			return Effect::acquireUseRelease(
+				writeLock.acquire(),
+				( ignored ) => backingRef.get().flatMap( ( current ) => stepFunction( current ).map( ( outcome ) => {
+					var shaped = shapeFunction( current, isNull( outcome ) ? null : outcome );
+					pending.next = shaped[ 2 ];
+					return shaped[ 1 ];
+				} ) ),
+				( ignored, useExit ) => ( useExit.isSuccess()
+					? backingRef.set( isNull( pending.next ) ? null : pending.next )
+					: Effect::succeed( null )
+				).flatMap( () => writeLock.release() )
+			);
+		} );
 	}
 
 	/**
-	 * Wraps a program in the one-permit write lock.
+	 * Lifts a pure update function into a step; a throwing function becomes a defect.
 	 *
-	 * @program Effect to serialise.
+	 * @updater Pure function receiving the current value.
 	 */
-	private Effect function locked( required Effect program ) {
-		return variables.writeLock.withPermit( arguments.program );
+	private function function pureStep( required function updater ) {
+		var updateFunction = arguments.updater;
+		return ( current ) => Effect::sync( () => updateFunction( isNull( current ) ? null : current ) );
+	}
+
+	/**
+	 * Requires a modification outcome shaped [ result, next ].
+	 *
+	 * @outcome Value returned by a modify function or its Effect.
+	 */
+	private array function validModification( any outcome ) {
+		if ( isNull( arguments.outcome ) || !isArray( arguments.outcome ) || arguments.outcome.len() != 2 ) {
+			throw(
+				type: "bxeffect.InvalidRefModificationException",
+				message: "Ref modify functions must return [ result, next ]"
+			);
+		}
+		return arguments.outcome;
 	}
 
 }

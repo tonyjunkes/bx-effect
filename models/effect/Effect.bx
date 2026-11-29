@@ -1,4 +1,3 @@
-import bxModules.bxEffect.models.effect.Deferred;
 import bxModules.bxEffect.models.effect.Fiber;
 import ortus.boxlang.runtime.async.BoxFuture;
 import bxModules.bxEffect.models.effect.Cause;
@@ -9,6 +8,7 @@ import bxModules.bxEffect.models.effect.context.Context;
 import bxModules.bxEffect.models.effect.context.ServiceTag;
 import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.ErrorTagResolver;
+import bxModules.bxEffect.models.effect.internal.RunMemo;
 import bxModules.bxEffect.models.effect.Schedule;
 
 /**
@@ -1083,37 +1083,17 @@ class {
 	}
 
 	/**
-	 * Succeeds with an Effect that runs this program at most once per run and replays its Exit to every caller.
+	 * Succeeds with an Effect that runs this program at most once per run and replays its Exit to every caller in that run.
 	 * It is an in-run memo, not a cache: it has no expiry, key or cross-run storage, and each execution of
-	 * `cached()` creates a new memo. Concurrent first callers share one in-flight run, owned by the Scope current
-	 * when `cached()` executes, so interrupting a caller never cancels the run for the others. The run uses the
-	 * Context of the caller that starts it. Use BoxCache `getOrSet` for values that must expire or outlive a run.
+	 * `cached()` creates a new memo. Concurrent first callers in a run share one in-flight execution, owned by the
+	 * Scope current when `cached()` executes, so interrupting a caller never cancels it for the others. Another run
+	 * that uses the memo executes the program afresh, once, owned by that run's root Scope. An execution stopped by
+	 * its owning Scope is not memoized. The execution uses the Context of the caller that starts it. Use BoxCache
+	 * `getOrSet` for values that must expire or outlive a run.
 	 */
 	Effect function cached() {
 		var sourceProgram = this;
-		return Effect::scope().map( ( ownerScope ) => {
-			var sharedOutcome = Deferred::make();
-			var claimed = new java.util.concurrent.atomic.AtomicBoolean( false );
-			// The fork runs this once-only election, so a caller interrupted before the fork never claims the run.
-			// The run publishes its complete Exit, cleanup marks included, and itself succeeds so the owning Scope
-			// does not retain that cleanup failure a second time. Interruption of the run still publishes.
-			var sharedRun = Effect::suspend( () => claimed.compareAndSet( false, true )
-				? sourceProgram.exit().flatMap( ( outcome ) => sharedOutcome.complete( outcome ) )
-					.onExit( ( runExit ) => runExit.isFailure() ? sharedOutcome.complete( runExit ) : Effect::succeed( null ) )
-				: Effect::succeed( null )
-			);
-			return Effect::suspend( () => {
-				if ( claimed.get() || sharedOutcome.isDone() ) {
-					return sharedOutcome.await();
-				}
-				return sharedRun.forkIn( ownerScope ).flatMap( ( runFiber ) => Effect::suspend( () => {
-					// A Scope that stopped admitting children yields an interrupted Fiber that never claims the run.
-					return runFiber.isDone() && !claimed.get()
-						? sharedOutcome.complete( runFiber.await() )
-						: Effect::succeed( null );
-				} ) ).flatMap( () => sharedOutcome.await() );
-			} );
-		} );
+		return Effect::scope().map( ( ownerScope ) => new RunMemo( sourceProgram, ownerScope ).memoized() );
 	}
 
 	/**

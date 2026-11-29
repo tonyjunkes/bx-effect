@@ -14,7 +14,7 @@ class {
 	variables.causeValue = null;
 	variables.leftCause = null;
 	variables.rightCause = null;
-	variables.cleanupOrigin = false;
+	variables.cleanupToken = null;
 
 	/**
 	 * Stores an internal leaf or composite Cause; prefer the named constructors.
@@ -23,17 +23,19 @@ class {
 	 * @causeValue Leaf payload: expected error, defect, or Fiber identifier.
 	 * @leftCause First child of a composite Cause; absent for a leaf.
 	 * @rightCause Second child of a composite Cause; absent for a leaf.
-	 * @cleanupOrigin Whether a leaf was retained from cleanup; ignored for composites.
+	 * @cleanupToken Internal cleanup provenance of a leaf retained from cleanup; ignored for composites.
 	 */
 	Cause function init(
 		required string causeKind,
 		any causeValue,
 		any leftCause,
 		any rightCause,
-		boolean cleanupOrigin = false
+		any cleanupToken
 	) {
 		variables.causeKind = arguments.causeKind;
-		variables.cleanupOrigin = arguments.cleanupOrigin && !isComposite();
+		if ( !isNull( arguments.cleanupToken ) && !isComposite() ) {
+			variables.cleanupToken = arguments.cleanupToken;
+		}
 		if ( structKeyExists( arguments, "causeValue" ) ) {
 			variables.causeValue = arguments.causeValue;
 		}
@@ -147,7 +149,15 @@ class {
 	 * Reports whether this leaf was retained from cleanup; composites report false.
 	 */
 	boolean function isCleanup() {
-		return variables.cleanupOrigin;
+		return !isNull( variables.cleanupToken );
+	}
+
+	/**
+	 * Internal: reads the provenance identity shared by leaves marked in one cleanup retention; null when unmarked.
+	 * Rebuilt leaves keep it, so a Fiber can recognise its own cleanup after mapping.
+	 */
+	any function cleanupToken() {
+		return variables.cleanupToken;
 	}
 
 	/**
@@ -170,10 +180,11 @@ class {
 	}
 
 	/**
-	 * Returns this tree with every leaf marked as retained from cleanup, reusing already-marked subtrees.
+	 * Internal: returns this tree with every unmarked leaf marked as retained from one cleanup, reusing already-marked subtrees.
 	 */
 	Cause function asCleanup() {
-		return rebuildLeaves( ( leaf ) => leaf.isCleanup() ? null : copyLeaf( leaf, leaf.error(), true ) );
+		var provenance = new java.lang.Object();
+		return rebuildLeaves( ( leaf ) => leaf.isCleanup() ? null : copyLeaf( leaf, leaf.error(), provenance ) );
 	}
 
 	/**
@@ -236,14 +247,14 @@ class {
 	}
 
 	/**
-	 * Rebuilds expected-error leaves iteratively while retaining cleanup marks, all other nodes, and tree structure.
+	 * Rebuilds expected-error leaves iteratively while retaining cleanup marks and provenance, all other nodes, and tree structure.
 	 *
 	 * @mapper Callback receiving each expected error and returning its replacement; other leaves are untouched.
 	 */
 	Cause function mapFailures( required function mapper ) {
 		var failureMapper = arguments.mapper;
 		return rebuildLeaves( ( leaf ) => leaf.kind() == "Fail"
-			? copyLeaf( leaf, failureMapper( leaf.error() ), leaf.isCleanup() )
+			? copyLeaf( leaf, failureMapper( leaf.error() ), leaf.cleanupToken() )
 			: null
 		);
 	}
@@ -336,20 +347,20 @@ class {
 	}
 
 	/**
-	 * Copies a leaf with a replacement expected error and cleanup mark.
+	 * Copies a leaf with a replacement expected error and cleanup provenance.
 	 *
 	 * @leaf Fail, Die, or Interrupt leaf to copy.
 	 * @error Replacement expected error; used only for Fail leaves.
-	 * @cleanupOrigin Mark to give the copy.
+	 * @cleanupToken Cleanup provenance to give the copy; null leaves it unmarked.
 	 */
-	private static Cause function copyLeaf( required Cause leaf, any error, required boolean cleanupOrigin ) {
+	private static Cause function copyLeaf( required Cause leaf, any error, any cleanupToken ) {
 		var leafValue = arguments.leaf.kind() == "Fail"
 			? ( isNull( arguments.error ) ? null : arguments.error )
 			: arguments.leaf.kind() == "Die" ? arguments.leaf.defect() : arguments.leaf.fiberId();
 		return new Cause(
 			causeKind : arguments.leaf.kind(),
 			causeValue : leafValue,
-			cleanupOrigin : arguments.cleanupOrigin
+			cleanupToken : isNull( arguments.cleanupToken ) ? null : arguments.cleanupToken
 		);
 	}
 

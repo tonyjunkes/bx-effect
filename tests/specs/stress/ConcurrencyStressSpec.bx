@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Random;
 import tests.resources.AsyncTestSupport;
+import tests.resources.SynchronizedRefProbe;
 
 /** Repeated, seeded races with bounded gates and no sleep-based ordering. */
 class extends="testbox.system.BaseSpec" {
@@ -554,7 +555,7 @@ class extends="testbox.system.BaseSpec" {
 						}
 						expect( completed + cancelled ).toBe( width );
 						expect( Effect::runSync( cell.get() ) ).toBe( 1 + completed );
-						AsyncTestSupport::awaitCondition( () => !cell.isLocked(), 5000 );
+						AsyncTestSupport::awaitCondition( () => !SynchronizedRefProbe::isLocked( cell ), 5000 );
 					} finally {
 						Effect::runSync( release.succeed( true ) );
 						holder.interrupt();

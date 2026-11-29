@@ -76,7 +76,9 @@ rebuilt = Effect::service( Tenant ).provide( Layer::fresh( TenantLive ) );
 A Fiber forked by the provided program belongs to the enclosing Scope, not to
 the provide. If it uses provided services, join it before the provide exits.
 After the provide exits, a later provide from that Fiber rebuilds instead of
-reusing the released service.
+reusing the released service. A Fiber forked with `forkIn` into the enclosing
+Scope, or started by a `FiberSet` owned by it, never reuses the provide's
+builds: it can outlive the provide, so a provide inside it builds its own copy.
 
 This is not a process-wide service cache. Independent runtime executions build
 independently. WireBox scopes and JDBC datasource pooling decide how long an
@@ -118,7 +120,9 @@ Use `Effect::serviceOption( tag )` for a service the program can run without. It
 succeeds with a native `Attempt`, present when the tag is bound in the current
 Context and empty otherwise, and never raises the missing-service defect.
 Context is read at execution time, so nested `provide` boundaries restore as for
-`Effect::service`. A service bound to `null` reads as absent.
+`Effect::service`. A BoxLang `Attempt` cannot hold `null`, so a service bound
+to `null` reads as absent; bind a non-null value, such as a no-op implementation,
+when the program must tell the two apart.
 
 ```boxlang
 Metrics = ServiceTag::of( "app/Metrics" );

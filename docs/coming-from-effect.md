@@ -102,7 +102,10 @@ Absence is native to BoxLang, so BX Effect has no `Option` type. Use the native
 `Attempt` for presence and absence: `Effect::fromAttempt( value, onEmpty )`
 lifts one into an Effect, `timeoutOption` and `Effect::serviceOption` succeed
 with one, an empty `Attempt` ends a Stream, and `Result` carries success or an
-expected failure.
+expected failure. Unlike `Option`, an `Attempt` cannot hold `null`: a `null`
+success of `timeoutOption` reads as a timeout, and a service bound to `null`
+reads as absent. Use `timeout().catchTag( "TimeoutError", ... )` when a `null`
+success matters.
 
 ### `catchAll` keeps its name
 

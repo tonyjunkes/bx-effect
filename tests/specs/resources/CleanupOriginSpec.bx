@@ -109,6 +109,23 @@ class extends="testbox.system.BaseSpec" {
 				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:parent:primary", "Fail:child-release:cleanup" ] );
 			} );
 
+			it( "keeps an unjoined child's mapped cleanup failure owned until its Scope claims it", () => {
+				var childProgram = Effect::scoped( Effect::acquireRelease(
+					Effect::succeed( "connection" ),
+					( resource ) => Effect::fail( "close" )
+				) ).mapError( ( error ) => "mapped:#error#" );
+				var observed = {};
+
+				var outcome = Effect::runSyncExit( childProgram.fork().flatMap( ( childFiber ) => Effect::sync( () => {
+					childFiber.awaitTermination();
+					observed.owned = childFiber.hasCleanupFailure();
+					return "parent";
+				} ) ) );
+
+				expect( observed.owned ).toBeTrue();
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:mapped:close:cleanup" ] );
+			} );
+
 			it( "marks managed service release failures at ManagedRuntime close", () => {
 				var managedTag = ServiceTag::of( "cleanupOrigin/Managed" );
 				var managed = ManagedRuntime::make( Layer::scoped( managedTag, Effect::acquireRelease(

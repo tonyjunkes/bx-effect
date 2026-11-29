@@ -15,10 +15,10 @@ class {
 	variables.sources = [];
 	variables.limit = 0;
 	variables.events = null;
-	variables.pumpScope = new Scope();
+	variables.pumpScope = null;
 	variables.gates = {};
 	variables.ready = new java.util.ArrayDeque();
-	variables.owed = [];
+	variables.pendingRefills = [];
 	variables.nextSource = 1;
 	variables.active = 0;
 	variables.started = false;
@@ -28,8 +28,10 @@ class {
 	 * Allocates private coordination without opening any source.
 	 * @sources Stream descriptions to open lazily, one per pump.
 	 * @concurrency Maximum simultaneously active sources and admission slots.
+	 * @runRoot Root Scope of the consuming run, so pumps belong to that run; null starts a separate run.
 	 */
-	MergeCursor function init( required array sources, required numeric concurrency ) {
+	MergeCursor function init( required array sources, required numeric concurrency, any runRoot = null ) {
+		variables.pumpScope = new Scope( isNull( arguments.runRoot ) ? null : arguments.runRoot );
 		variables.sources = arguments.sources;
 		variables.limit = arguments.concurrency;
 		// Admission bounds these messages to one value per active source plus one completion per source.
@@ -38,7 +40,7 @@ class {
 	}
 
 	/**
-	 * Refills slots owed by the previous delivery, then emits arrived values up to demand.
+	 * Refills the slots of sources whose values were delivered, then emits arrived values up to demand.
 	 * @demand Maximum downstream demand; a pull waits only when no value has arrived.
 	 */
 	Effect function pull( numeric demand = 2147483647 ) {
@@ -48,11 +50,11 @@ class {
 			// Refill only on the next demand: take(1) must not start a replacement pull.
 			var admission = variables.started ? Effect::succeed( null ) : startPumps();
 			variables.started = true;
-			for ( var index in variables.owed ) {
+			for ( var index in variables.pendingRefills ) {
 				// An owing pump waits on its gate, so it cannot have ended; guard the lookup anyway.
 				if ( structKeyExists( variables.gates, index ) ) { admission = andThen( admission, variables.gates[ index ].release() ); }
 			}
-			variables.owed = [];
+			variables.pendingRefills = [];
 			return admission.flatMap( () => nextValue( requested ) );
 		} );
 	}
@@ -168,7 +170,7 @@ class {
 				var delivered = [];
 				while ( !variables.ready.isEmpty() && delivered.len() < requested ) {
 					var arrived = variables.ready.removeFirst();
-					variables.owed.append( arrived.index );
+					variables.pendingRefills.append( arrived.index );
 					delivered.append( arrived.values, true );
 				}
 				return Effect::succeed( attempt( delivered ) );
