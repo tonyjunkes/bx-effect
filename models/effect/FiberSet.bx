@@ -13,6 +13,7 @@ class {
 	variables.ownerScope = null;
 	variables.members = new java.util.concurrent.ConcurrentHashMap();
 	variables.firstFailure = new java.util.concurrent.atomic.AtomicReference();
+	variables.clearing = new java.util.concurrent.ConcurrentHashMap();
 	variables.changeSignal = new java.util.concurrent.atomic.AtomicReference();
 	variables.admissionLock = new java.util.concurrent.locks.ReentrantLock();
 
@@ -65,21 +66,27 @@ class {
 
 	/**
 	 * Describes waiting, interruptibly, until the set is empty or a member has failed.
-	 * Fails with the complete Cause of the first member that ended with an expected
-	 * failure or defect, without waiting for the remaining members; that first
-	 * failure is reported by every later join. Interrupted members are not failures.
+	 * Fail-fast: fails with the complete Cause of the first member that ended with an
+	 * expected failure or defect, without waiting for the remaining members; that first
+	 * failure is reported by every later join until `clear` runs. The first join claims
+	 * the member's cleanup failure, so its Scope does not report it again. Members that
+	 * only were interrupted, and members stopped by `clear`, are not failures.
 	 */
 	Effect function join() {
 		return awaitUntil( () => !isNull( variables.firstFailure.get() ) || variables.members.isEmpty() )
 			.flatMap( () => {
-				var failureCause = variables.firstFailure.get();
-				return isNull( failureCause ) ? Effect::succeed( null ) : Effect::failCause( failureCause );
+				var failure = variables.firstFailure.get();
+				return isNull( failure )
+					? Effect::succeed( null )
+					: Effect::adoptFiberExitInstruction( failure.fiber, failure.outcome );
 			} );
 	}
 
 	/**
 	 * Describes interrupting the current members and waiting, interruptibly, until each has terminated.
-	 * The set keeps admitting members; ones started after the snapshot are not cleared.
+	 * Forgets the stored first failure. Cleared members never become join failures; their cleanup
+	 * failures stay with the owning Scope. The set keeps admitting members; ones started after the
+	 * snapshot are not cleared.
 	 */
 	Effect function clear() {
 		return Effect::suspend( () => {
@@ -88,7 +95,9 @@ class {
 			try {
 				for ( var memberId in variables.members.keySet() ) {
 					clearing.append( memberId );
+					variables.clearing.put( memberId, true );
 				}
+				variables.firstFailure.set( null );
 			} finally {
 				variables.admissionLock.unlock();
 			}
@@ -132,8 +141,9 @@ class {
 		// Attached after insertion so an already-terminated member is still removed.
 		arguments.member.terminationFuture().then( ( memberExit ) => {
 			// Record before removal so a waiter that observes an empty set also observes the failure.
-			if ( memberExit.isFailure() && ( memberExit.cause().isFailure() || memberExit.cause().isDefect() ) ) {
-				variables.firstFailure.compareAndSet( null, memberExit.cause() );
+			var cleared = !isNull( variables.clearing.remove( memberId ) );
+			if ( !cleared && memberExit.isFailure() && ( memberExit.cause().isFailure() || memberExit.cause().isDefect() ) ) {
+				variables.firstFailure.compareAndSet( null, { fiber: tracked, outcome: memberExit } );
 			}
 			variables.members.remove( memberId );
 			removed.complete( memberExit );

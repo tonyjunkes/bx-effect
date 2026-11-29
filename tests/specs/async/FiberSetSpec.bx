@@ -188,6 +188,73 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( ( trackedSize ) => workers.clear().map( () => [ trackedSize, stopped.getCount() ] ) ) );
 				expect( Effect::runSync( program ) ).toBe( [ 1, 0 ] );
 			} );
+
+			it( "reports a joined member's cleanup failure exactly once", () => {
+				var member = Effect::scoped( Effect::acquireRelease(
+					Effect::succeed( "connection" ),
+					( resource ) => Effect::fail( "release" )
+				) );
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( member ).flatMap( () => workers.join() ) );
+
+				var outcome = Effect::runSyncExit( program );
+
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:release:cleanup" ] );
+			} );
+
+			it( "reports a cleared member's cleanup failure exactly once, through its Scope", () => {
+				var started = new CountDownLatch( 1 );
+				var member = Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::fail( "release" ) );
+				var observed = {};
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( member )
+					.flatMap( () => Effect::sync( () => awaitLatch( started ) ) )
+					.flatMap( () => workers.clear().exit() )
+					.flatMap( ( clearExit ) => workers.join().exit().map( ( joinExit ) => {
+						observed.clear = clearExit.isSuccess();
+						observed.join = joinExit.isSuccess();
+						return null;
+					} ) ) );
+
+				var outcome = Effect::runSyncExit( program );
+
+				expect( observed ).toBe( { clear: true, join: true } );
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:release:cleanup" ] );
+			} );
+
+			it( "forgets the first member failure when the set is cleared", () => {
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::fail( "before-clear" ) )
+					.flatMap( () => workers.awaitEmpty() )
+					.flatMap( () => workers.clear() )
+					.flatMap( () => workers.join().exit() ) );
+
+				expect( Effect::runSync( program ).isSuccess() ).toBeTrue();
+			} );
+
+			it( "completes a member handle only after the member has left the set", () => {
+				var started = new CountDownLatch( 1 );
+				var member = Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sleep( 300 ) );
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( member ).flatMap( ( handle ) => Effect::sync( () => {
+					awaitLatch( started );
+					handle.interrupt();
+					handle.await();
+					return handle.isDone();
+				} ) ).flatMap( ( done ) => workers.size().map( ( remaining ) => [ done, remaining ] ) ) );
+
+				expect( Effect::runSync( program ) ).toBe( [ true, 0 ] );
+			} );
+		} );
+	}
+
+	/**
+	 * Renders each leaf as kind, value, and origin so assertions read in tree order.
+	 */
+	private array function describeReasons( required any failureCause ) {
+		return arguments.failureCause.reasons().map( ( reason ) => {
+			var leafValue = reason.kind() == "Fail" ? reason.error() : reason.kind() == "Die" ? "defect" : "interrupt";
+			return reason.kind() & ":" & leafValue & ":" & ( reason.isCleanup() ? "cleanup" : "primary" );
 		} );
 	}
 
