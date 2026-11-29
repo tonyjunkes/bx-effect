@@ -9,9 +9,9 @@ polling.repeat( Schedule::spaced( 1, "seconds" ) );
 request.timeout( 5, "seconds" );
 ```
 
-Available constructors are `recurs`, `spaced`, `fixed`, and `exponential`.
-Schedules can be composed with `and`, `or`, `whileInput`, `untilInput`,
-`maxDelay`, and `jittered`:
+Available constructors are `recurs`, `spaced`, `fixed`, `exponential`, and
+`during`. Schedules can be composed with `and`, `or`, `whileInput`, `untilInput`,
+`maxDelay`, `upTo`, `addDelay`, and `jittered`:
 
 ```boxlang
 policy = Schedule::exponential( 100 )
@@ -31,7 +31,8 @@ retried = Effect::scoped( oneAttempt ).retry( policy );
 ```
 
 This allows at most five retries after the initial attempt. `maxDelay` caps
-each computed wait, not the execution time or total elapsed retry budget. It
+each computed wait, not the execution time or total elapsed retry budget; use
+[`upTo`](#total-time-budgets) for that. It
 accepts the same units as the constructors and returns a new policy without
 changing its source. A zero cap removes waits while retaining the underlying
 continuation decision. Wrapping each attempt in `scoped` releases that attempt's
@@ -43,6 +44,83 @@ or `or` when the cap must include their computed delays. A later modifier can
 increase a previously capped wait. When a fixed schedule's wait is shortened,
 its next timing anchor becomes the actual capped start target; an uncapped wait
 or immediate overrun restart retains the normal fixed-schedule anchor.
+
+## Total-time budgets
+
+`maxDelay` limits one wait. To stop retrying or repeating once a total amount of
+Clock time is spent, add a budget. `Schedule::during( duration, unit )` continues
+while the time elapsed since the first run started is under the budget, with zero
+delay. `upTo( duration, unit )` is shorthand for `.and( Schedule::during( ... ) )`:
+
+```boxlang
+policy = Schedule::exponential( 250 )
+	.maxDelay( 5, "seconds" )
+	.upTo( 30, "seconds" );
+
+retried = oneAttempt.retry( policy );
+```
+
+Elapsed time starts when the retry or repeat begins and reads the same runtime
+Clock as the delays, so time spent running attempts counts, and `TestClock` proves
+the behavior without sleeping. The budget is checked only when the next recurrence
+is decided, after the previous attempt completes. A decision made at 29.9 seconds
+still permits one more attempt, which may run past the budget.
+
+`upTo` is not `timeout`. A budget **stops scheduling new attempts** and never
+interrupts one that is running; the attempt finishes and its failure or value is
+returned. `timeout` is a hard deadline for the whole effect that requests
+interruption of the in-flight attempt. Combine them when both limits matter:
+
+```boxlang
+guarded = oneAttempt
+	.timeout( 5, "seconds" )
+	.retry( Schedule::spaced( 1, "seconds" ).upTo( 30, "seconds" ) );
+```
+
+Here each attempt is cut off after five seconds, and no new attempt starts once 30
+seconds have elapsed. The native alternatives cover different jobs: BoxFuture
+`orTimeout` bounds one future, and the BoxLang Scheduler is calendar-only.
+
+Custom drivers and tests can call `next` directly. Its optional fifth argument,
+`startedAt`, is the Clock time in milliseconds when the first run started. It
+defaults to `nowMillis`, so Schedules without budgets decide identically with or
+without it:
+
+```boxlang
+decision = Schedule::during( 100 ).next( 0, null, 0, 120, 0 );
+// decision.continue is false: 120 ms have elapsed against a 100 ms budget
+```
+
+## Adding to delays
+
+`addDelay( fn )` adds `fn( recurrence, value )` milliseconds to each delay. A
+negative result shortens the wait, but the total never drops below zero, and the
+continuation decision is unchanged. A callback returning a non-number is a defect
+reported as `bxeffect.InvalidScheduleException`. For a fixed Schedule whose wait
+changes, the next timing anchor becomes the actual start target, as with
+`maxDelay`.
+
+The motivating case is honoring a server's `Retry-After`. Derive the extra wait
+from the expected error value, which for `retry` is the failure itself:
+
+```boxlang
+import models.effect.Schedule@bxeffect;
+
+policy = Schedule::exponential( 200 )
+	.maxDelay( 10, "seconds" )
+	.addDelay( ( recurrence, error ) =>
+		error._tag == "HttpStatusError" && structKeyExists( error, "retryAfterSeconds" )
+			? error.retryAfterSeconds * 1000
+			: 0
+	)
+	.and( Schedule::recurs( 5 ) )
+	.upTo( 1, "minute" );
+```
+
+Modifiers apply in composition order: `addDelay` after `maxDelay` can exceed the
+cap, while `maxDelay` after `addDelay` caps the sum. See the
+[Retry-After recipe](native-integrations.md#honoring-retry-after) for the full
+HTTP flow.
 
 `retry` only retries expected failures; defects remain defects. `repeat`
 continues after success and returns the final successful value. `timeout` fails
