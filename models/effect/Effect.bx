@@ -410,16 +410,27 @@ class {
 	}
 
 	/**
-	 * Runs branches with bounded or unbounded concurrency and preserves input order; accumulate mode retains all Causes.
+	 * Runs branches in order by default, or with bounded or unbounded concurrency, and preserves input order; accumulate mode retains all Causes.
+	 * Concurrency 1 runs in the current interpreter without child Fibers; a larger integer or unbounded opts into child Fibers.
 	 *
 	 * @effects Input Effects; array order determines result and accumulated Cause order.
-	 * @options concurrency: positive integer or unbounded (default); mode: failFast (default) or accumulate.
+	 * @options concurrency: positive integer (default 1) or unbounded; mode: failFast (default) or accumulate.
 	 */
 	static Effect function all( required array effects, struct options = {} ) {
+		var normalizedOptions = normalizeAllOptions( arguments.options );
+		if ( normalizedOptions.concurrency == 1 ) {
+			normalizedOptions.discard = false;
+			return new Effect( {
+				kind : "ForEach",
+				values : copyEffects( arguments.effects ),
+				mapper : ( branch ) => branch,
+				options : normalizedOptions
+			} );
+		}
 		return new Effect( {
 			kind : "All",
 			effects : copyEffects( arguments.effects ),
-			options : normalizeAllOptions( arguments.options )
+			options : normalizedOptions
 		} );
 	}
 
@@ -1011,11 +1022,11 @@ class {
 	/**
 	 * Validates concurrency and mode and fills the all defaults.
 	 *
-	 * @options concurrency: positive integer or unbounded (default); mode: failFast (default) or accumulate.
+	 * @options concurrency: positive integer (default 1) or unbounded; mode: failFast (default) or accumulate.
 	 */
 	private static struct function normalizeAllOptions( required struct options ) {
 		var normalized = {
-			concurrency : "unbounded",
+			concurrency : 1,
 			mode : "failFast"
 		};
 		for ( var optionName in arguments.options ) {

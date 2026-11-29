@@ -323,7 +323,7 @@ class extends="testbox.system.BaseSpec" {
 					Effect::all( [
 						Effect::sync( () => started.incrementAndGet() ).flatMap( () => queueSource.take() ),
 						Effect::sync( () => started.incrementAndGet() ).flatMap( () => permitSource.acquire() )
-					] ).ensuring( Effect::sync( () => events.append( "all" ) ) )
+					], { concurrency: "unbounded" } ).ensuring( Effect::sync( () => events.append( "all" ) ) )
 				);
 				AsyncTestSupport::awaitCondition( () => started.get() == 3 );
 

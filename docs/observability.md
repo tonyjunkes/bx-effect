@@ -38,9 +38,10 @@ Fiber terminal events apply to forked execution. `defect:unhandled` is emitted
 when a runtime reaches a terminal failure Cause containing a defect; recovery
 inside the program prevents the event because no defect reached the boundary.
 
-Sequential `forEach` runs its items in the current interpreter and does not
-create per-item Fibers or emit per-item Fiber events. Concurrent `forEach` and
-`all` create child Fibers, so their branches emit Fiber events.
+Sequential `forEach` and `all` (concurrency 1, the default) run their items in
+the current interpreter and do not create per-item Fibers or emit per-item Fiber
+events. Concurrent `forEach` and `all` create child Fibers, so their branches
+emit Fiber events.
 
 `Effect::scoped` emits closing/closed events for its local Scope without
 starting another interpreter or reporting a Fiber terminal event. Root Scope

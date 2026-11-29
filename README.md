@@ -127,8 +127,9 @@ println( arrayToList( future.get() ) ); // SAM,ALEX,JORDAN
 `get()` waits for its result. Replace the per-item operation with your own
 Effect to process files, make requests, or save records.
 
-`all` and `forEach` fail fast by default. Set `mode: "accumulate"` in the options
-to wait for all branches and retain their failures in input order. See the
+`all` and `forEach` run one item at a time and fail fast by default. Set
+`concurrency` to run branches in parallel, and `mode: "accumulate"` to wait for
+all branches and retain their failures in input order. See the
 [concurrency guide](docs/concurrency.md) for cancellation and coordination.
 
 ### Choose how to run a program
