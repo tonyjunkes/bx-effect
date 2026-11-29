@@ -104,7 +104,10 @@ Small operators follow the same rule: `result()` succeeds with a `Result`,
 runs `fallback` with the final failure, and `catchDefect(handler)` contains a
 defect at a boundary. `timeoutOption(duration, unit)` succeeds with an empty
 Attempt when the deadline passes, `onInterrupt(cleanup)` runs only on
-interruption, and `Effect::serviceOption(tag)` reads an optional service.
+interruption, and `Effect::serviceOption(tag)` reads an optional service. An
+Attempt cannot hold null, so a null success or a service bound to null reads as
+empty; use `timeout(duration).catchTag("TimeoutError", handler)` when a null
+success matters.
 `cause.reasons()` lists the `Fail`, `Die`, and `Interrupt` leaves in order, and a
 leaf's `isCleanup()` separates a retained cleanup failure from the primary one.
 
@@ -230,8 +233,8 @@ Scope and `program.forkIn(scope)` starts a Fiber owned by that Scope, so a worke
 can outlive an inner `scoped` region and still stop with the outer one.
 `program.forkDetach()` leaves the Scope: a plain runtime needs the application to
 interrupt it, while a `ManagedRuntime` interrupts and awaits it on `close`.
-`program.cached()` is an in-run memo that runs its source once per run; use
-BoxCache for TTL or cross-request caching.
+`program.cached()` is a per-run memo: each run that uses it runs the source once
+and shares nothing with other runs; use BoxCache for TTL or cross-request caching.
 
 ```boxlang
 import models.effect.Schedule@bxeffect;
@@ -281,7 +284,8 @@ Use Deferred for one-shot signaling, Semaphore `withPermit` for scoped permits,
 Ref for shared state updated by pure functions (SynchronizedRef when the update is
 itself an Effect),
 Queue for FIFO buffering, and PubSub for broadcast. Use FiberSet for workers
-started one at a time as events arrive and owned by one Scope; a fixed-size pool
+started one at a time as events arrive and owned by one Scope (its `join` is
+fail-fast on the first member failure); a fixed-size pool
 fed from a Queue is `Stream::fromQueue(queue).mapEffect(work, { concurrency: 8 })`
 instead. Queues and hubs are explicitly
 application-owned; shut them down at their lifetime boundary. `fromQueue` owns

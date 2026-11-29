@@ -152,8 +152,10 @@ releases, losers of `race`, `raceAll`, `raceFirst`, and fail-fast `all`, a
 `firstSuccessOf` alternative whose release fails, unjoined
 children at shutdown, ManagedRuntime builds and close, Stream cursor close, and
 concurrent `mapEffect` cleanup. The mark never changes `kind()`, the tree, or
-the values from `failures()` and `defects()`. It survives `mapFailures`,
-composition into larger Causes, and Exit round trips. Accumulated failures from
+the values from `failures()` and `defects()`. It survives `mapFailures` (and so
+`mapError`), composition into larger Causes, and Exit round trips, and a mapped
+cleanup failure still belongs to the Fiber that retained it, so its Scope
+reports it exactly once. Accumulated failures from
 `all( effects, { mode: "accumulate" } )` are all primary.
 
 A request logger or ColdBox error handler can write the ordered leaves of a
@@ -178,9 +180,8 @@ if ( outcome.isFailure() ) {
 
 `failures()` and `defects()` remain the native-style flat arrays of values,
 but they drop interruptions and the order between kinds, and cannot say where a
-failure came from. BoxLang try/catch sees only one exception. `asCleanup()`
-returns a copy with every leaf marked; the runtime applies it at each retention
-site, and application code rarely needs it.
+failure came from. BoxLang try/catch sees only one exception. Only the runtime
+marks cleanup leaves; application code reads the mark and never sets it.
 
 `Effect::fromExit(outcome)` lifts either Exit branch losslessly.
 `Effect::failCause(failureCause)` re-emits a complete Cause from `catchCause`

@@ -256,12 +256,13 @@ waiters; the original signal can still be completed.
 ## cached
 
 `program.cached()` is an in-run memo. It succeeds with an Effect that runs
-`program` at most once and replays the resulting `Exit` to every caller: the
-same value, the same expected failure, the same defect, and a failure retained
-from cleanup keeps its cleanup mark. It complements BoxCache and does not
-replace it: there is no expiry, key, eviction or cross-run storage, and each
-execution of `cached()` creates a new memo that ends with the Scope current
-when `cached()` ran. A separate run executes the source again.
+`program` at most once per run and replays the resulting `Exit` to every caller
+in that run: the same value, the same expected failure, the same defect, and a
+failure retained from cleanup keeps its cleanup mark. It complements BoxCache
+and does not replace it: there is no expiry, key, eviction or cross-run
+storage, and each execution of `cached()` creates a new memo. A separate run
+that uses the memo, even one running at the same time, executes the source
+afresh, once, and shares nothing with other runs.
 
 Several sub-programs and concurrent branches of one request often need the same
 tenant-configuration lookup. Wrapping it in `cached()` runs the JDBC query once
@@ -287,14 +288,16 @@ request = loadTenant.cached().flatMap( tenant =>
 ```
 
 Concurrent first callers share one in-flight run, as the Layer memo does for
-service builds. The run is a child of the Scope that owns the memo, not of the
-caller that happened to start it, so interrupting any one caller, including the
-first, never cancels it for the others. Each waiter reads the shared outcome
-through its own dependent future, as `Deferred.await()` does. When the owning
-Scope closes it interrupts and awaits an in-flight run first, and a caller
-reaching the memo afterward is interrupted instead of waiting. The run
-executes with the Context of the caller that starts it; later callers replay the
-result whatever Context they provide.
+service builds. The execution is a child of the Scope current when `cached()`
+ran (in another run, of that run's root Scope), not of the caller that happened
+to start it, so interrupting any one caller, including the first, never cancels
+it for the others. Each waiter reads the shared outcome through its own
+dependent future, as `Deferred.await()` does. When the owning Scope closes it
+interrupts and awaits an in-flight execution first. That interruption is not
+memoized: callers still waiting, and later callers, start a new execution owned
+by the run's root Scope, or run the source unshared once the run itself is
+closing. The execution uses the Context of the caller that starts it; later
+callers replay the result whatever Context they provide.
 
 Real caching, such as expiry or sharing across requests, belongs to BoxCache
 `getOrSet`; see [the BoxCache recipe](native-integrations.md#boxcache). Use
@@ -328,8 +331,8 @@ waiting runtime thread.
 ## Ref and SynchronizedRef
 
 `Ref` is shared state without hand-written Java interop. It stores its value in
-a `java.util.concurrent.atomic.AtomicReference` (reachable through
-`atomicReference()`), and every operation is a lazy Effect. `Ref::make( initial )`
+a private `java.util.concurrent.atomic.AtomicReference`, and every operation is
+a lazy Effect. `Ref::make( initial )`
 is itself an Effect, so each execution allocates an independent cell.
 
 ```boxlang
@@ -368,8 +371,13 @@ unchanged.
 `Semaphore` instruction: writes take one permit, so they are serialised, and
 the Effect inside runs exactly once. Waiting for the permit is interruptible.
 A failed, defective, or interrupted update leaves the value unchanged and
-releases the permit. Plain writes such as `set` and `update` take the same
-permit, and `get` never waits.
+releases the permit. The next value is stored in the same uninterruptible step
+that returns the permit, once the update's outcome is fixed: an interruption
+observed during the update discards the write, and no further step of the
+update follows a stored write. As with any completed step, an interruption
+requested after that is observed by whatever runs next. Plain writes such as
+`set` and `update` take the same permit and run their function once, and `get`
+never waits.
 
 ```boxlang
 import models.effect.Effect@bxeffect;
@@ -434,16 +442,23 @@ children of that Scope, admitted the same way as
 ownership model.
 
 - `run( effect )` forks a member with the Context at the call site and returns
-  its Fiber. The member removes itself from the set when it terminates.
+  its Fiber. The member removes itself from the set when it terminates, and its
+  Fiber completes only after that, so `size()` never still counts a member
+  whose `await()` has returned.
   Registration happens while the Scope admits the child, so interrupting the
   Fiber that calls `run` never leaves an untracked member.
-- `join()` waits until the set is empty. As soon as any member ends with an
+- `join()` is fail-fast, as in Effect 4. As soon as any member ends with an
   expected failure or a defect, it fails with that member's complete Cause,
-  without waiting for or interrupting the other members. The first failure is
-  kept, so later joins report it too. Interrupted members are not failures.
+  without waiting for or interrupting the other members; with no failure it
+  succeeds once the set is empty. The first failure is kept, so later joins
+  report it too, until `clear()` runs. Members that were only interrupted are
+  not failures. The first join claims the failed member's cleanup failure, so
+  the owning Scope does not report it a second time.
 - `awaitEmpty()` waits until no members remain, whatever their outcomes.
-- `clear()` interrupts the current members and waits for each to finish its
-  finalizers. The set keeps admitting new members afterwards.
+- `clear()` forgets the stored first failure, interrupts the current members
+  and waits for each to finish its finalizers. Members it stops never become
+  join failures; a cleanup failure of one stays with the owning Scope, which
+  reports it once. The set keeps admitting new members afterwards.
 - `size()` returns the number of live members.
 
 `make` and every set operation are lazy Effects. Waiting in `join`,

@@ -50,8 +50,9 @@ and the intentional differences, recorded in
 
 - `Cause.reasons()` flattens a Cause into its `Fail`, `Die` and `Interrupt` leaves
   in order. Every site that retains a cleanup failure marks it, readable through
-  `isCleanup()` on a leaf and `hasCleanup()` on a Cause, with `asCleanup()` to
-  mark a tree. The mark changes no `kind()`, tree shape, `failures()` or `defects()`.
+  `isCleanup()` on a leaf and `hasCleanup()` on a Cause. Only the runtime sets
+  the mark, which changes no `kind()`, tree shape, `failures()` or `defects()`
+  and survives `mapError`.
 - `Effect.result()`, `ignore()`, `retryOrElse( policy, fallback )` and
   `catchDefect( handler )`, built on the typed recovery rule.
 - `Effect.timeoutOption( duration, unit )`, `Effect.onInterrupt( cleanup )` and
@@ -63,8 +64,9 @@ and the intentional differences, recorded in
   the runtime Clock, so `TestClock` makes them deterministic.
 - `Schedule::cron( expression, timezone )`, which computes in-run delays through
   BoxLang's native `CronExpression`. The BoxLang Scheduler still owns recurring jobs.
-- `Ref` and `SynchronizedRef`, backed by JDK atomics, with effectful updates
-  serialised through one interruptible permit.
+- `Ref` and `SynchronizedRef`, backed by private JDK atomics, with every
+  SynchronizedRef write serialised through one interruptible permit and stored
+  only when its update succeeds.
 - `Effect::scope()` and `forkIn( scope )` for Fibers owned by a chosen Scope.
 - `forkDetach()` for Fibers the current Scope does not own. Under ManagedRuntime,
   detached Fibers register with its active runs, so `close` interrupts and awaits
@@ -72,7 +74,8 @@ and the intentional differences, recorded in
 - `FiberSet` for workers started over time and owned by one Scope.
 - `Stream.merge( other )` and `Stream::mergeAll( streams, { concurrency } )`, with
   the same bounded admission as concurrent `mapEffect`.
-- `Effect.cached()`, an in-run memo that complements BoxCache.
+- `Effect.cached()`, a per-run memo that complements BoxCache: each run that
+  uses it executes the source once.
 - A metrics observer example at `examples/observability/MetricsObserver.bx`.
 - ADR 0003, [Effect alignment and complementary features](docs/adr/0003-effect-alignment-and-complementary-features.md).
 - The [Coming from Effect](docs/coming-from-effect.md) and

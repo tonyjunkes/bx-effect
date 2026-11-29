@@ -127,8 +127,10 @@ without running the child. Interrupting the forking Fiber after `forkIn` starts
 never leaves a child outside its Scope; the target still interrupts and awaits
 it. The child inherits the forking Context. Services provided inside the
 shorter region are released with it, so provide what the worker needs outside
-that region. Layer builds are shared with the target lifetime when it encloses
-the forking Fiber; otherwise the child builds its own.
+that region. The child shares only the Layer builds owned at the target
+Scope's own level, never those of a provide or nested region inside it, since
+the child can outlive them; a later provide in the child builds its own copy.
+A target Scope from another run shares no builds.
 
 Native `futureNew` and `runAsync` workers have no owner or shutdown order, and
 `acquireRelease` and `Effect::scoped` order native finalizers but not Fibers.
