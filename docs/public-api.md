@@ -15,7 +15,7 @@ are implementation details even when BoxLang permits calling them directly.
 
 | Class and import | Supported surface | Evaluation and failure behavior |
 | --- | --- | --- |
-| `models.effect.Effect@bxeffect` | Constructors: `succeed`, `fail`, `failCause`, `die`, `sync`, `try`, `suspend`, `fromAttempt`, `fromResult`, `fromExit`, `service`, `acquireRelease`, `acquireUseRelease`, `scoped`, `fromBoxFuture`, `tryBoxFuture`, `all`, `forEach`, `race`, `firstSuccessOf`, `sleep`. Operators: `map`, `flatMap`, `tap`, `tapError`, `tapCause`, `exit`, `zip`, `zipWith`, `as`, `asVoid`, `foldCause`, `catchCause`, `catchAll`, `mapError`, `catchIf`, `catchTag`, `catchTags`, `orElse`, `filterOrFail`, `ensuring`, `onExit`, `fork`, `retry`, `repeat`, `timeout`, `provide`, `provideService`. Boundaries: `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`. | Constructors and operators are lazy except validation of invalid options. `fail` is expected failure; thrown user code is a defect; Fiber cancellation is interruption. `catchAll`/`tapError` handle only a pure expected failure. `catchCause`/`tapCause` see the complete Cause. |
+| `models.effect.Effect@bxeffect` | Constructors: `succeed`, `fail`, `failCause`, `die`, `sync`, `try`, `suspend`, `fromAttempt`, `fromResult`, `fromExit`, `service`, `acquireRelease`, `acquireUseRelease`, `scoped`, `scope`, `fromBoxFuture`, `tryBoxFuture`, `all`, `forEach`, `race`, `firstSuccessOf`, `sleep`. Operators: `map`, `flatMap`, `tap`, `tapError`, `tapCause`, `exit`, `zip`, `zipWith`, `as`, `asVoid`, `foldCause`, `catchCause`, `catchAll`, `mapError`, `catchIf`, `catchTag`, `catchTags`, `orElse`, `filterOrFail`, `ensuring`, `onExit`, `fork`, `forkIn`, `retry`, `repeat`, `timeout`, `provide`, `provideService`. Boundaries: `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`. | Constructors and operators are lazy except validation of invalid options. `fail` is expected failure; thrown user code is a defect; Fiber cancellation is interruption. `catchAll`/`tapError` handle only a pure expected failure. `catchCause`/`tapCause` see the complete Cause. |
 | `models.effect.Cause@bxeffect` | `fail`, `die`, `interrupt`, `sequential`, `parallel`; `kind`, `error`, `defect`, `fiberId`, `left`, `right`, `isFailure`, `isDefect`, `isInterrupted`, `failures`, `defects`, `mapFailures`, `pretty`. | Immutable complete failure tree. Cause construction is eager value construction and runs no Effects. |
 | `models.effect.Exit@bxeffect` | `success`, `failure`; `isSuccess`, `isFailure`, `value`, `cause`, `match`. | Immutable complete Effect outcome. |
 | `models.effect.Result@bxeffect` | `success`, `failure`, `fromAttempt`; `isSuccess`, `isFailure`, `value`, `error`, `map`, `flatMap`, `mapError`, `match`, `toAttempt`. | Immutable pure value with success or expected failure only. It does not represent defects or interruption. |
@@ -31,14 +31,20 @@ Children and acquired resources finish before following work or outer recovery.
 Bindings inherited from an outer Scope keep their original lifetime. See
 [resource safety](resources.md) for nesting and provisioning placement.
 
+`Effect::scope()` succeeds with the current Scope. `program.forkIn(targetScope)`
+forks a child admitted to that Scope, which interrupts and awaits it before its
+own finalizers; a closing or closed Scope yields an already-interrupted Fiber.
+A target that is not a Scope throws `bxeffect.InvalidScopeException` at
+construction. See [forking into an outer Scope](resources.md#forking-into-an-outer-scope).
+
 ## Runtime, resources, and concurrency
 
 | Class and import | Supported surface | Ownership contract |
 | --- | --- | --- |
 | `models.effect.EffectRuntime@bxeffect` | Constructor options `executor`, `clock`, `observer`; `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`, `executor`, `clock`. | One root Scope and Layer memo per run; `Effect::scoped` adds local lifetimes with their own memo. Runtime owns no executor or Clock lifecycle. |
 | `models.effect.ManagedRuntime@bxeffect` | `make(layer, options)`; `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`, `close`, `closeFuture`, `isClosed`. | Lazily builds and privately reuses one Layer. `close` interrupts active runs, waits for run finalization, then releases managed services once. Runs after closing starts fail with tagged `ManagedRuntimeClosed`. |
-| `models.effect.Scope@bxeffect` | `addFinalizer`, `addRelease`, `addChild`, `interruptChildren`, `close`, `isClosed`. | Advanced primitive created by the runtime for each run and by `Effect::scoped`; custom integrations and tests may construct one directly. Finalizers are idempotent LIFO entries. Applications should use `acquireRelease`; see [resources](resources.md#the-scope-class). |
-| `models.effect.Fiber@bxeffect` | `await`, `join`, `poll`, `interrupt`, `isDone`, `id`. | Returned by `runFork`/`fork`. Interruption is best effort; `await` preserves an `Exit`, while `join` throws on failure. |
+| `models.effect.Scope@bxeffect` | `addFinalizer`, `addRelease`, `addChild`, `interruptChildren`, `close`, `isClosed`. | Advanced primitive created by the runtime for each run and by `Effect::scoped`. Applications obtain the current one with `Effect::scope()` to target `forkIn`; custom integrations and tests may construct one directly. Finalizers are idempotent LIFO entries. Applications should register cleanup with `acquireRelease`; see [resources](resources.md#the-scope-class). |
+| `models.effect.Fiber@bxeffect` | `await`, `join`, `poll`, `interrupt`, `isDone`, `id`. | Returned by `runFork`, `fork`, and `forkIn`. Interruption is best effort; `await` preserves an `Exit`, while `join` throws on failure. |
 | `models.effect.Deferred@bxeffect` | `make`; `await`, `complete`, `succeed`, `fail`, `die`, `interrupt`, `poll`, `isDone`. | Mutable one-shot coordination value backed by one BoxFuture. Operations are lazy Effects except inspection. |
 | `models.effect.Semaphore@bxeffect` | `make`; `acquire`, `release`, `withPermit`, `availablePermits`. | Mutable JDK permit source. Prefer `withPermit` for scoped release. |
 | `models.effect.Queue@bxeffect` | `bounded`, `unbounded`; `offer`, `take`, `poll`, `shutdown`, `isShutdown`, `size`. | Mutable application-owned FIFO. Shutdown drains buffered values, then `take`/`offer` fail with tagged `QueueShutdown`. |

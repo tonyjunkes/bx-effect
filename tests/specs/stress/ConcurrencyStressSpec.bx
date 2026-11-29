@@ -1,6 +1,9 @@
 import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import models.effect.Exit@bxeffect;
 import models.effect.PubSub@bxeffect;
 import models.effect.Queue@bxeffect;
+import models.effect.Scope@bxeffect;
 import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import java.util.concurrent.CountDownLatch;
@@ -149,6 +152,69 @@ class extends="testbox.system.BaseSpec" {
 						Effect::runSync( queueSource.shutdown().zip( hub.shutdown() ) );
 						for ( var producer in producers ) { producer.interrupt(); AsyncTestSupport::awaitTermination( producer ); }
 						for ( var subscription in subscriptions ) { Effect::runSync( subscription.unsubscribe() ); }
+					}
+				}
+			} );
+
+			it( "keeps every forkIn child owned when the forking Fiber is interrupted mid-registration", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var started = new AtomicInteger();
+					var stopped = new AtomicInteger();
+					var forked = new AtomicInteger();
+					var child = Effect::sync( () => started.incrementAndGet() )
+						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var forkDelay = randomizer.nextInt( 4 );
+					var program = Effect::scope().flatMap( ( outerScope ) => {
+						var forkForever = ( next ) => child.forkIn( outerScope )
+							.tap( () => Effect::sync( () => forked.incrementAndGet() ) )
+							.flatMap( () => Effect::suspend( () => next( next ) ) );
+						return Effect::scoped( forkForever( forkForever ) ).fork().flatMap( ( forker ) => Effect::sync( () => {
+							AsyncTestSupport::awaitCondition( () => forked.get() > 0, 5000 );
+							sleep( forkDelay );
+							forker.interrupt();
+							return AsyncTestSupport::awaitTermination( forker );
+						} ) );
+					} );
+					var forkerExit = Effect::runSync( program );
+					expect( forkerExit.cause().isInterrupted() ).toBeTrue();
+					expect( forked.get() ).toBeGT( 0 );
+					expect( stopped.get() ).toBe( started.get() );
+				}
+			} );
+
+			it( "admits or immediately interrupts every forkIn child while its target Scope closes concurrently", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 12; iteration++ ) {
+					var targetScope = new Scope();
+					var started = new AtomicInteger();
+					var stopped = new AtomicInteger();
+					var handles = new java.util.concurrent.CopyOnWriteArrayList();
+					var child = Effect::sync( () => started.incrementAndGet() )
+						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var forkUntilRejected = ( next ) => child.forkIn( targetScope ).flatMap( ( childFiber ) => Effect::sync( () => {
+						handles.add( childFiber );
+						// Admitted children wait forever, so a finished child means admission was rejected or shutdown began.
+						return !childFiber.isDone();
+					} ) ).flatMap( ( keepGoing ) => keepGoing ? Effect::suspend( () => next( next ) ) : Effect::succeed( handles.size() ) );
+					var forker = Effect::runFork( forkUntilRejected( forkUntilRejected ) );
+					try {
+						AsyncTestSupport::awaitCondition( () => handles.size() > 0, 5000 );
+						sleep( randomizer.nextInt( 4 ) );
+						var closeExit = new EffectRuntime().closeScopeWithExit( Exit::success( null ), targetScope );
+						expect( closeExit.isSuccess() ).toBeTrue();
+						var forkerExit = AsyncTestSupport::awaitTermination( forker );
+						expect( forkerExit.isSuccess() ).toBeTrue();
+						for ( var childFiber in handles ) {
+							expect( AsyncTestSupport::isTerminated( childFiber ) ).toBeTrue();
+							expect( childFiber.await().cause().isInterrupted() ).toBeTrue();
+						}
+						expect( stopped.get() ).toBe( started.get() );
+					} finally {
+						forker.interrupt();
+						AsyncTestSupport::awaitTermination( forker );
 					}
 				}
 			} );

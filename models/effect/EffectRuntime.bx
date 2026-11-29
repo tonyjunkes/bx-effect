@@ -713,11 +713,14 @@ class {
 					break;
 
 				case "Fork":
+					var interruptWhenClosed = structKeyExists( current, "interruptWhenClosed" ) && current.interruptWhenClosed;
 					try {
 						var childProgram = current.effect;
 						var childContext = runtimeContext;
 						var childScope = structKeyExists( current, "ownerScope" ) ? current.ownerScope : runtimeScope;
-						var childLayerMemo = runtimeLayerMemo;
+						var childLayerMemo = interruptWhenClosed
+							? ownerLayerMemo( childScope, runtimeScope, runtimeLayerMemo, continuations )
+							: runtimeLayerMemo;
 						var childFiber = childScope.forkChild( () => runForkWithContext(
 							childProgram,
 							childContext,
@@ -729,7 +732,10 @@ class {
 							value : childFiber
 						};
 					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
+						current = interruptWhenClosed && isScopeClosedError( error )
+							&& ( isNull( arguments.controlState ) || !arguments.controlState.isInterrupted() )
+							? { kind: "Succeed", value: interruptedFiber() }
+							: interruptionOrDefectInstruction( error, arguments.controlState );
 					}
 					break;
 
@@ -915,6 +921,10 @@ class {
 					}
 					break;
 
+				case "CurrentScope":
+					current = { kind: "Succeed", value: runtimeScope };
+					break;
+
 				case "AcquireRelease":
 					continuations.addLast( {
 						kind : "RegisterFinalizer",
@@ -1046,6 +1056,68 @@ class {
 	private struct function defectInstruction( required any throwableValue ) {
 		ThrowablePolicy::rethrowIfFatal( arguments.throwableValue );
 		return haltInstruction( Cause::die( arguments.throwableValue ) );
+	}
+
+	/**
+	 * Selects the Layer memo of a targeted fork's owning lifetime so children never reuse services released by a nested region.
+	 *
+	 * @ownerScope Scope admitting the child.
+	 * @currentScope Scope of the forking interpreter.
+	 * @currentMemo Layer memo of the forking interpreter.
+	 * @continuations Pending frames; each local-lifetime frame records the enclosing Scope and memo it restores.
+	 */
+	private any function ownerLayerMemo(
+		required any ownerScope,
+		required any currentScope,
+		required any currentMemo,
+		required any continuations
+	) {
+		if ( arguments.ownerScope === arguments.currentScope ) {
+			return arguments.currentMemo;
+		}
+		var frames = arguments.continuations.descendingIterator();
+		while ( frames.hasNext() ) {
+			var frame = frames.next();
+			if ( frame.kind == "CloseLocalScope" && frame.scope === arguments.ownerScope ) {
+				return frame.layerMemo;
+			}
+		}
+		// A Scope from another run or Fiber shares no builds with this interpreter.
+		return new LayerMemo();
+	}
+
+	/**
+	 * Recognizes rejected child admission from a closing or closed Scope.
+	 *
+	 * @throwableValue Thrown value to inspect.
+	 */
+	private boolean function isScopeClosedError( required any throwableValue ) {
+		return isStruct( arguments.throwableValue )
+			&& structKeyExists( arguments.throwableValue, "type" )
+			&& arguments.throwableValue.type == "bxeffect.ScopeClosedException";
+	}
+
+	/**
+	 * Returns a Fiber that was never admitted or started, already interrupted, with matching terminal diagnostics.
+	 */
+	private Fiber function interruptedFiber() {
+		var fiberId = createUUID();
+		var controlState = new FiberControl( fiberId );
+		controlState.interrupt();
+		notifyObserver( "fiber:started", { fiberId: fiberId } );
+		var interruptedExit = Exit::failure( Cause::interrupt( fiberId ) );
+		controlState.completeCleanup( interruptedExit );
+		var completionFuture = futureNew();
+		completionFuture.complete( interruptedExit );
+		var terminationFuture = futureNew();
+		terminationFuture.complete( interruptedExit );
+		notifyTerminalEvents( interruptedExit, controlState );
+		return new Fiber(
+			future: completionFuture,
+			fiberId: fiberId,
+			control: controlState,
+			terminationFuture: terminationFuture
+		);
 	}
 
 	/**

@@ -78,13 +78,58 @@ begins, the Scope rejects newly registered finalizers and child Fibers. This
 prevents late work from escaping the lifetime that owns its cleanup or using a
 resource after its release.
 
+## Forking into an outer Scope
+
+`fork()` admits a child to the current Scope, so a child forked inside
+`Effect::scoped` stops when that region closes. When work must outlive a
+shorter region, capture an enclosing lifetime with `Effect::scope()` and fork
+into it with `forkIn( targetScope )`. `Effect::scope()` succeeds with the Scope
+of the innermost `scoped` region, or with the run's root Scope outside one.
+
+For example, a request handler opens a local region for its connection and
+starts a cache-refresh worker. The worker must keep running after the
+connection is released, then stop before the run releases the cache client:
+
+```boxlang
+handler = Effect::acquireRelease(
+	Effect::sync( () => cacheClient.connect() ),
+	client => Effect::sync( () => client.close() )
+).flatMap( client => Effect::scope().flatMap( runScope => Effect::scoped(
+	Effect::acquireRelease(
+		Effect::sync( () => datasource.getConnection() ),
+		db => Effect::sync( () => db.close() )
+	).flatMap( db => loadPage( db ) )
+		.tap( page => refreshEntries( client, page.keys ).forkIn( runScope ) )
+) ) );
+```
+
+When the region ends, its connection is released and the worker keeps running.
+When the run ends, its root Scope stops admission, then interrupts and awaits
+the worker. Only after that does it close the cache client. The worker's
+cleanup failures are retained in the run's Cause, as for any owned child.
+
+Admission is atomic. `forkIn` either admits the child to the target Scope or,
+if that Scope is already closing or closed, returns an interrupted Fiber
+without running the child. Interrupting the forking Fiber after `forkIn` starts
+never leaves a child outside its Scope; the target still interrupts and awaits
+it. The child inherits the forking Context. Services provided inside the
+shorter region are released with it, so provide what the worker needs outside
+that region. Layer builds are shared with the target lifetime when it encloses
+the forking Fiber; otherwise the child builds its own.
+
+Native `futureNew` and `runAsync` workers have no owner or shutdown order, and
+`acquireRelease` and `Effect::scoped` order native finalizers but not Fibers.
+Recurring background jobs belong in the BoxLang Scheduler; see
+[native integrations](native-integrations.md).
+
 ## The Scope class
 
 `Scope` is an advanced primitive. The runtime creates a root Scope for each
 run, `Effect::scoped` creates local ones, and `ManagedRuntime` builds its
-services in its own. No Effect operator hands the running Scope to application
-code, so register cleanup with `acquireRelease`, `acquireUseRelease`, `ensuring`,
-or `Layer::scoped`. Create a Scope directly with `new Scope()` only in custom
-integrations that must own a lifetime, and in tests of those integrations.
-Its methods are `addFinalizer`, `addRelease`, `addChild`, `interruptChildren`,
-`close`, and `isClosed`.
+services in its own. Application code obtains the current one with
+`Effect::scope()` and passes it to `forkIn`. Register cleanup with
+`acquireRelease`, `acquireUseRelease`, `ensuring`, or `Layer::scoped` rather
+than with Scope methods. Create a Scope directly with `new Scope()` only in
+custom integrations that must own a lifetime, and in tests of those
+integrations. Its methods are `addFinalizer`, `addRelease`, `addChild`,
+`interruptChildren`, `close`, and `isClosed`.
