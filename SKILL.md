@@ -194,8 +194,9 @@ program = Effect::forEach(
 println( arrayToList( Effect::runFuture( program ).get() ) ); // 2,4,6
 ```
 
-`forEach` defaults to sequential work; `all` defaults to unbounded child-Fiber
-execution. Both default to fail-fast. Explicit `accumulate` waits for all
+`forEach` and `all` default to sequential work in the current interpreter, with
+no child Fibers; set `concurrency` (an integer or `"unbounded"`) to run branches
+in parallel. Both default to fail-fast. Explicit `accumulate` waits for all
 branches and combines Causes in input order. Set a concurrency limit for I/O.
 Use `fromBoxFuture(() => nativeAsyncCall())` to keep future creation lazy.
 Fibers are owned by their Scope; interruption is best effort, and cleanup is

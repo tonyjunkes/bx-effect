@@ -52,14 +52,15 @@ exceptionally. `get()` exposes BoxLang's normal execution wrapper around the
 underlying `bxeffect.EffectFailureException`; choose `runFutureExit` when the future
 should resolve to an `Exit` for both outcomes.
 
-Sequential `forEach` (the default, or `concurrency: 1`) advances each item in
+Sequential `forEach` and `all` (the default, or `concurrency: 1`) advance each item in
 the current iterative interpreter. It creates each mapper's Effect on demand,
 preserves Context restoration and finalizers, and checks Fiber cancellation
 before starting another item. It does not create a child Fiber per item;
 synchronous user callbacks execute on the thread interpreting the collection.
-Use concurrent options when separate child Fibers are needed. `all` retains
-its child-Fiber execution model even at concurrency 1. Input order determines
-results and accumulated Causes regardless of concurrency.
+Use concurrent options when separate child Fibers are needed. `all` shares
+this path at concurrency 1 and creates no child Fibers; `concurrency: "unbounded"`
+or an integer above 1 opts into them. Input order determines results and
+accumulated Causes regardless of concurrency.
 
 Use `Effect::all`, `race`, or `firstSuccessOf` for concurrent programs. Branches
 inherit the caller's Context and are owned by its Scope; `forkIn` targets an
@@ -95,13 +96,38 @@ defect.
 Effect::all( programs, { concurrency: 4, mode: "failFast" } );
 ```
 
-`concurrency` is a positive integer or `"unbounded"` (the default). `all`
-preserves success-value order. Its default `"failFast"` mode requests
+`concurrency` is a positive integer (the default is 1) or `"unbounded"`. `all`
+preserves success-value order. At concurrency 1 it runs each branch to
+completion, with no overlap and no child Fibers, before starting the next; a
+failure skips the remaining branches, and interruption stops before the next
+branch starts. At higher concurrency its default `"failFast"` mode requests
 interruption for unfinished started branches after the first failure, waits for
 their interpreters to terminate, and skips branches not yet started.
 
-Use `mode: "accumulate"` when every branch must be attempted. It continues
-starting bounded work after failures, waits for all started branches, and
+Concurrency is an explicit choice per call. A handler that loads or notifies N
+related items through `all` would otherwise open N JDBC connections or HTTP
+calls at once, which can exhaust a datasource pool or trip a provider's rate
+limit:
+
+```boxlang
+// One item at a time: the default.
+Effect::all( orders.map( ( order ) => notifyCustomer( order ) ) );
+
+// At most four notifications in flight.
+Effect::all( orders.map( ( order ) => notifyCustomer( order ) ), { concurrency: 4 } );
+
+// Every notification at once, only when the provider can take it.
+Effect::all( orders.map( ( order ) => notifyCustomer( order ) ), { concurrency: "unbounded" } );
+```
+
+This matches BoxLang's own `each`, which is sequential unless `parallel` is set.
+The native alternative for unbounded fan-out is `asyncAll`, which runs its
+futures on the virtual-thread executor; use `all` with `concurrency` when the
+work needs Context, cancellation, cleanup and an ordered result with accumulated
+Causes.
+
+Use `mode: "accumulate"` when every branch must be attempted, including at
+concurrency 1. It continues starting bounded work after failures, waits for all started branches, and
 returns every failure in a deterministic parallel `Cause` in input order.
 Accumulation does not request sibling interruption merely because one branch
 fails.

@@ -126,7 +126,7 @@ class extends="testbox.system.BaseSpec" {
 				var program = Effect::all( [
 					Effect::service( label ),
 					Effect::service( label ).map( ( value ) => value & "!" )
-				] ).provideService( label, "shared" );
+				], { concurrency: "unbounded" } ).provideService( label, "shared" );
 
 				expect( Effect::runSync( program ) ).toBe( [ "shared", "shared!" ] );
 			} );
@@ -143,7 +143,7 @@ class extends="testbox.system.BaseSpec" {
 				);
 				var failing = slowStarted.await().flatMap( () => Effect::fail( "stop" ) );
 
-				var exit = Effect::runSyncExit( Effect::all( [ slow, failing ] ) );
+				var exit = Effect::runSyncExit( Effect::all( [ slow, failing ], { concurrency: "unbounded" } ) );
 				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
 
 				expect( exit.isFailure() ).toBeTrue();
@@ -167,7 +167,7 @@ class extends="testbox.system.BaseSpec" {
 					() => loserStarted.get()
 				) ).flatMap( () => Effect::fail( "failed" ) );
 
-				var recovered = Effect::all( [ loser, failure ] )
+				var recovered = Effect::all( [ loser, failure ], { concurrency: "unbounded" } )
 					.catchAll( ( ignored ) => Effect::succeed( "recovered" ) )
 					.tap( ( ignored ) => Effect::sync( () => recoverySawFinished.set( loserFinished.get() ) ) );
 
@@ -180,7 +180,7 @@ class extends="testbox.system.BaseSpec" {
 					for ( var failureMode in [ "failFast", "accumulate" ] ) {
 						var branches = [ Effect::sync( () => throw( object: new LinkageError( "fatal child" ) ) ) ];
 						for ( var index = 2; index <= width; index++ ) { branches.append( Effect::succeed( index ) ); }
-						var fiber = Effect::runFork( Effect::all( branches, { mode: failureMode } ) );
+						var fiber = Effect::runFork( Effect::all( branches, { concurrency: "unbounded", mode: failureMode } ) );
 						var escapedError = null;
 						try {
 							fiber.completionFuture().get( 3000 );
@@ -201,7 +201,7 @@ class extends="testbox.system.BaseSpec" {
 				var ready = Deferred::make();
 				var loser = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
 					.ensuring( Effect::fail( "release" ) );
-				var outcome = Effect::runSyncExit( Effect::all( [ loser, ready.await().flatMap( () => Effect::fail( "primary" ) ) ] ) );
+				var outcome = Effect::runSyncExit( Effect::all( [ loser, ready.await().flatMap( () => Effect::fail( "primary" ) ) ], { concurrency: "unbounded" } ) );
 				expect( outcome.cause().kind() ).toBe( "Sequential" );
 				expect( outcome.cause().failures() ).toBe( [ "primary", "release" ] );
 				expect( outcome.cause().isInterrupted() ).toBeFalse();
@@ -478,7 +478,7 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "preserves parent interruption and cleanup across concurrency operators", () => {
 				var operators = [
-					( programs ) => Effect::all( programs ),
+					( programs ) => Effect::all( programs, { concurrency: "unbounded" } ),
 					( programs ) => Effect::race( programs ),
 					( programs ) => Effect::firstSuccessOf( programs )
 				];
@@ -487,6 +487,165 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+
+		describe( "Effect::all sequential default", () => {
+
+			it( "runs items in order with no overlap and no child Fibers by default and at concurrency 1", () => {
+				for ( var options in [ {}, { concurrency: 1 } ] ) {
+					var log = [];
+					var fiberStarts = [];
+					var runtime = new EffectRuntime( {
+						observer : ( eventName, details ) => {
+							if ( eventName == "fiber:started" ) { fiberStarts.append( details.fiberId ); }
+						}
+					} );
+					var program = Effect::all( [
+						timedBranch( "a", log ), timedBranch( "b", log ), timedBranch( "c", log )
+					], options );
+
+					expect( log ).toBe( [] );
+					expect( runtime.runSync( program ) ).toBe( [ "a", "b", "c" ] );
+					expect( log ).toBe( [ "start:a", "end:a", "start:b", "end:b", "start:c", "end:c" ] );
+					expect( fiberStarts ).toBe( [] );
+				}
+			} );
+
+			it( "opts into child Fibers with unbounded or integer concurrency above one", () => {
+				for ( var concurrency in [ "unbounded", 2 ] ) {
+					var log = [];
+					var fiberStarts = [];
+					var runtime = new EffectRuntime( {
+						observer : ( eventName, details ) => {
+							if ( eventName == "fiber:started" ) { fiberStarts.append( details.fiberId ); }
+						}
+					} );
+					var program = Effect::all( [ timedBranch( "a", log ), timedBranch( "b", log ) ], { concurrency: concurrency } );
+
+					expect( runtime.runSync( program ) ).toBe( [ "a", "b" ] );
+					expect( [ log[ 1 ], log[ 2 ] ].sort( "text" ) ).toBe( [ "start:a", "start:b" ] );
+					expect( fiberStarts.len() ).toBe( 2 );
+				}
+			} );
+
+			it( "stops a default all at the first failure and never starts later items", () => {
+				var started = [];
+				var exit = Effect::runSyncExit( Effect::all( [
+					Effect::sync( () => started.append( "a" ) ).flatMap( () => Effect::fail( "stop" ) ),
+					Effect::sync( () => started.append( "b" ) )
+				] ) );
+
+				expect( exit.cause().error() ).toBe( "stop" );
+				expect( started ).toBe( [ "a" ] );
+			} );
+
+			it( "accumulates every Cause in input order by default", () => {
+				var started = [];
+				var exit = Effect::runSyncExit( Effect::all( [
+					Effect::sync( () => started.append( "a" ) ).flatMap( () => Effect::fail( "first" ) ),
+					Effect::succeed( "ok" ),
+					Effect::sync( () => started.append( "c" ) ).flatMap( () => Effect::fail( "third" ) )
+				], { mode: "accumulate" } ) );
+
+				expect( started ).toBe( [ "a", "c" ] );
+				expect( exit.cause().failures() ).toBe( [ "first", "third" ] );
+			} );
+
+			it( "keeps defects and interruptions as Causes without running later items in fail-fast mode", () => {
+				var laterRan = false;
+				var exit = Effect::runSyncExit( Effect::all( [
+					Effect::sync( () => throw( type: "bxeffect.testing.SequentialAllDefectException", message: "broken" ) ),
+					Effect::sync( () => laterRan = true )
+				] ) );
+
+				expect( exit.cause().isDefect() ).toBeTrue();
+				expect( laterRan ).toBeFalse();
+			} );
+
+			it( "is lazy, snapshots its input and reruns with fresh state", () => {
+				var runs = new AtomicInteger( 0 );
+				var branches = [ Effect::sync( () => runs.incrementAndGet() ) ];
+				var program = Effect::all( branches );
+				branches.append( Effect::sync( () => runs.incrementAndGet() ) );
+
+				expect( runs.get() ).toBe( 0 );
+				expect( Effect::runSync( program ) ).toBe( [ 1 ] );
+				expect( Effect::runSync( program ) ).toBe( [ 2 ] );
+			} );
+
+			it( "restores Context after each item and releases resources before the next item starts", () => {
+				var tag = ServiceTag::of( "sequential/all-context" );
+				var order = [];
+				var item = ( value ) => Effect::acquireUseRelease(
+					Effect::succeed( value ),
+					( resource ) => Effect::service( tag ).tap( ( service ) => Effect::sync( () => order.append( "use:#resource#:#service#" ) ) ),
+					( resource ) => Effect::sync( () => order.append( "release:#resource#" ) )
+				).provideService( tag, "item-#value#" );
+				var program = Effect::all( [ item( 1 ), item( 2 ) ] )
+					.flatMap( ( results ) => Effect::service( tag ).map( ( service ) => [ results, service ] ) )
+					.provideService( tag, "outer" );
+
+				expect( Effect::runSync( program ) ).toBe( [ [ "item-1", "item-2" ], "outer" ] );
+				expect( order ).toBe( [ "use:1:item-1", "release:1", "use:2:item-2", "release:2" ] );
+			} );
+
+			it( "restores Context and runs cleanup on failure exits", () => {
+				var tag = ServiceTag::of( "sequential/all-failure-context" );
+				var releases = [];
+				var failing = Effect::acquireRelease(
+					Effect::succeed( "resource" ),
+					( ignored ) => Effect::sync( () => releases.append( "released" ) )
+				).flatMap( () => Effect::fail( "boom" ) ).provideService( tag, "inner" );
+				var program = Effect::all( [ failing ] )
+					.catchAll( ( error ) => Effect::service( tag ).map( ( service ) => error & ":" & service ) )
+					.provideService( tag, "outer" );
+
+				expect( Effect::runSync( program ) ).toBe( "boom:outer" );
+				expect( releases ).toBe( [ "released" ] );
+			} );
+
+			it( "stops a sequential all before the next item starts when interrupted", () => {
+				var firstStarted = Deferred::make();
+				var gate = Deferred::make();
+				var releases = new AtomicInteger( 0 );
+				var secondStarted = new AtomicBoolean( false );
+				var first = Effect::acquireRelease(
+					Effect::succeed( "resource" ),
+					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
+				).flatMap( () => firstStarted.succeed( true ).flatMap( () => gate.await() ) );
+				var second = Effect::sync( () => secondStarted.set( true ) );
+				var fiber = Effect::runFork( Effect::all( [ first, second ] ) );
+
+				Effect::runSync( firstStarted.await() );
+				fiber.interrupt();
+				var exit = fiber.await();
+				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
+
+				expect( exit.cause().kind() ).toBe( "Interrupt" );
+				expect( secondStarted.get() ).toBeFalse();
+				expect( releases.get() ).toBe( 1 );
+			} );
+
+			it( "does not start the next sequential item when the Fiber is interrupted between items", () => {
+				var firstDone = Deferred::make();
+				var proceed = new CountDownLatch( 1 );
+				var secondStarted = new AtomicBoolean( false );
+				var first = firstDone.succeed( true ).flatMap( () => Effect::sync( () => {
+					proceed.await( 3, TimeUnit::SECONDS );
+					return "first";
+				} ) );
+				var second = Effect::sync( () => secondStarted.set( true ) );
+				var fiber = Effect::runFork( Effect::all( [ first, second ] ) );
+
+				Effect::runSync( firstDone.await() );
+				fiber.interrupt();
+				proceed.countDown();
+				var exit = fiber.await();
+
+				expect( exit.cause().kind() ).toBe( "Interrupt" );
+				expect( secondStarted.get() ).toBeFalse();
+			} );
+
+		} );
 		} );
 	}
 
@@ -540,6 +699,18 @@ class extends="testbox.system.BaseSpec" {
 			} ),
 			( ignored ) => Effect::sync( () => sharedReleases.incrementAndGet() )
 		).flatMap( ( ignored ) => sharedGate.await() );
+	}
+
+
+	private function timedBranch( required string label, required array log ) {
+		var branchLabel = arguments.label;
+		var sharedLog = arguments.log;
+		return Effect::sync( () => sharedLog.append( "start:#branchLabel#" ) )
+			.flatMap( () => Effect::sleep( 40 ) )
+			.flatMap( () => Effect::sync( () => {
+				sharedLog.append( "end:#branchLabel#" );
+				return branchLabel;
+			} ) );
 	}
 
 }
