@@ -58,9 +58,19 @@ interruptMeasurement = BenchmarkSupport::measure( () => {
 	var queueSource = Queue::unbounded();
 	var blockedFiber = Effect::runFork( Stream::fromQueue( queueSource ).runDrain() );
 	blockedFiber.interrupt();
-	var interruptionExit = blockedFiber.awaitTermination().await();
+	var interruptionExit = blockedFiber.await();
 	return interruptionExit.cause().isInterrupted();
 } );
+
+concatCount = 2000;
+concatMeasurement = BenchmarkSupport::measure( () => {
+	var source = Stream::empty();
+	for ( var item = 1; item <= concatCount; item++ ) {
+		source = source.concat( Stream::succeed( item ) );
+	}
+	return source;
+} );
+concatenatedCount = Effect::runSync( concatMeasurement.value.runFold( 0, ( total, value ) => total + 1 ) );
 
 jvmRuntime = Runtime.getRuntime();
 System.gc();
@@ -74,6 +84,7 @@ if (
 	|| pullMeasurement.value != pullCount
 	|| queueMeasurement.value != queueValues
 	|| !interruptMeasurement.value
+	|| concatenatedCount != concatCount
 	|| collected.len() != 100000
 ) {
 	throw(
@@ -83,6 +94,6 @@ if (
 }
 
 writeOutput(
-	"selectiveMapperCalls=1 selectiveMedianMs=#selectiveMeasurement.medianMs# mappedValues=100000 mapMedianMs=#mapMeasurement.medianMs# repeatedPulls=#pullCount# pullMedianMs=#pullMeasurement.medianMs# queueValues=#queueValues# queueMedianMs=#queueMeasurement.medianMs# interruptMedianMs=#interruptMeasurement.medianMs# retainedBytes=#retainedBytes# samples=5"
+	"executor=#BenchmarkSupport::executor()# selectiveMapperCalls=#selectiveMeasurement.value.mapperCalls# selectiveMedianMs=#selectiveMeasurement.medianMs# mappedValues=100000 mapMedianMs=#mapMeasurement.medianMs# repeatedPulls=#pullCount# pullMedianMs=#pullMeasurement.medianMs# queueValues=#queueValues# queueMedianMs=#queueMeasurement.medianMs# interruptMedianMs=#interruptMeasurement.medianMs# concatCount=#concatCount# concatMinMs=#concatMeasurement.minimumMs# concatMedianMs=#concatMeasurement.medianMs# retainedBytes=#retainedBytes# samples=#mapMeasurement.sampleCount#"
 );
 </bx:script>
