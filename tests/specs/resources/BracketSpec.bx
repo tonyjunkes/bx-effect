@@ -2,6 +2,7 @@ import models.effect.Cause@bxeffect;
 import models.effect.Effect@bxeffect;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 	function run() {
@@ -56,8 +57,10 @@ class extends="testbox.system.BaseSpec" {
 					return releases.incrementAndGet();
 				} ) ) );
 				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); fiber.interrupt(); }
-				finally { proceed.countDown(); }
-				expect( fiber.terminationFuture().get( 5000 ).cause().kind() ).toBe( "Interrupt" );
+				finally {
+					proceed.countDown();
+				}
+				expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
 				expect( releases.get() ).toBe( 1 );
 			} );
 		} );

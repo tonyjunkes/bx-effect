@@ -12,7 +12,7 @@ import tests.resources.AsyncTestSupport;
 class extends="testbox.system.BaseSpec" {
 
 	function run() {
-		describe( "Stream MVP", () => {
+		describe( "Stream sources, operators, and consumers", () => {
 
 			it( "closes consumers before following work and outer failure recovery", () => {
 				var releases = 0;
@@ -56,10 +56,10 @@ class extends="testbox.system.BaseSpec" {
 					} );
 					var fiber = Effect::runFork( program );
 					try {
-						expect( fiber.terminationFuture().get( 3000 ).isSuccess() ).toBeTrue();
+						expect( AsyncTestSupport::awaitTermination( fiber, 3000 ).isSuccess() ).toBeTrue();
 					} finally {
 						fiber.interrupt();
-						fiber.terminationFuture().get( 3000 );
+						AsyncTestSupport::awaitTermination( fiber, 3000 );
 					}
 				} finally {
 					Effect::runSync( pubSubSource.shutdown() );

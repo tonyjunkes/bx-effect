@@ -42,7 +42,7 @@ class extends="testbox.system.BaseSpec" {
 					pending[ 3 ].complete( 3 );
 					pending[ 2 ].complete( 2 );
 					pending[ 1 ].complete( 1 );
-					expect( fiber.terminationFuture().get( 5000 ).value() ).toBe( [ 1, 2, 3 ] );
+					expect( AsyncTestSupport::awaitTermination( fiber ).value() ).toBe( [ 1, 2, 3 ] );
 				} finally {
 					stopFiber( fiber );
 				}
@@ -65,7 +65,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( pending[ 1 ].isDone() ).toBeFalse();
 					pending[ 1 ].complete( 1 );
 					pending[ 2 ].complete( 2 );
-					expect( fiber.terminationFuture().get( 5000 ).isSuccess() ).toBeTrue();
+					expect( AsyncTestSupport::awaitTermination( fiber ).isSuccess() ).toBeTrue();
 					expect( outputs.size() ).toBe( 3 );
 				} finally {
 					stopFiber( fiber );
@@ -105,7 +105,7 @@ class extends="testbox.system.BaseSpec" {
 					AsyncTestSupport::awaitCondition( () => producerThread.get().getState().toString() == "WAITING" );
 					expect( reads.get() ).toBe( 3 );
 					pending[ 1 ].complete( 1 );
-					expect( fiber.terminationFuture().get( 5000 ).value() ).toBe( [ 1 ] );
+					expect( AsyncTestSupport::awaitTermination( fiber ).value() ).toBe( [ 1 ] );
 					expect( reads.get() ).toBe( 3 );
 				} finally {
 					stopFiber( fiber );
@@ -166,10 +166,10 @@ class extends="testbox.system.BaseSpec" {
 					awaitGate( entered );
 					pending[ 1 ].complete( 1 );
 					awaitGate( cleanupEntered );
-					expect( fiber.terminationFuture().isDone() ).toBeFalse();
+					expect( AsyncTestSupport::isTerminated( fiber ) ).toBeFalse();
 					expect( sourceReleased.get() ).toBe( 0 );
 					cleanup.complete( null );
-					expect( fiber.terminationFuture().get( 5000 ).value() ).toBe( [ "consumer", "release-2", "release-3" ] );
+					expect( AsyncTestSupport::awaitTermination( fiber ).value() ).toBe( [ "consumer", "release-2", "release-3" ] );
 				} finally {
 					cleanup.complete( null );
 					stopFiber( fiber );
@@ -187,7 +187,7 @@ class extends="testbox.system.BaseSpec" {
 				} finally {
 					fiber.interrupt();
 				}
-				var outcome = fiber.terminationFuture().get( 5000 );
+				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
 				expect( outcome.cause().isDefect() ).toBeFalse();
 				expect( outcome.cause().failures() ).toBe( [ "release-1", "release-2" ] );
@@ -198,7 +198,7 @@ class extends="testbox.system.BaseSpec" {
 				var streamProgram = Stream::fromArray( [ 1 ] ).mapEffect( value =>
 					Effect::fail( "business" ).ensuring( Effect::fail( "release" ) ), { concurrency: 2 } ).runDrain();
 				var outcome = runProgram( streamProgram.fork().flatMap( child =>
-					Effect::fromBoxFuture( () => child.terminationFuture() ).as( "parent" ) ) );
+					Effect::sync( () => AsyncTestSupport::awaitTermination( child ) ).as( "parent" ) ) );
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
 			} );
 
@@ -225,7 +225,7 @@ class extends="testbox.system.BaseSpec" {
 				} ) );
 				var fiber = runtime.runFork( program );
 				try {
-					expect( fiber.terminationFuture().get( 10000 ).cause().failures() ).toBe( [ "mapped", "release" ] );
+					expect( AsyncTestSupport::awaitTermination( fiber, 10000 ).cause().failures() ).toBe( [ "mapped", "release" ] );
 				} finally {
 					consumerEntered.countDown();
 					mapperDone.countDown();
@@ -266,7 +266,7 @@ class extends="testbox.system.BaseSpec" {
 						awaitGate( mapperEntered );
 						if ( mode == "interrupt" ) { fiber.interrupt(); }
 						if ( mode == "earlyStop" ) { pending[ 1 ].complete( "value" ); }
-						var outcome = fiber.terminationFuture().get( 5000 );
+						var outcome = AsyncTestSupport::awaitTermination( fiber );
 						expect( sourceReleased.get() ).toBe( 1 );
 						expect( events.toArray() ).toBe( [ "mapper", "mapper", "source" ] );
 						if ( mode == "sourceFailure" ) { expect( outcome.cause().failures() ).toBe( [ "source" ] ); }
@@ -303,7 +303,7 @@ class extends="testbox.system.BaseSpec" {
 	private any function runProgram( required any program ) {
 		var fiber = Effect::runFork( arguments.program );
 		try {
-			return fiber.terminationFuture().get( 5000 );
+			return AsyncTestSupport::awaitTermination( fiber );
 		} finally {
 			stopFiber( fiber );
 		}
@@ -311,7 +311,7 @@ class extends="testbox.system.BaseSpec" {
 
 	private void function stopFiber( required any fiber ) {
 		arguments.fiber.interrupt();
-		arguments.fiber.terminationFuture().get( 5000 );
+		AsyncTestSupport::awaitTermination( arguments.fiber );
 	}
 
 	private void function awaitGate( required any gate ) {

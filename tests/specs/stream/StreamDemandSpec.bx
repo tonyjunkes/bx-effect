@@ -123,13 +123,13 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
 					fiber.interrupt();
-					var outcome = fiber.terminationFuture().get( 3000 );
+					var outcome = AsyncTestSupport::awaitTermination( fiber, 3000 );
 					expect( outcome.cause().kind() ).toBe( "Interrupt" );
 					expect( mapped.get() ).toBe( 1 );
 					expect( released.get() ).toBe( 1 );
 				} finally {
 					fiber.interrupt();
-					fiber.terminationFuture().get( 3000 );
+					AsyncTestSupport::awaitTermination( fiber, 3000 );
 				}
 			} );
 		} );

@@ -3,6 +3,7 @@ import models.effect.Effect@bxeffect;
 import tests.resources.NativeDatabase;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 	function beforeAll() { variables.database = new NativeDatabase(); }
@@ -122,8 +123,10 @@ class extends="testbox.system.BaseSpec" {
 				} );
 				var rootFiber = Effect::runFork( program );
 				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.interrupt(); }
-				finally { proceed.countDown(); }
-				expect( rootFiber.terminationFuture().get( 5000 ).cause().kind() ).toBe( "Interrupt" );
+				finally {
+					proceed.countDown();
+				}
+				expect( AsyncTestSupport::awaitTermination( rootFiber ).cause().kind() ).toBe( "Interrupt" );
 				expect( variables.database.count() ).toBe( 2 );
 			} );
 		} );
