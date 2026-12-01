@@ -56,6 +56,7 @@
         "examples/**",
         "benchmarks/**",
         "AGENTS.md",
-        "docs/agents/**"
+        "docs/agents/**",
+        "docs/adr/**"
     ]
 }

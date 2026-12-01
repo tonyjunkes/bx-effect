@@ -4,10 +4,8 @@ BX Effect is an Effect-inspired BoxLang module, and since 2.0 the names it share
 with Effect 4 mean the same thing, so code and habits carry over. This guide lists
 the names that match, the places where BX Effect deliberately differs, what
 BoxLang already provides without the kernel, and where each added feature is
-documented. [ADR 0003](adr/0003-effect-alignment-and-complementary-features.md)
-records the rule behind these choices. It extends
-[ADR 0001](adr/0001-native-first-feature-selection.md): a feature is accepted only
-for a concrete BoxLang workflow, built on the native facility where one exists.
+documented. A feature is added only when it serves a concrete BoxLang workflow,
+and it builds on the native facility where one exists.
 
 Upgrading from BX Effect 1.x? Use the [migration guide](migrating-to-2.0.md).
 
@@ -33,8 +31,7 @@ available under its Effect 4 name.
 ## Intentional differences
 
 BX Effect keeps these differences from Effect 4 on purpose, each for a
-BoxLang-specific reason. They are the rules that [ADR 0003](adr/0003-effect-alignment-and-complementary-features.md)
-records, and they apply even where an Effect name is shared.
+BoxLang-specific reason. They apply even where an Effect name is shared.
 
 ### Cleanup failures are retained and never discarded
 

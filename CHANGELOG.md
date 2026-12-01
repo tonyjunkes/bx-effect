@@ -4,12 +4,11 @@ All notable changes to BX Effect are documented here.
 
 ## 2.0.0 - 11-28-2026
 
-BX Effect 2.0 gives the names it shares with Effect 4 Effect 4's meaning, keeps
-each 1.x behaviour under its Effect 4 name, and adds capabilities that
+In BX Effect 2.0, names shared with Effect 4 behave as they do in Effect 4. Each
+1.x behaviour stays available under its Effect 4 name, and new capabilities
 complement BoxLang. Read the [migration guide](docs/migrating-to-2.0.md) before
-upgrading and [Coming from Effect](docs/coming-from-effect.md) for the reasons
-and the intentional differences, recorded in
-[ADR 0003](docs/adr/0003-effect-alignment-and-complementary-features.md).
+upgrading, and [Coming from Effect](docs/coming-from-effect.md) for the
+intentional differences and the reasons for them.
 
 ### Breaking changes
 
@@ -77,7 +76,6 @@ and the intentional differences, recorded in
 - `Effect.cached()`, a per-run memo that complements BoxCache: each run that
   uses it executes the source once.
 - A metrics observer example at `examples/observability/MetricsObserver.bx`.
-- ADR 0003, [Effect alignment and complementary features](docs/adr/0003-effect-alignment-and-complementary-features.md).
 - The [Coming from Effect](docs/coming-from-effect.md) and
   [migration](docs/migrating-to-2.0.md) guides. The public API inventory,
   guides, README and portable `SKILL.md` describe 2.0, and the doc-snippet check
