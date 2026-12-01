@@ -1,0 +1,173 @@
+import java.io.File;
+
+/**
+ * Enforces the mechanical BoxLang source conventions from AGENTS.md across the checkout's
+ * .bx, .bxs and .bxm files. Each rule reports every offending file and line.
+ */
+class extends="testbox.system.BaseSpec" {
+
+	function beforeAll() {
+		variables.root = new File( getDirectoryFromPath( getCurrentTemplatePath() ) & "../../.." ).getCanonicalPath();
+		variables.sources = [];
+		for ( var name in directoryList( variables.root, false, "name", "*.bx", "", "file" ) ) {
+			variables.sources.append( { path: name, content: fileRead( variables.root & "/" & name ) } );
+		}
+		// Named folders only: a recursive walk of the root would enter .boxlang, whose module link points back here.
+		// Mirrors .gitignore: build output is skipped, and only the top level of benchmarks/ is tracked.
+		for ( var folder in [ "models", "tests", "examples", "benchmarks" ] ) {
+			for ( var path in directoryList( variables.root & "/" & folder, folder != "benchmarks", "path", "*.bx|*.bxs|*.bxm", "", "file" ) ) {
+				var relativePath = replace( mid( path, len( variables.root ) + 2, len( path ) ), "\", "/", "all" );
+				if ( listFind( relativePath, "build", "/" ) ) {
+					continue;
+				}
+				variables.sources.append( { path: relativePath, content: fileRead( path ) } );
+			}
+		}
+	}
+
+	function run() {
+		describe( "BoxLang source conventions", () => {
+
+			it( "finds the checkout sources", () => {
+				expect( variables.sources.len() ).toBeGT( 100 );
+			} );
+
+			it( "indents with tabs and uses LF line endings", () => {
+				expect( collect( "whitespaceViolations" ) ).toBeEmpty( report( "whitespace", "whitespaceViolations" ) );
+			} );
+
+			it( "expands finally blocks", () => {
+				expect( collect( "finallyViolations" ) ).toBeEmpty( report( "finally", "finallyViolations" ) );
+			} );
+
+			it( "names scripts and templates in lower camelCase, classes in PascalCase, and pure-script templates .bxs", () => {
+				expect( collect( "fileViolations" ) ).toBeEmpty( report( "file", "fileViolations" ) );
+			} );
+
+			it( "keeps example exception types out of the bxeffect namespace", () => {
+				expect( collect( "exampleViolations" ) ).toBeEmpty( report( "example", "exampleViolations" ) );
+			} );
+
+			it( "reports each seeded violation", () => {
+				var seeded = char( 9 ) & "a = 1;" & char( 10 ) & "  b = 2;" & char( 13 ) & char( 10 )
+					& char( 9 ) & " * comment continuation" & char( 10 )
+					& "try { run(); } finally { close(); }" & char( 10 )
+					& "throw( type: ""bxeffect.examples.BadException"" );";
+				expect( whitespaceViolations( "x.bx", seeded ) ).toBe( [ "x.bx: CRLF line endings", "x.bx:2 space indentation" ] );
+				expect( finallyViolations( "x.bx", seeded ) ).toBe( [ "x.bx:4 one-line finally block" ] );
+				expect( exampleViolations( "examples/x.bx", seeded ) ).toBe( [ "examples/x.bx:5 bxeffect exception type in an example" ] );
+				expect( exampleViolations( "models/x.bx", seeded ) ).toBeEmpty();
+				expect( fileViolations( "tests/Run.bxs", "" ) ).toBe( [ "tests/Run.bxs: script and template names start lowercase" ] );
+				expect( fileViolations( "models/thing.bx", "" ) ).toBe( [ "models/thing.bx: class names start uppercase" ] );
+				expect( fileViolations( "tests/page.bxm", "<bx:script>" & char( 10 ) & "x = 1;" & char( 10 ) & "</bx:script>" & char( 10 ) ) )
+					.toBe( [ "tests/page.bxm: entirely script; use a .bxs file without <bx:script> tags" ] );
+				expect( fileViolations( "tests/page.bxm", "<p>Hello</p>" & char( 10 ) ) ).toBeEmpty();
+			} );
+		} );
+	}
+
+	/**
+	 * Runs one rule over every checkout source.
+	 * @rule Name of a violation function taking a relative path and file content.
+	 */
+	private array function collect( required string rule ) {
+		var violations = [];
+		var check = variables[ arguments.rule ];
+		for ( var source in variables.sources ) {
+			violations.append( check( source.path, source.content ), true );
+		}
+		return violations;
+	}
+
+	/**
+	 * Builds a failure message listing every violation of one rule.
+	 * @label Rule label for the message.
+	 * @rule Name of the violation function.
+	 */
+	private string function report( required string label, required string rule ) {
+		return "#arguments.label# convention violations (see AGENTS.md BoxLang conventions):" & char( 10 ) & collect( arguments.rule ).toList( char( 10 ) );
+	}
+
+	/**
+	 * Reports CR characters and lines whose leading whitespace contains a space, apart from doc-comment continuations.
+	 * @path Relative source path.
+	 * @content Source text.
+	 */
+	private array function whitespaceViolations( required string path, required string content ) {
+		var violations = [];
+		if ( find( char( 13 ), arguments.content ) ) {
+			violations.append( "#arguments.path#: CRLF line endings" );
+		}
+		var lineNumber = 0;
+		for ( var line in listToArray( replace( arguments.content, char( 13 ), "", "all" ), char( 10 ), true ) ) {
+			lineNumber++;
+			if ( reFind( "^[\t ]* [\t ]*[^\s*]", line ) ) {
+				violations.append( "#arguments.path#:#lineNumber# space indentation" );
+			}
+		}
+		return violations;
+	}
+
+	/**
+	 * Reports finally blocks opened and closed on one line.
+	 * @path Relative source path.
+	 * @content Source text.
+	 */
+	private array function finallyViolations( required string path, required string content ) {
+		var violations = [];
+		var lineNumber = 0;
+		for ( var line in listToArray( arguments.content, char( 10 ), true ) ) {
+			lineNumber++;
+			if ( reFind( "\bfinally\s*\{\s*\S.*\}\s*$", line ) ) {
+				violations.append( "#arguments.path#:#lineNumber# one-line finally block" );
+			}
+		}
+		return violations;
+	}
+
+	/**
+	 * Reports file names outside the naming rules and .bxm templates that are one <bx:script> block.
+	 * @path Relative source path.
+	 * @content Source text.
+	 */
+	private array function fileViolations( required string path, required string content ) {
+		var violations = [];
+		var name = listLast( arguments.path, "/" );
+		var extension = listLast( name, "." );
+		if ( extension == "bx" && !reFind( "^[A-Z]", name ) ) {
+			violations.append( "#arguments.path#: class names start uppercase" );
+		}
+		if ( extension != "bx" && !reFind( "^[a-z]", name ) ) {
+			violations.append( "#arguments.path#: script and template names start lowercase" );
+		}
+		var body = trim( arguments.content );
+		if (
+			extension == "bxm"
+			&& reFindNoCase( "^<bx:script>[\s\S]*</bx:script>$", body )
+			&& reMatchNoCase( "<bx:script>", body ).len() == 1
+		) {
+			violations.append( "#arguments.path#: entirely script; use a .bxs file without <bx:script> tags" );
+		}
+		return violations;
+	}
+
+	/**
+	 * Reports bxeffect-namespaced exception types thrown by example application code.
+	 * @path Relative source path.
+	 * @content Source text.
+	 */
+	private array function exampleViolations( required string path, required string content ) {
+		var violations = [];
+		if ( !arguments.path.startsWith( "examples/" ) ) {
+			return violations;
+		}
+		var lineNumber = 0;
+		for ( var line in listToArray( arguments.content, char( 10 ), true ) ) {
+			lineNumber++;
+			if ( reFind( "type\s*[:=]\s*[""']bxeffect\.", line ) ) {
+				violations.append( "#arguments.path#:#lineNumber# bxeffect exception type in an example" );
+			}
+		}
+		return violations;
+	}
+}

@@ -1,16 +1,20 @@
 import java.io.File;
+import java.lang.ProcessBuilder;
+import java.lang.System;
 import java.net.URI;
+import java.nio.file.Files;
 import ortus.boxlang.compiler.BXCompiler;
 
-/** Rebuilds pinned framework test dependencies with the selected native runtime. */
+/** Links the checkout module and rebuilds pinned framework test dependencies with the selected native runtime. */
 class {
 
 	/**
-	 * Prepares source artifacts, verifies them, and replaces only the checkout dependency.
+	 * Links the checkout as the test module, prepares source artifacts, verifies them, and replaces only the checkout dependency.
 	 * @args CLI arguments; runtime home/config must select the empty compiler environment.
 	 */
 	void function main( args = [] ) {
 		var root = new File( getDirectoryFromPath( getCurrentTemplatePath() ) & ".." ).getCanonicalPath();
+		linkCheckoutModule( root );
 		var manifest = JSONDeserialize( fileRead( root & "/box.json" ) );
 		if ( manifest.devDependencies[ "bx-coldbox" ] != "8.3.0+36" ) {
 			throw( type: "bxeffect.testing.FrameworkPreparationException", message: "Update framework source pins with the development dependency" );
@@ -65,6 +69,36 @@ class {
 		if ( directoryExists( installed ) ) { directoryRename( installed, backup ); }
 		directoryCopy( output, installed, true );
 		println( "Prepared ColdBox 8.3.0+36 and cbproxies 1.8.0+9: #compiled# native files" );
+	}
+
+	/**
+	 * Points .boxlang/modules/bxeffect at this checkout so the test configs load only this copy of the module,
+	 * never a sibling folder such as another worktree. Uses a junction on Windows, which needs no privilege.
+	 * @root Canonical checkout root.
+	 */
+	private void function linkCheckoutModule( required string root ) {
+		var modules = new File( arguments.root & "/.boxlang/modules" );
+		var entry = new File( modules, "bxeffect" );
+		var target = new File( arguments.root ).toPath();
+		if ( entry.exists() && Files::isSameFile( entry.toPath(), target ) ) {
+			return;
+		}
+		// A stale link or junction is removed without touching its target; a real directory here fails below.
+		entry.delete();
+		modules.mkdirs();
+		if ( System::getProperty( "os.name" ).toLowerCase().startsWith( "windows" ) ) {
+			var process = new ProcessBuilder( [ "cmd", "/c", "mklink", "/J", entry.getPath(), arguments.root ] ).redirectErrorStream( true ).start();
+			var output = new java.lang.String( process.getInputStream().readAllBytes() );
+			if ( process.waitFor() != 0 ) {
+				throw( type: "bxeffect.testing.FrameworkPreparationException", message: "Could not link the checkout module: #output#" );
+			}
+		} else {
+			Files::createSymbolicLink( entry.toPath(), target );
+		}
+		if ( !Files::isSameFile( entry.toPath(), target ) ) {
+			throw( type: "bxeffect.testing.FrameworkPreparationException", message: "#entry.getPath()# does not resolve to the checkout" );
+		}
+		println( "Linked #entry.getPath()# to the checkout" );
 	}
 
 	/**

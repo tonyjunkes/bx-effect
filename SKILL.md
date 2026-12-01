@@ -1,6 +1,6 @@
 ---
 name: bx-effect
-description: "Use this skill when building BoxLang application workflows with bx-effect: lazy Effects, expected errors and defects, scoped resources, Context and Layers, ManagedRuntime ownership, concurrency, retries, and Streams."
+description: "bx-effect, the Effect-style BoxLang module imported as `models.effect.*@bxeffect`. Use when writing, reviewing or debugging BoxLang code that composes Effects: expected errors and defects, scoped resources, Layers and ManagedRuntime, Fibers and concurrency, retries and schedules, or Streams."
 ---
 
 # bx-effect: Compose BoxLang Workflows
@@ -25,20 +25,22 @@ program = Effect::sync( () => 21 ).map( value => value * 2 );
 println( Effect::runSync( program ) ); // 42
 ```
 
-BX Effect has its own API; TypeScript Effect APIs are not interchangeable. Since
-2.0, the names shared with Effect 4 mean the same thing: `race` and `raceAll`
-take the first success, `raceFirst` the first completion, `firstSuccessOf` tries
-alternatives in order, `all` is sequential by default, typed recovery handles the
-first expected failure, and each `provide` forks the Layer memo. It differs on
-purpose: there is no `Effect.gen` (chain with `flatMap`), `Attempt` replaces
-`Option`, `catchAll` keeps its name, the Cause stays a tree, and typed recovery
-never discards a failure retained from cleanup. Use native BoxLang HTTP, JDBC,
-cache, logging, and Scheduler facilities inside Effects. The module adds
-execution and ownership semantics around them. For Schema use `isValid`, for
-Cache BoxCache, for Pool a JDBC datasource, for Config `getSystemSetting`, and
-for cron jobs the Scheduler. Code written for 1.x may need changes; see the
-[migration guide](https://github.com/tonyjunkes/bx-effect/blob/main/docs/migrating-to-2.0.md)
-and [Coming from Effect](https://github.com/tonyjunkes/bx-effect/blob/main/docs/coming-from-effect.md).
+BX Effect has its own API; TypeScript Effect code does not run as-is. Names it
+shares with Effect 4 mean the same thing: `race` and `raceAll` take the first
+success, `raceFirst` the first completion, `firstSuccessOf` tries alternatives
+in order, `all` is sequential by default, typed recovery handles the first
+expected failure, and each `provide` forks the Layer memo. The deliberate
+differences:
+
+- There is no `Effect.gen`; chain with `map`, `flatMap` and `tap`.
+- Native `Attempt` replaces `Option`.
+- `catchAll` keeps its name, because `catch` is a BoxLang keyword.
+- The Cause stays a tree, and typed recovery never discards a failure retained
+  from cleanup.
+- Native BoxLang facilities run inside Effects in place of Effect modules:
+  `isValid` for Schema, BoxCache for Cache, a JDBC datasource for Pool,
+  `getSystemSetting` for Config, and the Scheduler for cron jobs. The module adds
+  execution and ownership around them.
 
 ## Build lazily, run at the boundary
 
@@ -108,6 +110,7 @@ interruption, and `Effect::serviceOption(tag)` reads an optional service. An
 Attempt cannot hold null, so a null success or a service bound to null reads as
 empty; use `timeout(duration).catchTag("TimeoutError", handler)` when a null
 success matters.
+
 `cause.reasons()` lists the `Fail`, `Die`, and `Interrupt` leaves in order, and a
 leaf's `isCleanup()` separates a retained cleanup failure from the primary one.
 
@@ -222,19 +225,22 @@ no child Fibers; set `concurrency` (an integer or `"unbounded"`) to run branches
 in parallel. Both default to fail-fast. Explicit `accumulate` waits for all
 branches and combines Causes in input order. Set a concurrency limit for I/O.
 Use `fromBoxFuture(() => nativeAsyncCall())` to keep future creation lazy.
-`race` (alias `raceAll`) resolves with the first success and fails only when
-every contender fails; `raceFirst` resolves with the first completion. Both
-interrupt and await losers, including finalizers. `firstSuccessOf` is not a
-race: it tries alternatives sequentially as `orElse` fallbacks, never runs one
-after a success, and stops at a defect or a retained cleanup failure.
-Fibers are owned by their Scope; interruption is best effort, and cleanup is
-awaited before their owning lifetime ends. `Effect::scope()` yields the current
-Scope and `program.forkIn(scope)` starts a Fiber owned by that Scope, so a worker
-can outlive an inner `scoped` region and still stop with the outer one.
-`program.forkDetach()` leaves the Scope: a plain runtime needs the application to
-interrupt it, while a `ManagedRuntime` interrupts and awaits it on `close`.
-`program.cached()` is a per-run memo: each run that uses it runs the source once
-and shares nothing with other runs; use BoxCache for TTL or cross-request caching.
+
+- `race` (alias `raceAll`) resolves with the first success and fails only when
+  every contender fails; `raceFirst` resolves with the first completion. Both
+  interrupt and await losers, including finalizers.
+- `firstSuccessOf` is not a race: it tries alternatives sequentially as `orElse`
+  fallbacks, never runs one after a success, and stops at a defect or a retained
+  cleanup failure.
+- Fibers are owned by their Scope; interruption is best effort, and cleanup is
+  awaited before their owning lifetime ends. `Effect::scope()` yields the current
+  Scope, and `program.forkIn(scope)` starts a Fiber owned by that Scope, so a
+  worker can outlive an inner `scoped` region and still stop with the outer one.
+- `program.forkDetach()` leaves the Scope: a plain runtime needs the application
+  to interrupt it, while a `ManagedRuntime` interrupts and awaits it on `close`.
+- `program.cached()` is a per-run memo: each run that uses it runs the source
+  once and shares nothing with other runs. Use BoxCache for TTL or cross-request
+  caching.
 
 ```boxlang
 import models.effect.Schedule@bxeffect;
@@ -247,11 +253,13 @@ retried = Effect::scoped( program ).retry( policy ).timeout( 5, "seconds" );
 initial attempt. `maxDelay` caps each wait, not total elapsed time; put it after
 modifiers that can increase waits. `upTo(duration, unit)` stops scheduling new
 attempts after a total budget without interrupting a running one (`timeout`
-does), and `addDelay(fn)` adds a computed wait such as `Retry-After`. `spaced` waits after completion; `fixed`
-targets start times and skips missed intervals. Use native Scheduler for calendar
-recurrence; `Schedule::cron( expression, timezone )` only aligns a retry or repeat
-wait inside one run to a cron fire time. Timeouts request interruption and await cleanup: arbitrary blocking
-code may outlast the deadline. Configure native I/O deadlines separately.
+does), and `addDelay(fn)` adds a computed wait such as `Retry-After`. `spaced`
+waits after completion; `fixed` targets start times and skips missed intervals.
+Use the native Scheduler for calendar recurrence;
+`Schedule::cron( expression, timezone )` only aligns a retry or repeat wait
+inside one run to a cron fire time. Timeouts request interruption and await
+cleanup, so arbitrary blocking code may outlast the deadline; configure native
+I/O deadlines separately.
 For deterministic time tests, inject `models.effect.testing.TestClock@bxeffect`
 through `new EffectRuntime( { clock: testClock } )`; it requires no TestBox.
 
@@ -280,17 +288,22 @@ sources with `a.merge(b)` or `Stream::mergeAll(streams, { concurrency: N })`:
 each source keeps its order, runs at most one value ahead, and every opened
 source closes before following work or recovery. `runCollect` retains all
 outputs; prefer `runForEach` or `runFold` for incremental processing.
-Use Deferred for one-shot signaling, Semaphore `withPermit` for scoped permits,
-Ref for shared state updated by pure functions (SynchronizedRef when the update is
-itself an Effect),
-Queue for FIFO buffering, and PubSub for broadcast. Use FiberSet for workers
-started one at a time as events arrive and owned by one Scope (its `join` is
-fail-fast on the first member failure); a fixed-size pool
-fed from a Queue is `Stream::fromQueue(queue).mapEffect(work, { concurrency: 8 })`
-instead. Queues and hubs are explicitly
-application-owned; shut them down at their lifetime boundary. `fromQueue` owns
-no Queue; `fromPubSub` owns only its per-consumer subscription. Their shutdown
-becomes normal Stream completion.
+
+Coordination values:
+
+- Deferred: one-shot signalling.
+- Semaphore `withPermit`: scoped permits.
+- Ref: shared state updated by pure functions; SynchronizedRef when the update
+  is itself an Effect.
+- Queue: FIFO buffering. PubSub: broadcast.
+- FiberSet: workers started one at a time as events arrive, owned by one Scope;
+  its `join` is fail-fast on the first member failure. A fixed-size pool fed
+  from a Queue is `Stream::fromQueue(queue).mapEffect(work, { concurrency: 8 })`
+  instead.
+
+Queues and hubs are explicitly application-owned; shut them down at their
+lifetime boundary. `fromQueue` owns no Queue; `fromPubSub` owns only its
+per-consumer subscription. Their shutdown becomes normal Stream completion.
 
 ## API details
 

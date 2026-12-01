@@ -131,12 +131,32 @@ class extends="testbox.system.BaseSpec" {
 		try {
 			var status = connection.getResponseCode();
 			var responseStream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-			try { return { status: status, body: JSONDeserialize( new java.lang.String( responseStream.readAllBytes(), "UTF-8" ) ) }; }
-			finally {
+			try {
+				var text = new java.lang.String( responseStream.readAllBytes(), "UTF-8" );
+			} finally {
 				responseStream.close();
 			}
+			if ( !isJSON( text ) ) {
+				throw(
+					type: "bxeffect.testing.FrameworkIntegrationException",
+					message: "#arguments.path# returned status #status# without JSON: #responseExcerpt( text )#"
+				);
+			}
+			return { status: status, body: JSONDeserialize( text ) };
 		} finally {
 			connection.disconnect();
 		}
+	}
+
+	/**
+	 * Shortens a non-JSON response for a failure message. A BoxLang error page leads with its
+	 * message in an HTML comment, so that comment is used when present.
+	 * @text Response body.
+	 */
+	private string function responseExcerpt( required string text ) {
+		var comment = reFind( "<!--([\s\S]*?)-->", arguments.text, 1, true );
+		var summary = comment.pos[ 1 ] > 0 ? mid( arguments.text, comment.pos[ 2 ], comment.len[ 2 ] ) : arguments.text;
+		summary = trim( reReplace( summary, "\s+", " ", "all" ) );
+		return summary.len() > 300 ? left( summary, 300 ) & "..." : summary;
 	}
 }

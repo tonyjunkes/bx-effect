@@ -56,6 +56,7 @@
         "examples/**",
         "benchmarks/**",
         "AGENTS.md",
+        "CODING_STANDARDS.md",
         "docs/agents/**",
         "docs/adr/**"
     ]

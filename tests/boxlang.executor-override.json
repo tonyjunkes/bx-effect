@@ -1,6 +1,6 @@
 {
   "modulesDirectory": [
-    "${user-dir}/..",
+    "${user-dir}/.boxlang/modules",
     "${user-dir}/boxlang_modules",
     "${user-dir}/.frameworks"
   ],

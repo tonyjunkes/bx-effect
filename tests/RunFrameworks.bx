@@ -59,6 +59,7 @@ class {
 			var totals = JSONDeserialize( payload );
 			println( JSONSerialize( { totalPass: totals.totalPass, totalFail: totals.totalFail, totalError: totals.totalError } ) );
 			if ( totals.totalFail != 0 || totals.totalError != 0 || totals.totalPass <= 0 ) {
+				println( failureSummary( totals ).toList( char( 10 ) ) );
 				throw( type: "bxeffect.testing.FrameworkIntegrationException", message: "ColdBox HTTP specs failed; see #output#/report.json" );
 			}
 			println( "ColdBox HTTP integration checks passed." );
@@ -68,6 +69,50 @@ class {
 				host.stop();
 			}
 		}
+	}
+
+	/**
+	 * Lists each failed or errored spec, and each bundle-level exception, with a bounded message,
+	 * so a failing run reads without opening the report.
+	 * @report Decoded TestBox JSON report.
+	 */
+	private array function failureSummary( required struct report ) {
+		var lines = [];
+		for ( var bundle in arguments.report.bundleStats ?: [] ) {
+			if ( isStruct( bundle.globalException ?: "" ) ) {
+				lines.append( "#bundle.name#: #boundedMessage( bundle.globalException.message ?: "" )#" );
+			}
+			lines.append( suiteFailures( bundle.suiteStats ?: [], bundle.name ), true );
+		}
+		return lines;
+	}
+
+	/**
+	 * Collects failed or errored specs from nested suites.
+	 * @suites TestBox suite stats.
+	 * @trail Bundle and suite names leading to these suites.
+	 */
+	private array function suiteFailures( required array suites, required string trail ) {
+		var lines = [];
+		for ( var suite in arguments.suites ) {
+			var path = arguments.trail & " > " & suite.name;
+			for ( var spec in suite.specStats ?: [] ) {
+				if ( spec.status == "Failed" || spec.status == "Error" ) {
+					lines.append( "#path# > #spec.name#: #spec.status#: #boundedMessage( spec.failMessage ?: "" )#" );
+				}
+			}
+			lines.append( suiteFailures( suite.suiteStats ?: [], path ), true );
+		}
+		return lines;
+	}
+
+	/**
+	 * Collapses whitespace and caps a failure message at 300 characters.
+	 * @message Failure message.
+	 */
+	private string function boundedMessage( required string message ) {
+		var text = trim( reReplace( arguments.message, "\s+", " ", "all" ) );
+		return text.len() > 300 ? left( text, 300 ) & "..." : text;
 	}
 
 	/**

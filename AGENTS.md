@@ -1,7 +1,6 @@
 # AGENTS.md
 
 BX Effect is an Effect-inspired BoxLang module. [CONTRIBUTING.md](CONTRIBUTING.md) states the supported BoxLang and Java baselines.
-Explicit user instructions take precedence; nested AGENTS.md files govern their subtree.
 
 ## Sources and boundaries
 
@@ -18,11 +17,11 @@ Paths in the implementation column are relative to `models/effect/`.
 
 | Change | Implementation | Contract and focused specs |
 | --- | --- | --- |
-| Constructors, operators, outcomes | `Effect.bx`, `EffectRuntime.bx`, `Cause.bx`, `Exit.bx`, `Result.bx` | [error-model](docs/error-model.md); `tests/specs/core/` |
+| Constructors, operators, outcomes | `Effect.bx`, `EffectRuntime.bx`, `Cause.bx`, `Exit.bx`, `Result.bx`, `internal/CauseRecovery.bx`, `internal/ErrorTagResolver.bx` | [error-model](docs/error-model.md); `tests/specs/core/` |
 | Acquisition, finalizers, local lifetimes | `Scope.bx`, runtime | [resources](docs/resources.md); `tests/specs/resources/`, especially `AcquisitionSpec.bx` |
 | Service provisioning, Layer sharing | `context/`, `internal/LayerMemo.bx` | [services-and-layers](docs/services-and-layers.md); `tests/specs/context/` |
 | Application-lived services | `ManagedRuntime.bx` | [managed-runtime](docs/managed-runtime.md); `tests/specs/runtime/` |
-| Futures, Fibers, coordination | `Fiber.bx`, `FiberSet.bx`, `Deferred.bx`, `Semaphore.bx`, `Queue.bx`, `PubSub.bx`, `internal/FiberControl.bx` | [concurrency](docs/concurrency.md); `tests/specs/async/`, `tests/specs/stress/` |
+| Futures, Fibers, coordination, shared state | `Fiber.bx`, `FiberSet.bx`, `Deferred.bx`, `Semaphore.bx`, `Queue.bx`, `PubSub.bx`, `Ref.bx`, `SynchronizedRef.bx`, `internal/FiberControl.bx`, `internal/RunMemo.bx` (`cached()`) | [concurrency](docs/concurrency.md); `tests/specs/async/`, `tests/specs/stress/` |
 | Retry, repeat, timeout, deterministic time | `Schedule.bx`, `Clock.bx`, `testing/TestClock.bx` | [schedules](docs/schedules.md); `tests/specs/schedule/` |
 | Stream sources, operators, consumers | `Stream.bx`, `internal/StreamCursor.bx`, `internal/ConcurrentMapCursor.bx`, `internal/MergeCursor.bx` | [streams](docs/streams.md); `tests/specs/stream/` |
 | Runtime diagnostics | runtime, `observability/` | [observability](docs/observability.md); `tests/specs/observability/` |
@@ -39,6 +38,7 @@ Paths in the implementation column are relative to `models/effect/`.
 - ManagedRuntime lazily shares one application Layer and gives each run an isolated Scope; each run forks the private application memo. `forkDetach` Fibers, including those forked from finalizers, register in the same active-run registry as `runFork` with their own Scope and memo fork; detaching while closing yields an already-interrupted Fiber. Closing rejects new runs, interrupts and awaits active finalization, then releases managed services once. Keep its Context and memo private.
 - Async execution uses native BoxFuture on BoxLang's `io-tasks` virtual-thread executor; `runFuture` stays non-blocking to its caller. Replacing internal waits requires a documented native API and benchmark evidence. Cancellation requests reach both the outer task and active nested future, and native cancellation wrappers remain interruption.
 - Worker-thread interruption is registered only around known interruptible Semaphore, Queue, and PubSub instructions and cleared in `finally`. Deferred awaiters use dependent futures so one cancellation cannot cancel the shared result.
+- `Ref` updates are compare-and-set loops, so update functions stay pure. `SynchronizedRef` serialises effectful writes through one Semaphore permit, runs each inner Effect exactly once, and commits the write in the permit release. `cached()` memoises per run, never across runs: concurrent first callers share one execution owned by the Scope current when `cached()` ran, so interrupting one caller never cancels it for the others.
 - Collections default to fail-fast; explicit accumulation awaits all work and retains Causes in input order. Queue/PubSub ownership and shutdown stay explicit; bounded waits remain interruptible. PubSub subscription lifetime is separate from hub lifetime.
 - Each Stream consumer gets a fresh demand-driven cursor, closes it before following work or recovery, and retains an idempotent release fallback during opening. Empty Attempt is completion. Queue sources own no Queue; PubSub sources own only their subscription. Sequential paths retain exact demand; explicit concurrent mapping and merge bound running and completed-undelivered items and await their producer/mapper/pull lifetimes before source release.
 - Timeouts and interruption are cooperative. `spaced` waits after completion; `fixed` targets start times and skips missed intervals. Published `testing/TestClock.bx` stays independent of TestBox; repository fixtures belong under `tests/`.
@@ -46,35 +46,28 @@ Paths in the implementation column are relative to `models/effect/`.
 
 ## BoxLang conventions
 
-- Use tabs and LF in `.bx`/`.bxs`/`.bxm` files. Name script and template files in lower camelCase (`index.bxs`); classes stay PascalCase. A template that is entirely script is a `.bxs` file without `<bx:script>` tags. Expand `finally` blocks, including single-statement cleanup.
+- `tests/specs/conventions/SourceConventionsSpec.bx` enforces the mechanical rules for `.bx`/`.bxs`/`.bxm` files: tabs and LF, expanded `finally` blocks, lower camelCase script and template names with PascalCase classes, pure-script templates as `.bxs` without `<bx:script>` tags, and non-`bxeffect` exception types in `examples/`. Its failure message names each file and line.
 - Imported identifiers are reserved case-insensitively. Prefer `program`, `outcome`, and `failureCause` over locals matching imported classes.
-- Custom exception types follow `bxeffect[.<namespace>].<DescriptiveName>Exception`; namespaces describe public areas, not implementation directories. Repository-only types use `testing` or `benchmarks`. Example application code under `examples/` uses its own non-`bxeffect` namespace. Expected error tags retain their names; see [error-model](docs/error-model.md).
+- Custom exception types follow `bxeffect[.<namespace>].<DescriptiveName>Exception`; namespaces describe public areas, not implementation directories. Repository-only types use `testing` or `benchmarks`. Expected error tags retain their names; see [error-model](docs/error-model.md).
 - Static semantic APIs such as Effect and Layer are imported values, not WireBox services. Optional adapters explicitly map a runtime or application Layer.
 - Keep named `Effect::try( try: ..., catch: ... )` covered on the minimum runtime. If an `Exit` type annotation hits a parser issue, remove only that annotation.
 - Function comments describe behavior and arguments; declared return types make `@return` unnecessary.
 
-## Code Review Rules
+## Code review
 
-- Trace changed behavior through callers and the relevant subsystem guide/spec.
-  Check whether tests miss a failing path; passing tests alone do not establish correctness.
-- For lifetime or concurrency changes, examine acquisition/cancellation handoffs,
-  concurrent close or reinit, and finalization ordering against the invariants above.
-  Findings should describe the triggering sequence and observable failure.
-- For integration, packaging, or workflow changes, follow the consumer path:
-  module activation/imports, minimum-runtime APIs, platform-specific launcher
-  branches, and automatic release behavior. Check examples as executable code.
+Reviews apply [CODING_STANDARDS.md](CODING_STANDARDS.md).
 
 ## Verification
 
 Commands, runtime selection, report paths, and focused runs are in
 [CONTRIBUTING.md](CONTRIBUTING.md#prepare-and-test). Run them from the repository
-root after `box install`. Agent-specific rules:
+root after `box install` and `box run-script test:prepare`. Agent-specific rules:
 
+- `test:prepare` links `.boxlang/modules/bxeffect` to the checkout, the only place the test configs load the module from. Run it once in every checkout, including each worktree.
 - Inspect TestBox totals: require positive passes, zero failures, and zero errors; process exit status alone is insufficient.
 - Run the focused package from the table above while iterating, and the full suite before handoff when feasible.
 - For module/runtime settings, also run the executor override from CONTRIBUTING.
-- Native compiler `main` exits the JVM; the preparation runner uses its public per-file API.
-- For ColdBox HTTP changes, run `box run-script test:frameworks`; the normal CLI suite skips these HTTP-only cases. See [CONTRIBUTING.md](CONTRIBUTING.md#framework-and-consumer-checks).
+- For ColdBox HTTP changes, run `box run-script test:frameworks`; the normal CLI suite skips these HTTP-only cases. See [CONTRIBUTING.md](CONTRIBUTING.md#framework-and-consumer-checks). The runner starts and stops its own server; when port 8951 is taken, set `BX_EFFECT_FRAMEWORK_PORT`. Stop only processes you started.
 - For metadata/packaging changes, run `box package show`. Keep version changes aligned in `box.json`, `ModuleConfig.bx`, `CHANGELOG.md`, and the release workflow; runtime support changes also touch README, CONTRIBUTING, test configs, the CI matrix in `.github/workflows/verify.yml`, and the Windows runtime in `.github/workflows/windows.yml`.
 - For interpreter/composition changes, run the relevant [benchmarks](benchmarks/README.md). Recorded elapsed time uses imported `java.lang.System.nanoTime()` converted to milliseconds; `getTickCount()` has produced anomalous CLI readings.
 - Behavior changes require focused coverage for applicable laziness, failure channels, Context isolation, cancellation, and cleanup contracts. Public API changes also update the inventory, guides, and examples.
@@ -92,4 +85,4 @@ Uses the five default triage labels: `needs-triage`, `needs-info`, `ready-for-ag
 
 ### Domain docs
 
-Single-context: one root `GLOSSARY.md` plus `docs/adr/`, both created only when needed. See `docs/agents/domain.md`.
+Single-context. `docs/adr/` records the native-first feature selection (0001), bounded concurrent Stream admission (0002), and Effect 4 alignment with its intentional differences (0003); read the ADR behind a decision before changing it. A root `GLOSSARY.md` is created only when needed. See `docs/agents/domain.md`.

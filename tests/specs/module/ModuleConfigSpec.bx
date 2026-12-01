@@ -35,7 +35,7 @@ class extends="testbox.system.BaseSpec" {
 					fail(
 						"bxEffect loaded from " & loadedModule.physicalPath.toString() &
 						" instead of checkout " & checkoutPath.toRealPath().toString() &
-						". Run with --bx-home .boxlang/test to isolate installed modules."
+						". Run box run-script test:prepare to link the checkout, and keep --bx-home .boxlang/test to isolate installed modules."
 					);
 				}
 			} );
