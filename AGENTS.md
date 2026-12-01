@@ -46,7 +46,7 @@ Paths in the implementation column are relative to `models/effect/`.
 
 ## BoxLang conventions
 
-- Use tabs and LF in `.bx`/`.bxm` files. Expand `finally` blocks, including single-statement cleanup.
+- Use tabs and LF in `.bx`/`.bxs`/`.bxm` files. Name script and template files in lower camelCase (`index.bxs`); classes stay PascalCase. A template that is entirely script is a `.bxs` file without `<bx:script>` tags. Expand `finally` blocks, including single-statement cleanup.
 - Imported identifiers are reserved case-insensitively. Prefer `program`, `outcome`, and `failureCause` over locals matching imported classes.
 - Custom exception types follow `bxeffect[.<namespace>].<DescriptiveName>Exception`; namespaces describe public areas, not implementation directories. Repository-only types use `testing` or `benchmarks`. Example application code under `examples/` uses its own non-`bxeffect` namespace. Expected error tags retain their names; see [error-model](docs/error-model.md).
 - Static semantic APIs such as Effect and Layer are imported values, not WireBox services. Optional adapters explicitly map a runtime or application Layer.

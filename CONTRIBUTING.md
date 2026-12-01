@@ -79,7 +79,7 @@ stable-runtime lane checks module activation, real framework startup/shutdown,
 and an installed consumer in a path containing spaces; release publishing waits
 for it. Releases also require a `## <version>` heading in `CHANGELOG.md`, and
 `tests/ci/release-workflow-test.sh` asserts the workflow structure. See
-[the workflows](.github/workflows) and [consumer fixture](tests/consumer/Smoke.bxm).
+[the workflows](.github/workflows) and [consumer fixture](tests/consumer/smoke.bxs).
 
 The full suite includes a repeated, seeded stress package covering acquisition
 and cancellation, Layer contention, failed releases, shuffled completions and

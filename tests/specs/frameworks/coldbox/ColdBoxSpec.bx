@@ -18,7 +18,7 @@ class extends="testbox.system.BaseSpec" {
 				var nativeRequest = new java.util.concurrent.atomic.AtomicReference();
 				var releases = new java.util.concurrent.atomic.AtomicInteger();
 				cache().set( "bxeffect/http-delayed/" & key, { entered: entered, release: release }, 60 );
-				var address = "http://127.0.0.1:#cgi.server_port#/tests/frameworks/Delayed.bxm?key=#key#";
+				var address = "http://127.0.0.1:#cgi.server_port#/tests/frameworks/delayed.bxs?key=#key#";
 				var fiber = Effect::runFork( Effect::tryBoxFuture( try: () => {
 					var pending = http( address ).get().timeout( 5 ).sendAsync();
 					nativeRequest.set( pending );
@@ -40,7 +40,7 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "processes native async HTTP responses concurrently with explicit per-request outcomes", () => {
-				var base = "http://127.0.0.1:#cgi.server_port#/examples/coldbox/Index.bxm?name=";
+				var base = "http://127.0.0.1:#cgi.server_port#/examples/coldbox/index.bxm?name=";
 				var outcomes = Effect::runSync( Stream::fromArray( [ base & "Ada", base ] ).mapEffect(
 					address => FetchJson::get( address ).map( data => Result::success( data ) )
 						.catchAll( error => Effect::succeed( Result::failure( error ) ) ), { concurrency: 2 }
@@ -53,7 +53,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "retries a native HTTP status failure by constructing a fresh request", () => {
 				var key = createUUID();
 				try {
-					var data = Effect::runSync( FetchJson::get( "http://127.0.0.1:#cgi.server_port#/tests/frameworks/Retry.bxm?key=#key#" )
+					var data = Effect::runSync( FetchJson::get( "http://127.0.0.1:#cgi.server_port#/tests/frameworks/retry.bxs?key=#key#" )
 						.retry( Schedule::recurs( 1 ) ) );
 					expect( data.attempt ).toBe( 2 );
 				} finally {
@@ -61,10 +61,10 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 			it( "serves the example entry point through the full ColdBox response pipeline", () => {
-				var accepted = sendRequest( "name=Ada", "/examples/coldbox/Index.bxm" );
+				var accepted = sendRequest( "name=Ada", "/examples/coldbox/index.bxm" );
 				expect( accepted.status ).toBe( 200 );
 				expect( accepted.body.greeting ).toBe( "Hello, Ada!" );
-				var rejected = sendRequest( "name=", "/examples/coldbox/Index.bxm" );
+				var rejected = sendRequest( "name=", "/examples/coldbox/index.bxm" );
 				expect( rejected.status ).toBe( 400 );
 				expect( rejected.body._tag ).toBe( "InvalidName" );
 			} );
@@ -124,7 +124,7 @@ class extends="testbox.system.BaseSpec" {
 	 * @queryString Query parameters for the actual example handler and native reinit check.
 	 * @path Web entry point or the test dispatch fixture.
 	 */
-	private struct function sendRequest( required string queryString, string path = "/tests/frameworks/Dispatch.bxm" ) {
+	private struct function sendRequest( required string queryString, string path = "/tests/frameworks/dispatch.bxs" ) {
 		var connection = URI::create( "http://127.0.0.1:#cgi.server_port##arguments.path#?#arguments.queryString#" ).toURL().openConnection();
 		connection.setConnectTimeout( 5000 );
 		connection.setReadTimeout( 20000 );

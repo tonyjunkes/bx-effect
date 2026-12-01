@@ -1,4 +1,3 @@
-<bx:script>
 import models.effect.Effect@bxeffect;
 import models.effect.Stream@bxeffect;
 import benchmarks.BenchmarkSupport;
@@ -132,4 +131,3 @@ try {
 } finally {
 	fileDelete( payloadPath );
 }
-</bx:script>

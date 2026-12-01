@@ -1,4 +1,3 @@
-<bx:script>
 import models.effect.Effect@bxeffect;
 import benchmarks.BenchmarkSupport;
 
@@ -48,4 +47,3 @@ if (
 writeOutput(
 	"executor=#BenchmarkSupport::executor()# iterations=#iterations# samples=#scopeMeasurement.sampleCount# directMinMs=#directMeasurement.minimumMs# directMedianMs=#directMeasurement.medianMs# mapMinMs=#mapMeasurement.minimumMs# mapMedianMs=#mapMeasurement.medianMs# flatMapMinMs=#flatMapMeasurement.minimumMs# flatMapMedianMs=#flatMapMeasurement.medianMs# scopeDepth=#scopeDepth# scopeMinMs=#scopeMeasurement.minimumMs# scopeMedianMs=#scopeMeasurement.medianMs#"
 );
-</bx:script>

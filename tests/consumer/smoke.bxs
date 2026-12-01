@@ -1,4 +1,3 @@
-<bx:script>
 import models.effect.Effect@bxeffect;
 import models.effect.Schedule@bxeffect;
 import models.effect.Stream@bxeffect;
@@ -43,4 +42,3 @@ if ( Schedule::exponential( 250 ).maxDelay( 1000 ).and( Schedule::recurs( 5 ) ).
 }
 
 println( "BX_EFFECT_CONSUMER_SMOKE_OK" );
-</bx:script>

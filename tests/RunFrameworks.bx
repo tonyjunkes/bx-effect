@@ -40,7 +40,7 @@ class {
 		);
 		try {
 			host.start();
-			var connection = URI::create( baseURL & "/tests/frameworks/Run.bxm" ).toURL().openConnection();
+			var connection = URI::create( baseURL & "/tests/frameworks/run.bxs" ).toURL().openConnection();
 			connection.setConnectTimeout( 5000 );
 			connection.setReadTimeout( 90000 );
 			try {

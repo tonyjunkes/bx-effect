@@ -1,4 +1,3 @@
-<bx:script>
 import models.effect.Effect@bxeffect;
 import models.effect.ManagedRuntime@bxeffect;
 import models.effect.context.Layer@bxeffect;
@@ -48,4 +47,3 @@ if (
 writeOutput(
 	"executor=#BenchmarkSupport::executor()# runsPerSample=#runsPerSample# samples=#measurement.sampleCount# builds=#builds.get()# releases=#releases.get()# minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs#"
 );
-</bx:script>

@@ -184,7 +184,7 @@ the runtime instance so its state and services remain encapsulated.
 
 Build request programs in the request that will run them. The complete
 [Application.bx](https://github.com/tonyjunkes/bx-effect/blob/main/examples/application/Application.bx)
-and [request example](https://github.com/tonyjunkes/bx-effect/blob/main/examples/application/Index.bxm)
+and [request example](https://github.com/tonyjunkes/bx-effect/blob/main/examples/application/index.bxs)
 show native startup, repeated requests, logging observation, and application-end
 cleanup. The native cache provider is supplied as an externally owned service;
 closing the ManagedRuntime finalizes its work without shutting that provider down.

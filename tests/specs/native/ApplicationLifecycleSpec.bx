@@ -101,7 +101,7 @@ class extends="testbox.system.BaseSpec" {
 
 	/** Executes the actual example Application.bx and request in a native request context. */
 	private struct function executeExampleRequest() {
-		var examplePath = new File( getDirectoryFromPath( getCurrentTemplatePath() ) & "../../../examples/application/Index.bxm" ).getCanonicalPath();
+		var examplePath = new File( getDirectoryFromPath( getCurrentTemplatePath() ) & "../../../examples/application/index.bxs" ).getCanonicalPath();
 		return NativeRequest::execute( examplePath, requestContext => {
 			var owner = requestContext.getApplicationListener().getApplication();
 			return {

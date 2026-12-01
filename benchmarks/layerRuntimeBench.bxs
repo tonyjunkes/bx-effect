@@ -1,4 +1,3 @@
-<bx:script>
 import models.effect.Effect@bxeffect;
 import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
@@ -44,4 +43,3 @@ writeOutput(
 	& "nested minimumMs=#nestedMeasurement.minimumMs# medianMs=#nestedMeasurement.medianMs# builds=#nestedBuilds#; "
 	& "siblings minimumMs=#siblingMeasurement.minimumMs# medianMs=#siblingMeasurement.medianMs# builds=#siblingBuilds#"
 );
-</bx:script>

@@ -300,7 +300,7 @@ request-local transient injection cache retaining an older injector's runtime.
 For independent per-run Layers, an explicitly mapped `new EffectRuntime()` is
 also valid; use ManagedRuntime when service builds should be shared across runs.
 
-For standalone WireBox, the [job entry point](https://github.com/tonyjunkes/bx-effect/blob/main/examples/wirebox/Index.bxm)
+For standalone WireBox, the [job entry point](https://github.com/tonyjunkes/bx-effect/blob/main/examples/wirebox/index.bxs)
 owns its injector and calls `shutdown()` in `finally`. For an application-lived
 injector, create it once at startup and shut it down at application end.
 The binder's native `onShutdown(injector)` convention closes its runtime before
@@ -328,7 +328,7 @@ the example generates a random password. See the framework's
 From this checkout after `box install`, run the standalone example with:
 
 ```bash
-box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json examples/wirebox/Index.bxm
+box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json examples/wirebox/index.bxs
 ```
 
 With BoxLang MiniServer available, run the ColdBox web application:
@@ -337,7 +337,7 @@ With BoxLang MiniServer available, run the ColdBox web application:
 boxlang-miniserver --webroot . --serverHome .boxlang/framework-example --configPath tests/boxlang.json
 ```
 
-Visit `/examples/coldbox/Index.bxm?name=Ada`. These are checkout commands; when
+Visit `/examples/coldbox/index.bxm?name=Ada`. These are checkout commands; when
 copying the recipes into an application, install its own BX Effect and framework
 dependencies and adjust the example class paths and application mapping.
 The handler writes JSON through native BoxLang `header` and `content` components

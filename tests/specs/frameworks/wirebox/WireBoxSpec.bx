@@ -72,7 +72,7 @@ class extends="testbox.system.BaseSpec" {
 
 	/** Executes the actual job entry point in a native request context and returns the Exit it recorded. */
 	private any function executeExampleJob() {
-		var examplePath = new File( getDirectoryFromPath( getCurrentTemplatePath() ) & "../../../../examples/wirebox/Index.bxm" ).getCanonicalPath();
+		var examplePath = new File( getDirectoryFromPath( getCurrentTemplatePath() ) & "../../../../examples/wirebox/index.bxs" ).getCanonicalPath();
 		return NativeRequest::execute( examplePath, requestContext => requestContext.getScopeNearby( Key::request ).effectExampleExit );
 	}
 }

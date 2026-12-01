@@ -76,7 +76,7 @@ jobs:
           mkdir -p "$package_dir" "$consumer_dir"
           cp -R models "$package_dir/"
           cp box.json ModuleConfig.bx "$package_dir/"
-          cp tests/consumer/Smoke.bxm tests/consumer/boxlang.json "$consumer_dir/"
+          cp tests/consumer/smoke.bxs tests/consumer/boxlang.json "$consumer_dir/"
           cd "$consumer_dir"
           box install ID="$package_dir" directory=boxlang_modules production=true save=false
-          boxlang --bx-home "$consumer_dir/.boxlang" --bx-config boxlang.json Smoke.bxm
+          boxlang --bx-home "$consumer_dir/.boxlang" --bx-config boxlang.json smoke.bxs

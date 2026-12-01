@@ -47,12 +47,12 @@ jobs:
           New-Item -ItemType Directory -Path $packageDirectory, $consumerDirectory | Out-Null
           Copy-Item -LiteralPath models -Destination $packageDirectory -Recurse
           Copy-Item -LiteralPath box.json, ModuleConfig.bx -Destination $packageDirectory
-          Copy-Item -LiteralPath tests/consumer/Smoke.bxm, tests/consumer/boxlang.json -Destination $consumerDirectory
+          Copy-Item -LiteralPath tests/consumer/smoke.bxs, tests/consumer/boxlang.json -Destination $consumerDirectory
           Push-Location $consumerDirectory
           try {
             box install "ID=$packageDirectory" directory=boxlang_modules production=true save=false
             if ($LASTEXITCODE -ne 0) { throw 'Consumer installation failed' }
-            boxlang --bx-home .boxlang --bx-config boxlang.json Smoke.bxm
+            boxlang --bx-home .boxlang --bx-config boxlang.json smoke.bxs
             if ($LASTEXITCODE -ne 0) { throw 'Installed consumer failed' }
           } finally {
             Pop-Location
