@@ -471,6 +471,5 @@ Two consequences of release-at-exit are worth checking in existing code:
   read. It changes no `kind()`, tree shape, `failures()` or `defects()`.
 
 Everything else new in 2.0 is additive. See the
-[CHANGELOG](../CHANGELOG.md) for the full list and
-[Coming from Effect](coming-from-effect.md#features-added-in-20) for where
-each feature is documented.
+[CHANGELOG](../CHANGELOG.md) for the full list and the
+[public API inventory](public-api.md) for where each feature is documented.

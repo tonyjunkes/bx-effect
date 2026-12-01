@@ -2,10 +2,10 @@
 
 BX Effect is an Effect-inspired BoxLang module, and since 2.0 the names it shares
 with Effect 4 mean the same thing, so code and habits carry over. This guide lists
-the names that match, the places where BX Effect deliberately differs, what
-BoxLang already provides without the kernel, and where each added feature is
-documented. A feature is added only when it serves a concrete BoxLang workflow,
-and it builds on the native facility where one exists.
+the names that match, the places where BX Effect deliberately differs, and what
+BoxLang already provides without the kernel. A feature is added only when it
+serves a concrete BoxLang workflow, and it builds on the native facility where
+one exists.
 
 Upgrading from BX Effect 1.x? Use the [migration guide](migrating-to-2.0.md).
 
@@ -129,19 +129,10 @@ checkout = loadCart( cartId )
 alias. `forkIn` and `forkDetach` cover the other ownership choices, and `forkScoped`
 is not provided because `fork` already behaves that way.
 
-### Not in 2.0
+### No `Schedule.fibonacci`
 
-Effect 4 features without a concrete BoxLang workflow are not provided:
-`Schedule.fibonacci` (use `Schedule::exponential` with `maxDelay` and
-`jittered`) and a `forkChild` alias. Other Effect 4 items are not in 2.0 either:
-
-- Operators that are candidates for a 2.x release: `orElseSucceed`, `tapDefect`,
-  `when`, `timed`, `timeoutOrElse`, `modifyDelay` and `windowed`.
-- Effect-specific forms: `Effect.gen`/`Effect.fn`, `Equal`/`Hash`/`Data`/`Duration`,
-  `Supervisor`, `ExecutionPlan`, `PartitionedSemaphore` and `RateLimiter`.
-- Larger items: Queue and PubSub sliding, dropping and replay strategies, Latch,
-  request batching, `RcRef`/`RcMap`/`ScopedRef`/`LayerMap`, `SubscriptionRef` and
-  `FiberMap`/`FiberHandle`.
+Use `Schedule::exponential` with `maxDelay` and `jittered` for growing,
+capped retry delays.
 
 ## BoxLang-native replacements
 
@@ -188,24 +179,5 @@ replace it:
 Other native pointers: `asyncAny` returns the first completed future but does not
 interrupt or await the losers (use `raceFirst`), and BoxLang's `each` is
 sequential unless `parallel` is set, which matches `all`'s default.
-
-## Features added in 2.0
-
-Each addition below has a BoxLang workflow and builds on a native facility.
-
-| Feature | Use it for | Guide |
-| --- | --- | --- |
-| `Cause.reasons()`, `isCleanup()`, `hasCleanup()` | Logging the ordered leaves of a failure with cleanup failures apart from the primary one. | [Inspecting a Cause](error-model.md#inspecting-a-cause) |
-| `result()`, `ignore()`, `retryOrElse`, `catchDefect` | Turning expected failures into values, best-effort side effects, falling back after retries, and containing defects at a request boundary. | [Recovery operators](error-model.md#recovery-operators) |
-| `timeoutOption`, `onInterrupt`, `Effect::serviceOption` | Optional enrichment calls, reacting to cancellation, and optional services. | [Schedules](schedules.md), [Services and Layers](services-and-layers.md) |
-| `Schedule::during`, `upTo`, `addDelay` | A total retry budget and honouring `Retry-After`. | [Total-time budgets](schedules.md#total-time-budgets), [Adding to delays](schedules.md#adding-to-delays) |
-| `Schedule::cron` | Waiting for a calendar boundary inside one run. | [Cron-aligned waits](schedules.md#cron-aligned-waits) |
-| `Ref`, `SynchronizedRef` | Shared state updated across concurrent Fibers. | [Ref and SynchronizedRef](concurrency.md#ref-and-synchronizedref) |
-| `Effect::scope()`, `forkIn` | A worker that outlives an inner scoped region but not the outer run. | [Forking into an outer Scope](resources.md#forking-into-an-outer-scope) |
-| `forkDetach` | Application-lived background work owned by a ManagedRuntime. | [Application-lived background work](managed-runtime.md#application-lived-background-work) |
-| `FiberSet` | Workers started over time, owned by one Scope. | [FiberSet](concurrency.md#fiberset) |
-| `Stream.merge`, `Stream::mergeAll` | Fanning in pull-based sources. | [Merging pull-based sources](streams.md#merging-pull-based-sources) |
-| `cached()` | One expensive lookup shared within a request. | [cached](concurrency.md#cached) |
-| Metrics observer example | Exporting Fiber counters to your metrics system. | [Metrics counters](observability.md#metrics-counters) |
 
 The complete method list is in the [public API inventory](public-api.md).
