@@ -140,12 +140,21 @@ class {
 		variables.members.put( memberId, tracked );
 		// Attached after insertion so an already-terminated member is still removed.
 		arguments.member.terminationFuture().then( ( memberExit ) => {
-			// Record before removal so a waiter that observes an empty set also observes the failure.
-			var cleared = !isNull( variables.clearing.remove( memberId ) );
-			if ( !cleared && memberExit.isFailure() && ( memberExit.cause().isFailure() || memberExit.cause().isDefect() ) ) {
-				variables.firstFailure.compareAndSet( null, { fiber: tracked, outcome: memberExit } );
+			// Serialised with clear()'s snapshot: either clear() marks this member before the check, or the
+			// failure is recorded and the member removed first, and clear() then forgets that failure.
+			variables.admissionLock.lock();
+			try {
+				// Record before removal so a waiter that observes an empty set also observes the failure.
+				var cleared = !isNull( variables.clearing.remove( memberId ) );
+				if ( !cleared && memberExit.isFailure() && ( memberExit.cause().isFailure() || memberExit.cause().isDefect() ) ) {
+					variables.firstFailure.compareAndSet( null, { fiber: tracked, outcome: memberExit } );
+				}
+				variables.members.remove( memberId );
+			} finally {
+				variables.admissionLock.unlock();
 			}
-			variables.members.remove( memberId );
+			// Completed outside the lock: waiters on the member's termination may take the Scope lock,
+			// which admission holds before this lock.
 			removed.complete( memberExit );
 			signalChange();
 			return null;

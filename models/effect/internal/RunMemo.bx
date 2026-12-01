@@ -75,7 +75,9 @@ class {
 		var memoEntry = arguments.entry;
 		var won = new AtomicBoolean( false );
 		var sharedRun = Effect::suspend( () => won.get()
-			? variables.source.exit().flatMap( ( outcome ) => Effect::sync( () => publish( memoRun, memoEntry, outcome, true ) ) )
+			? variables.source.exit().flatMap( ( outcome ) => Effect::sync( () => {
+				publish( memoRun, memoEntry, outcome, !interruptedByOwner( memoEntry, outcome ) );
+			} ) )
 			: Effect::succeed( null )
 		);
 		return Effect::forkInScopeInstruction( sharedRun, memoEntry.owner, true, ( startChild ) => {
@@ -91,6 +93,21 @@ class {
 			} );
 			return runFiber;
 		} );
+	}
+
+	/**
+	 * Whether an interrupted source outcome came from its owning Scope closing. A Scope stops admitting
+	 * before it interrupts its children, so the owner is no longer admitting by the time this outcome
+	 * is published. Such an outcome is not the source's own result and must not be replayed; a source
+	 * that interrupts itself while its owner still admits work is memoized like any other outcome.
+	 *
+	 * @entry Memo entry whose owner ran the execution.
+	 * @outcome Exit of the source.
+	 */
+	private boolean function interruptedByOwner( required struct entry, required any outcome ) {
+		return arguments.outcome.isFailure()
+			&& arguments.outcome.cause().isInterrupted()
+			&& !arguments.entry.owner.isAdmitting();
 	}
 
 	/**

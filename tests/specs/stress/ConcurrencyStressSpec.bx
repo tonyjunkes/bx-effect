@@ -475,6 +475,29 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+			it( "forgets every member failure that races a FiberSet clear", () => {
+				var randomizer = new Random( 1102026 );
+				for ( var iteration = 1; iteration <= 40; iteration++ ) {
+					var width = 4 + randomizer.nextInt( 5 );
+					var release = new CountDownLatch( 1 );
+					var failing = Effect::sync( () => awaitGate( release ) ).flatMap( () => Effect::fail( "raced-clear" ) );
+					var members = [];
+					for ( var index = 1; index <= width; index++ ) {
+						members.append( failing );
+					}
+					var program = FiberSet::make().flatMap( ( workers ) => Effect::forEach( members, ( member ) => workers.run( member ) )
+						.flatMap( () => Effect::sync( () => release.countDown() ) )
+						.flatMap( () => workers.clear() )
+						.flatMap( () => workers.join().exit() )
+						.flatMap( ( joinExit ) => workers.size().map( ( remaining ) => { joined: joinExit.isSuccess(), remaining: remaining } ) ) );
+
+					var outcome = Effect::runSync( program );
+
+					expect( outcome.joined ).toBeTrue( "iteration #iteration# (width #width#)" );
+					expect( outcome.remaining ).toBe( 0 );
+				}
+			} );
+
 			it( "shares one cached run across contending callers while a random subset is interrupted", () => {
 				var randomizer = new Random( 1102026 );
 				for ( var iteration = 1; iteration <= 12; iteration++ ) {

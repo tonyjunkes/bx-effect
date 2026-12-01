@@ -1,3 +1,4 @@
+import models.effect.Cause@bxeffect;
 import models.effect.Deferred@bxeffect;
 import models.effect.Effect@bxeffect;
 import models.effect.Stream@bxeffect;
@@ -229,6 +230,35 @@ class extends="testbox.system.BaseSpec" {
 				);
 
 				expect( Effect::runSync( program ) ).toBe( [ 1, 1, 1, 1 ] );
+				expect( calls.get() ).toBe( 1 );
+			} );
+
+			it( "restarts a blocked shared run its owning Scope interrupted for a caller in an outer Scope", () => {
+				var calls = new AtomicInteger( 0 );
+				var started = Deferred::make();
+				var gate = Deferred::make();
+				var source = Effect::sync( () => calls.incrementAndGet() )
+					.tap( () => started.succeed( true ) )
+					.flatMap( ( count ) => gate.await().as( count ) );
+				var program = Effect::scope().flatMap( ( outer ) => Effect::scoped(
+					source.cached().flatMap( ( memo ) => memo.forkIn( outer ).flatMap( ( caller ) => started.await().as( caller ) ) )
+				) ).flatMap( ( caller ) => gate.succeed( true ).flatMap( () => Effect::sync( () => AsyncTestSupport::awaitTermination( caller, 2000 ) ) ) );
+
+				var outcome = Effect::runSync( program );
+
+				expect( outcome.isSuccess() ).toBeTrue( outcome.isSuccess() ? "" : outcome.cause().pretty() );
+				expect( outcome.value() ).toBe( 2 );
+				expect( calls.get() ).toBe( 2 );
+			} );
+
+			it( "memoizes a source's own interruption while its owning Scope stays open", () => {
+				var calls = new AtomicInteger( 0 );
+				var source = Effect::sync( () => calls.incrementAndGet() ).flatMap( () => Effect::failCause( Cause::interrupt( "source" ) ) );
+				var program = source.cached().flatMap( ( memo ) => memo.exit().zip( memo.exit() ) );
+
+				var outcomes = Effect::runSync( program );
+
+				expect( outcomes.map( ( outcome ) => outcome.cause().isInterrupted() ) ).toBe( [ true, true ] );
 				expect( calls.get() ).toBe( 1 );
 			} );
 
