@@ -46,6 +46,6 @@ if (
 }
 
 writeOutput(
-	"executor=io-tasks runsPerSample=#runsPerSample# samples=5 builds=#builds.get()# releases=#releases.get()# minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs#"
+	"executor=#BenchmarkSupport::executor()# runsPerSample=#runsPerSample# samples=#measurement.sampleCount# builds=#builds.get()# releases=#releases.get()# minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs#"
 );
 </bx:script>

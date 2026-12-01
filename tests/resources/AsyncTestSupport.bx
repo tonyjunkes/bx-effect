@@ -17,4 +17,23 @@ class {
 		return true;
 	}
 
+	/**
+	 * Waits for interpreter finalization of a Fiber and returns its terminal Exit.
+	 *
+	 * @fiber Fiber whose cleanup has to finish.
+	 * @timeoutMillis Maximum wait before the underlying future times out.
+	 */
+	static any function awaitTermination( required any fiber, numeric timeoutMillis = 5000 ) {
+		return arguments.fiber.terminationFuture().get( arguments.timeoutMillis );
+	}
+
+	/**
+	 * Reports whether a Fiber has finished interpreter finalization, without waiting.
+	 *
+	 * @fiber Fiber to inspect.
+	 */
+	static boolean function isTerminated( required any fiber ) {
+		return arguments.fiber.terminationFuture().isDone();
+	}
+
 }

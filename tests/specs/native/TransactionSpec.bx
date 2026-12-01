@@ -1,8 +1,10 @@
 import examples.native.SaveRecords;
 import models.effect.Effect@bxeffect;
 import tests.resources.NativeDatabase;
+import java.lang.System;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 	function beforeAll() { variables.database = new NativeDatabase(); }
@@ -11,6 +13,15 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "Native JDBC transaction boundaries", () => {
 			beforeEach( () => variables.database.reset() );
+
+			it( "writes the Derby error log into the isolated BoxLang home", () => {
+				var runtimeHome = getBoxRuntime().getRuntimeHome().toAbsolutePath().toString();
+				expect( fileExists( runtimeHome & "/derby.log" ) ).toBeTrue();
+			} );
+
+			it( "leaves no derby.log in the repository root", () => {
+				expect( fileExists( System::getProperty( "user.dir" ) & "/derby.log" ) ).toBeFalse();
+			} );
 
 			it( "writes lazily and commits a complete native transaction", () => {
 				var program = SaveRecords::write( variables.database.name(), 1, 2 );
@@ -117,8 +128,10 @@ class extends="testbox.system.BaseSpec" {
 				} );
 				var rootFiber = Effect::runFork( program );
 				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.interrupt(); }
-				finally { proceed.countDown(); }
-				expect( rootFiber.terminationFuture().get( 5000 ).cause().kind() ).toBe( "Interrupt" );
+				finally {
+					proceed.countDown();
+				}
+				expect( AsyncTestSupport::awaitTermination( rootFiber ).cause().kind() ).toBe( "Interrupt" );
 				expect( variables.database.count() ).toBe( 2 );
 			} );
 		} );

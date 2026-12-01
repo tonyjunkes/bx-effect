@@ -106,11 +106,11 @@ class extends="testbox.system.BaseSpec" {
 						awaitPending( clock, 1 );
 						expect( starts.toArray() ).toBe( [ 0, 35 ] );
 						clock.advance( 10 );
-						expect( fiber.terminationFuture().get( 3000 ).isSuccess() ).toBeTrue();
+						expect( AsyncTestSupport::awaitTermination( fiber, 3000 ).isSuccess() ).toBeTrue();
 						expect( starts.toArray() ).toBe( [ 0, 35, 45 ] );
 					} finally {
 						fiber.interrupt();
-						fiber.terminationFuture().get( 3000 );
+						AsyncTestSupport::awaitTermination( fiber, 3000 );
 					}
 				}
 			} );

@@ -1,7 +1,8 @@
 # Contributing
 
-Use BoxLang 1.18.0+ and Java 21+ for development. Development uses stable TestBox
-and pinned Derby/ColdBox dependencies; see [box.json](box.json) for their versions.
+BX Effect supports BoxLang 1.18.0 and later with Java 21+. The development
+baseline is BoxLang 1.19.0. Development uses stable TestBox and pinned
+Derby/ColdBox dependencies; see [box.json](box.json) for their versions.
 These development dependencies are excluded from the production package.
 
 ## Prepare and test
@@ -66,13 +67,38 @@ The runner starts a loopback server, checks HTTP responses, reinitialization and
 application shutdown, then stops the process tree. Its reports and server log
 are under `.boxlang/framework-integration`. Set `MINISERVER_JAR` to a matching
 MiniServer JAR when the launcher is unavailable, or `BX_EFFECT_FRAMEWORK_PORT`
-to override port 8951. The normal CLI suite skips HTTP-only cases.
+to override port 8951. The normal CLI suite skips HTTP-only cases. The CLI and
+HTTP suites share `tests/boxlang.json`, which keeps CFML compatibility disabled.
 
-Linux CI covers minimum/latest/snapshot runtimes. A Windows stable-runtime lane
-checks module activation, real framework startup/shutdown, and an installed
-consumer in a path containing spaces. Release verification also installs a
-staged production package into an isolated consumer. See
+PR and release workflows share the reusable `verify.yml` and `windows.yml`
+workflows. Linux CI covers minimum/latest/snapshot runtimes; every leg prepares
+the framework dependencies first and also runs the executor override. Its latest
+leg also runs `box package show` and installs a staged production package into
+an isolated consumer, so packaging problems surface on pull requests. A Windows
+stable-runtime lane checks module activation, real framework startup/shutdown,
+and an installed consumer in a path containing spaces; release publishing waits
+for it. Releases also require a `## <version>` heading in `CHANGELOG.md`, and
+`tests/ci/release-workflow-test.sh` asserts the workflow structure. See
 [the workflows](.github/workflows) and [consumer fixture](tests/consumer/Smoke.bxm).
+
+The full suite includes a repeated, seeded stress package covering acquisition
+and cancellation, Layer contention, failed releases, shuffled completions and
+simultaneous bounded Queue/PubSub shutdown. Repeat it on its own with the normal
+runner and `--directory=tests.specs.stress`.
+
+## Documentation snippets
+
+The default suite checks documentation examples. `tests/specs/docs/DocSnippetSpec.bx`
+reads every fenced `boxlang`, `bx`, `bxs` and `cfscript` block (including fences
+with info-string attributes such as `boxlang title=...`) in `docs/*.md`,
+`README.md` and `SKILL.md`, and parses each one with BoxLang's `ortus.boxlang.compiler.parser.Parser`, which is
+available from 1.18.0. A block fails the check if it does not parse, uses a `->`
+lambda, or indents with spaces. Write doc closures with `=>`, because lambdas
+cannot see outer variables, outer arguments or user-defined functions. Snippets
+are parsed but not executed, so placeholders such as `userId` are allowed. The
+spec also runs the checker against `tests/resources/docs/seeded-snippets.md` to
+prove it reports each failure and ignores arrows in strings, comments and other
+fence languages. Keep that fixture outside `docs/`.
 
 ## Changes and evidence
 

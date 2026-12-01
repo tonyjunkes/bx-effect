@@ -15,3 +15,6 @@ boxlang_modules/
 
 # Miscellaneous
 benchmarks/*/*
+
+# TestBox local run results
+tests/results/

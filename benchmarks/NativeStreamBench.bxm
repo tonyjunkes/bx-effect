@@ -15,21 +15,19 @@ if ( !directoryExists( workDirectory ) ) { directoryCreate( workDirectory, true 
 payloadPath = workDirectory & "/#createUUID()#.txt";
 payloadBytes = 65536;
 fileWrite( payloadPath, repeatString( "x", payloadBytes ) );
+admissionRows = 2048;
 rows = [];
 for ( index = 1; index <= 256; index++ ) { rows.append( index ); }
 readRow = index => Effect::sync( () => fileRead( payloadPath ) );
 try {
+	executorName = BenchmarkSupport::executor();
 	for ( scenario in [ "sequential", "batched", "ordered", "unordered" ] ) {
-		source = Stream::fromArray( rows );
-		mapped = scenario == "batched"
-			? source.grouped( 8 ).mapEffect( batch => Effect::forEach( batch, readRow, { concurrency: 8 } ) )
-				.flatMap( batch => Stream::fromArray( batch ) )
-			: source.mapEffect( readRow, { concurrency: scenario == "sequential" ? 1 : 8, unordered: scenario == "unordered" } );
+		mapped = BenchmarkSupport::streamScenario( scenario, rows, readRow, 8 );
 		measurement = BenchmarkSupport::measure( () => Effect::runSync( mapped.runFold( 0, ( total, value ) => total + value.len() ) ) );
 		if ( measurement.value != rows.len() * payloadBytes ) {
 			throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Native file mapping lost data" );
 		}
-		writeOutput( "nativeFileRead=#scenario# rows=256 bytesPerRow=#payloadBytes# medianMs=#measurement.medianMs# " );
+		writeOutput( "executor=#executorName# nativeFileRead=#scenario# rows=#rows.len()# bytesPerRow=#payloadBytes# medianMs=#measurement.medianMs# samples=#measurement.sampleCount# " );
 	}
 
 	// Hold item one while the rest of the admission window finishes. Heap readings
@@ -39,7 +37,7 @@ try {
 		pending = futureNew();
 		reads = new AtomicInteger();
 		inputs = [];
-		for ( index = 1; index <= 2048; index++ ) { inputs.append( index ); }
+		for ( index = 1; index <= admissionRows; index++ ) { inputs.append( index ); }
 		System::gc();
 		Thread::sleep( 50 );
 		before = ManagementFactory::getMemoryMXBean().getHeapMemoryUsage().getUsed();
@@ -67,7 +65,7 @@ try {
 			System::gc();
 			Thread::sleep( 50 );
 			drained = ManagementFactory::getMemoryMXBean().getHeapMemoryUsage().getUsed();
-			writeOutput( "window=#limit# stalledReads=#limit# drainedReads=2048 baselineHeap=#before# stalledHeap=#stalled# drainedHeap=#drained# " );
+			writeOutput( "executor=#executorName# window=#limit# stalledReads=#limit# drainedReads=#reads.get()# baselineHeap=#before# stalledHeap=#stalled# drainedHeap=#drained# " );
 		} finally {
 			pending.complete( null );
 			if ( !isNull( fiber ) ) {

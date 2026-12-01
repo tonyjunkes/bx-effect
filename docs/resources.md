@@ -13,8 +13,8 @@ and retains any cleanup failure alongside the registration defect.
 
 ```boxlang
 connection = Effect::acquireRelease(
-    Effect::sync( () => datasource.getConnection() ),
-    db => Effect::sync( () => db.close() )
+	Effect::sync( () => datasource.getConnection() ),
+	db => Effect::sync( () => db.close() )
 );
 ```
 
@@ -59,9 +59,9 @@ The acquisition handoff and cleanup failure rules above also apply here.
 
 ```boxlang
 saved = Effect::acquireUseRelease(
-    Effect::sync( () => datasource.getConnection() ),
-    db => saveBatch( db ),
-    ( db, useExit ) => Effect::sync( () => db.close() )
+	Effect::sync( () => datasource.getConnection() ),
+	db => saveBatch( db ),
+	( db, useExit ) => Effect::sync( () => db.close() )
 );
 ```
 
@@ -77,3 +77,14 @@ and awaits every admitted child, and then begins Scope cleanup. Once cleanup
 begins, the Scope rejects newly registered finalizers and child Fibers. This
 prevents late work from escaping the lifetime that owns its cleanup or using a
 resource after its release.
+
+## The Scope class
+
+`Scope` is an advanced primitive. The runtime creates a root Scope for each
+run, `Effect::scoped` creates local ones, and `ManagedRuntime` builds its
+services in its own. No Effect operator hands the running Scope to application
+code, so register cleanup with `acquireRelease`, `acquireUseRelease`, `ensuring`,
+or `Layer::scoped`. Create a Scope directly with `new Scope()` only in custom
+integrations that must own a lifetime, and in tests of those integrations.
+Its methods are `addFinalizer`, `addRelease`, `addChild`, `interruptChildren`,
+`close`, and `isClosed`.

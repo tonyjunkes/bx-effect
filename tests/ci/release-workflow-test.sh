@@ -3,7 +3,11 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-workflow="${1:-$root/.github/workflows/release.yml}"
+workflows="${1:-$root/.github/workflows}"
+workflow="$workflows/release.yml"
+verify="$workflows/verify.yml"
+pr="$workflows/pr.yml"
+windows="$workflows/windows.yml"
 test_parent="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
 test_root="$(mktemp -d "$test_parent/bx-effect-release.XXXXXXXX")"
 cleanup() {
@@ -17,7 +21,7 @@ step() {
   awk -v name="$1" '
     /^      - name:/ { if (found) exit; found = ($0 == "      - name: " name) }
     found { print }
-  ' "$workflow"
+  ' "${2:-$workflow}"
 }
 script() {
   step "$1" | awk '
@@ -61,6 +65,7 @@ fixture() {
   git config user.email 'release-test@example.invalid'
   printf '%s\n' '{"version":"1.2.0","slug":"bx-effect"}' > box.json
   printf '%s\n' 'this.version = "1.2.0";' > ModuleConfig.bx
+  printf '%s\n' '# Changelog' '' '## 1.2.0 - 11-28-2026' '' '- Release fixture.' '' '## 1.1.0 - 11-01-2026' > CHANGELOG.md
   git add .
   git -c commit.gpgsign=false commit --quiet -m 'Release fixture'
   export GITHUB_SHA="$(git rev-parse HEAD)" GITHUB_REF=refs/heads/main
@@ -78,13 +83,89 @@ tag_fixture() { git -c tag.gpgsign=false tag --annotate 1.2.0 --message 'Release
 expect_output() { grep -Fxq "$1" "$GITHUB_OUTPUT"; }
 expect_failure() { if "$@"; then echo 'Expected failure, but command succeeded.' >&2; return 1; fi; }
 
+# Prints the body of a workflow's top-level `on:` block.
+triggers() { awk '/^on:$/ { found=1; next } found && /^[^ ]/ { exit } found { print }' "$1"; }
+
 main_trigger() {
-  awk '/^on:$/ { found=1; next } found && /^[^ ]/ { exit } found { print }' "$workflow" |
+  triggers "$workflow" |
     grep -A2 '^  push:$' | grep -Fxq '      - main'
   grep -Fxq '    needs: [tests, windows]' "$workflow"
   grep -Fxq '  cancel-in-progress: false' "$workflow"
   step 'Read and validate release version' | grep -Fxq '        id: release'
-  [[ -n "$(step 'Verify installed consumer')" ]]
+}
+# Both entry points delegate verification to the one reusable workflow.
+job() { awk -v name="  $1:" '$0 == name { found=1; next } found && /^  [^ ]/ { exit } found { print }' "$2"; }
+shared_verification() {
+  triggers "$verify" | grep -Fxq '  workflow_call:'
+  job tests "$workflow" | grep -Fxq '    uses: ./.github/workflows/verify.yml'
+  job tests "$workflow" | grep -Fxq "    if: github.ref == 'refs/heads/main'"
+  job tests "$pr" | grep -Fxq '    uses: ./.github/workflows/verify.yml'
+  # Callers keep no copied verification steps or matrix of their own.
+  expect_failure grep -q '^    steps:$' "$pr"
+  expect_failure grep -q '^    steps:$' <(job tests "$workflow")
+  expect_failure grep -q 'boxlang-version' "$pr" "$workflow"
+  # Both entry points also run the reusable Windows consumer lane; release gates publishing on it.
+  triggers "$windows" | grep -Fxq '  workflow_call:'
+  job windows "$workflow" | grep -Fxq '    uses: ./.github/workflows/windows.yml'
+  job windows "$workflow" | grep -Fxq "    if: github.ref == 'refs/heads/main'"
+  job windows "$pr" | grep -Fxq '    uses: ./.github/workflows/windows.yml'
+}
+# Every leg rebuilds framework dependencies after install and before any check that loads them.
+framework_preparation() {
+  local file line install prepare first
+  for file in "$verify" "$windows"; do
+    line="$(grep -n 'tests/PrepareFrameworks.bx' "$file")"
+    [[ "$(wc -l <<< "$line")" == 1 ]]
+    grep -Fq -- '--bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/PrepareFrameworks.bx' "$file"
+    prepare="${line%%:*}"
+    install="$(grep -n 'name: Install development dependencies' "$file" | cut -d: -f1)"
+    first="$(grep -n 'tests/RunFrameworks.bx\|BoxLangRunner.bx' "$file" | head -1 | cut -d: -f1)"
+    [[ "$install" -lt "$prepare" && "$prepare" -lt "$first" ]]
+  done
+  [[ -z "$(step 'Prepare native framework dependencies' "$verify" | grep '^        if:')" ]]
+  expect_failure grep -q 'PrepareFrameworks' "$pr" "$workflow"
+}
+verification_matrix() {
+  local version
+  for version in "          - '1.18.0'" '          - latest' '          - snapshot'; do
+    grep -Fxq "$version" "$verify"
+  done
+  grep -Fxq '      fail-fast: false' "$verify"
+}
+# Latest-only checks, including packaging, so PRs surface packaging regressions before merge.
+latest_leg_checks() {
+  local name
+  for name in 'Verify release automation' 'Verify ColdBox HTTP integration' 'Inspect package metadata' 'Verify installed consumer'; do
+    step "$name" "$verify" | grep -Fxq "        if: matrix.boxlang-version == 'latest'"
+  done
+  step 'Verify release automation' "$verify" | grep -Fq 'bash tests/ci/release-workflow-test.sh'
+  step 'Inspect package metadata' "$verify" | grep -Fxq '        run: box package show'
+  step 'Verify installed consumer' "$verify" | grep -Fq 'Smoke.bxm'
+  [[ "$(grep -c 'box package show' "$verify")" == 1 ]]
+  expect_failure grep -q 'box package show' "$pr" "$workflow"
+}
+# Every leg gates on TestBox JSON totals because the runner can exit zero on failures.
+testbox_gates() {
+  local name
+  for name in 'Run TestBox' 'Verify module setting override'; do
+    [[ -z "$(step "$name" "$verify" | grep '^        if:')" ]]
+    step "$name" "$verify" | grep -Fq "jq -e '.totalFail == 0 and .totalError == 0 and .totalPass > 0'"
+  done
+  step 'Run TestBox' "$verify" | grep -Fq -- '--directory=tests.specs '
+  step 'Verify module setting override' "$verify" | grep -Fq 'tests/boxlang.executor-override.json'
+}
+pinned_actions() {
+  local line count=0
+  # Reusable workflows in this repository (`uses: ./...`) are the only unpinned references.
+  while IFS= read -r line; do
+    [[ "$line" == *'uses: ./'* ]] && continue
+    if [[ ! "$line" =~ uses:\ [^@[:space:]]+@[0-9a-f]{40}\ \#\ [0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "Action must pin a full 40-character commit SHA with a version comment: $line" >&2
+      return 1
+    fi
+    ((count+=1))
+  done < <(grep -h '^[[:space:]-]*uses:' "$workflows"/*.yml)
+  [[ "$count" -ge 6 ]]
 }
 publication_guards() {
   local name
@@ -133,6 +214,12 @@ unrelated_tag() {
   git checkout --quiet "$GITHUB_SHA"
   expect_failure decision
 }
+missing_changelog() {
+  # A prerelease heading must not satisfy the final version.
+  printf '%s\n' '# Changelog' '' '## 1.2.0-rc.1 - 11-01-2026' '' '- See 1.2.0.' '' '## 1.1.0 - 11-01-2026' > CHANGELOG.md
+  expect_failure decision
+  [[ ! -s "$GITHUB_OUTPUT" ]]
+}
 metadata_mismatch() { printf '%s\n' 'this.version = "1.3.0";' > ModuleConfig.bx; expect_failure decision; }
 non_main() { export GITHUB_REF=refs/heads/feature; expect_failure decision; }
 github_failure() { tag_fixture; export GH_FAIL=1; expect_failure decision; ! grep -q '^publish=' "$GITHUB_OUTPUT"; }
@@ -143,7 +230,7 @@ malformed_forgebox() { export TEST_FORGEBOX_ENTRY='{"error":"unavailable"}'; exp
 
 count=0
 failures=0
-for test in main_trigger publication_guards new_version unchanged_version completed_release incomplete_release draft_release tag_push_and_retry immutable_tag unrelated_tag metadata_mismatch non_main github_failure new_package published_package_retry forgebox_failure malformed_forgebox; do
+for test in main_trigger shared_verification framework_preparation verification_matrix latest_leg_checks testbox_gates pinned_actions publication_guards new_version unchanged_version completed_release incomplete_release draft_release tag_push_and_retry immutable_tag unrelated_tag missing_changelog metadata_mismatch non_main github_failure new_package published_package_retry forgebox_failure malformed_forgebox; do
   ((count+=1))
   # Run outside an `if` so errexit remains active inside every test assertion.
   set +e

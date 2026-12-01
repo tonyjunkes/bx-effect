@@ -1,0 +1,34 @@
+import ortus.boxlang.runtime.context.ScriptingRequestBoxContext;
+import ortus.boxlang.runtime.context.RequestBoxContext;
+import java.io.File;
+
+/** Shared test helper that executes an example template in a native BoxLang request context. */
+class {
+
+	/**
+	 * Executes a template in a fresh native request context and returns what the inspector reads from it
+	 * before the context shuts down.
+	 *
+	 * @templatePath Absolute path of the template to execute.
+	 * @inspect Function receiving the request context after the template has run.
+	 * @loadApplication Loads the Application descriptor next to the template before executing it.
+	 */
+	static any function execute( required string templatePath, required function inspect, boolean loadApplication = false ) {
+		var requestContext = new ScriptingRequestBoxContext( getBoxRuntime().getRuntimeContext(), false );
+		RequestBoxContext::setCurrent( requestContext );
+		try {
+			if ( arguments.loadApplication ) {
+				requestContext.loadApplicationDescriptor( new File( arguments.templatePath ).toURI() );
+			}
+			getBoxRuntime().executeTemplate( arguments.templatePath, requestContext );
+			return arguments.inspect( requestContext );
+		} finally {
+			try {
+				requestContext.shutdown();
+			} finally {
+				RequestBoxContext::removeCurrent();
+			}
+		}
+	}
+
+}

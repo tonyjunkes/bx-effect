@@ -25,7 +25,7 @@ as a defect.
 
 ```boxlang
 program = Effect::fail( { _tag: "UserNotFound", id: userId } )
-    .catchTag( "UserNotFound", error => Effect::succeed( anonymousUser ) );
+	.catchTag( "UserNotFound", error => Effect::succeed( anonymousUser ) );
 ```
 
 `catchAll` handles only expected failures. Use `catchCause` when deliberately
@@ -41,6 +41,30 @@ without rebuilding it. `Effect::die(defect)` explicitly describes a defect.
 table at construction and invokes only the matching expected-error handler
 at execution. Keys use BoxLang's native case-insensitive struct lookup.
 Unmatched errors, defects, and interruption keep their channels.
+
+### Error tags
+
+`catchTag` and `catchTags` match an expected error by its tag. BX Effect reads
+the tag from the first source that applies:
+
+1. An explicit `_tag` key or property, as in `{ _tag: "UserNotFound" }`.
+2. An `@effectError( "Name" )` annotation on a BoxLang class.
+3. The `type` of a thrown exception, such as `app.PaymentDeclined`.
+4. The class name from the class metadata, such as `models.errors.OutOfStock`.
+5. The native class name of any other value, such as `java.lang.StringBuilder`.
+
+An explicit `_tag` therefore overrides an annotation on the same class. Put the
+annotation on its own line directly above `class` in the error class's file.
+It keeps the tag stable when the class moves or is renamed:
+
+```boxlang
+// UserNotFound.bx begins with: @effectError( "UserNotFound" )
+program = Effect::fail( new UserNotFound( userId ) )
+	.catchTag( "UserNotFound", error => Effect::succeed( anonymousUser ) );
+```
+
+Tag matching applies only to expected failures. Defects and interruption keep
+their channels even when a handler names their tag.
 
 Native `Attempt` remains the right type for presence/absence. Convert it with
 `Effect::fromAttempt( value, onEmpty )`; do not use it to model defect detail.
@@ -85,9 +109,3 @@ These are BoxLang custom exception type strings. Expected error values and
 their tags, including `QueueShutdown`, `PubSubShutdown`, and
 `SubscriptionShutdown`, retain their names and failure-channel semantics.
 Application-provided exception types are preserved as supplied.
-
-Code migrating from the previous naming convention must update typed catches
-and exception-type comparisons: append `Exception`, lowercase the library
-prefix to `bxeffect`, and add `context` for `MissingService`/`InvalidServiceTag`
-or `observability` for `InvalidLoggingObserverLevel`/`InvalidLoggingObserverTarget`.
-The old names are not aliases. Messages, details, and Cause channels are unchanged.

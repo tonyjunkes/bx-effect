@@ -1,5 +1,6 @@
 <bx:script>
 import models.effect.Effect@bxeffect;
+import benchmarks.BenchmarkSupport;
 import java:jdk.jfr.Configuration;
 import java:jdk.jfr.Recording;
 import java:java.lang.System;
@@ -61,6 +62,6 @@ profileRecording.dump( profilePath );
 profileRecording.close();
 
 writeOutput(
-	"mode=#mode# iterations=#iterations# runs=#recordedRuns# elapsedMs=#elapsedMs# recording=#outputPath#"
+	"executor=#BenchmarkSupport::executor()# mode=#mode# iterations=#iterations# runs=#recordedRuns# elapsedMs=#elapsedMs# recording=#outputPath#"
 );
 </bx:script>

@@ -8,6 +8,7 @@ import models.effect.testing.TestClock@bxeffect;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import tests.resources.AsyncTestSupport;
+import models.effect.Deferred@bxeffect;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -33,6 +34,30 @@ class extends="testbox.system.BaseSpec" {
 					isDone : () => true,
 					interrupt : () => null
 				} ) ).toThrow( type: "bxeffect.ScopeClosedException" );
+			} );
+
+			it( "interrupts admitted children without closing the Scope or its admission", () => {
+				var activeScope = new Scope();
+				var started = new AtomicInteger( 0 );
+				var pending = futureNew();
+				var program = Effect::fromBoxFuture( () => {
+					started.incrementAndGet();
+					return pending;
+				} );
+				var child = activeScope.forkChild( () => Effect::runFork( program ) );
+				try {
+					AsyncTestSupport::awaitCondition( () => started.get() == 1 );
+
+					expect( activeScope.interruptChildren() ).toBe( activeScope );
+
+					expect( AsyncTestSupport::awaitTermination( child ).cause().kind() ).toBe( "Interrupt" );
+					expect( activeScope.isClosed() ).toBeFalse();
+					var later = activeScope.forkChild( () => Effect::runFork( Effect::succeed( "admitted" ) ) );
+					expect( AsyncTestSupport::awaitTermination( later ).value() ).toBe( "admitted" );
+				} finally {
+					pending.cancel( true );
+					activeScope.shutdownChildren();
+				}
 			} );
 
 			it( "runs ensuring finalizers for success, expected failure, and defects", () => {
@@ -260,29 +285,30 @@ class extends="testbox.system.BaseSpec" {
 				expect( releaseSawFinished.get() ).toBeTrue();
 			} );
 
-			it( "observes cancellation after synchronous user work and unwinds root resources", () => {
-				var started = new AtomicBoolean( false );
-				var continued = new AtomicBoolean( false );
-				var releases = new AtomicInteger( 0 );
-				var program = Effect::acquireRelease(
-					Effect::succeed( "resource" ),
-					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
-				).flatMap( ( ignored ) => Effect::sync( () => {
-					started.set( true );
-					sleep( 100 );
-					return null;
-				} ) ).flatMap( ( ignored ) => Effect::sync( () => continued.set( true ) ) );
-				var fiber = Effect::runFork( program );
+			it( "interrupts unfinished child Fibers when their parent scope closes", () => {
+				var childFiber = null;
+				var child = Effect::fromBoxFuture( () => futureNew( () => {
+					sleep( 500 );
+					return "late";
+				} ) );
+				var parent = child.fork().flatMap( ( forkedFiber ) => Effect::sync( () => {
+					childFiber = forkedFiber;
+					return "parent";
+				} ) );
 
-				AsyncTestSupport::awaitCondition( () => started.get() );
-				fiber.interrupt();
-				var interruptedExit = fiber.await();
-				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
+				expect( Effect::runSync( parent ) ).toBe( "parent" );
+				var childExit = childFiber.await();
 
-				expect( interruptedExit.isFailure() ).toBeTrue();
-				expect( interruptedExit.cause().kind() ).toBe( "Interrupt" );
-				expect( continued.get() ).toBeFalse();
-				expect( releases.get() ).toBe( 1 );
+				expect( childExit.isFailure() ).toBeTrue();
+				expect( childExit.cause().kind() ).toBe( "Interrupt" );
+			} );
+
+			it( "retains failed release from an unjoined child at parent shutdown", () => {
+				var ready = Deferred::make();
+				var childProgram = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
+					.ensuring( Effect::fail( "child-release" ) );
+				var outcome = Effect::runSyncExit( childProgram.fork().flatMap( () => ready.await() ) );
+				expect( outcome.cause().failures() ).toBe( [ "child-release" ] );
 			} );
 
 		} );

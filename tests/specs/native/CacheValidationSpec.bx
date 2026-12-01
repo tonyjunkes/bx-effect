@@ -23,7 +23,9 @@ class extends="testbox.system.BaseSpec" {
 					expect( Effect::runSync( program ) ).toBe( 1 );
 					expect( loads.get() ).toBe( 1 );
 					expect( provider.getCachedObjectMetadata( cacheKey ).timeout ).toBe( 60 );
-				} finally { provider.clear( cacheKey ); }
+				} finally {
+					provider.clear( cacheKey );
+				}
 			} );
 
 			it( "lets native expiration trigger a fresh load", () => {
@@ -36,7 +38,9 @@ class extends="testbox.system.BaseSpec" {
 					expect( Effect::runSync( program ) ).toBe( 1 );
 					AsyncTestSupport::awaitCondition( () => provider.get( cacheKey ).isEmpty(), 5000 );
 					expect( Effect::runSync( program ) ).toBe( 2 );
-				} finally { provider.clear( cacheKey ); }
+				} finally {
+					provider.clear( cacheKey );
+				}
 			} );
 
 			it( "delegates concurrent miss coordination to the native provider", () => {
@@ -61,11 +65,16 @@ class extends="testbox.system.BaseSpec" {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
 					AsyncTestSupport::awaitCondition( () => cacheWorkersWaiting( workers ), 3000 );
 					proceed.countDown();
-					var outcome = rootFiber.terminationFuture().get( 5000 );
+					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
 					expect( outcome.value().len() ).toBe( 2 );
 					for ( var value in outcome.value() ) { expect( value ).toBe( "loaded" ); }
 					expect( loads.get() ).toBe( 1 );
-				} finally { proceed.countDown(); rootFiber.interrupt(); rootFiber.terminationFuture().get( 5000 ); provider.clear( cacheKey ); }
+				} finally {
+					proceed.countDown();
+					rootFiber.interrupt();
+					AsyncTestSupport::awaitTermination( rootFiber );
+					provider.clear( cacheKey );
+				}
 			} );
 
 			it( "preserves loader defects and missing service wiring defects", () => {
@@ -80,7 +89,9 @@ class extends="testbox.system.BaseSpec" {
 					var missing = Effect::runSyncExit( program );
 					expect( missing.cause().kind() ).toBe( "Die" );
 					expect( missing.cause().defect().type ).toBe( "bxeffect.context.MissingServiceException" );
-				} finally { provider.clear( cacheKey ); }
+				} finally {
+					provider.clear( cacheKey );
+				}
 			} );
 
 			it( "turns missing and invalid native input checks into expected tagged errors", () => {

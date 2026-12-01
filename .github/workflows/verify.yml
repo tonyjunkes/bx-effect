@@ -1,0 +1,82 @@
+name: Verify BoxLang matrix
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: BoxLang ${{ matrix.boxlang-version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        boxlang-version:
+          - '1.18.0'
+          - latest
+          - snapshot
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up BoxLang
+        uses: ortus-boxlang/setup-boxlang@2be71fb3bf4df3caa99065b17a55e1706571dca4 # 1.6.0
+        with:
+          version: ${{ matrix.boxlang-version }}
+          with-commandbox: true
+
+      - name: Install development dependencies
+        run: box install
+
+      - name: Prepare native framework dependencies
+        run: boxlang --bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/PrepareFrameworks.bx
+
+      - name: Verify release automation
+        if: matrix.boxlang-version == 'latest'
+        run: bash tests/ci/release-workflow-test.sh
+
+      - name: Verify ColdBox HTTP integration
+        if: matrix.boxlang-version == 'latest'
+        run: boxlang --bx-home .boxlang/framework-runner --bx-config tests/boxlang.json tests/RunFrameworks.bx
+
+      - name: Run TestBox
+        run: |
+          boxlang --bx-home .boxlang/test --bx-config tests/boxlang.json testbox/system/runners/BoxLangRunner.bx \
+            --directory=tests.specs --stream --write-report=true --write-json-report=true \
+            --reportpath="$RUNNER_TEMP/tests" --properties-summary=false --stacktrace=short
+          # The runner can exit zero even when specs fail; inspect the actual totals.
+          jq -e '.totalFail == 0 and .totalError == 0 and .totalPass > 0' "$RUNNER_TEMP/tests/report.json"
+
+      - name: Verify module setting override
+        run: |
+          boxlang --bx-home .boxlang/test --bx-config tests/boxlang.executor-override.json testbox/system/runners/BoxLangRunner.bx \
+            --directory=tests.specs.module --stream --write-report=true --write-json-report=true \
+            --reportpath="$RUNNER_TEMP/override" --properties-summary=false --stacktrace=short
+          jq -e '.totalFail == 0 and .totalError == 0 and .totalPass > 0' "$RUNNER_TEMP/override/report.json"
+
+      - name: Inspect package metadata
+        if: matrix.boxlang-version == 'latest'
+        run: box package show
+
+      - name: Verify installed consumer
+        if: matrix.boxlang-version == 'latest'
+        run: |
+          package_dir="$RUNNER_TEMP/bx-effect-package"
+          consumer_dir="$RUNNER_TEMP/bx-effect-consumer"
+          mkdir -p "$package_dir" "$consumer_dir"
+          cp -R models "$package_dir/"
+          cp box.json ModuleConfig.bx "$package_dir/"
+          cp tests/consumer/Smoke.bxm tests/consumer/boxlang.json "$consumer_dir/"
+          cd "$consumer_dir"
+          box install ID="$package_dir" directory=boxlang_modules production=true save=false
+          boxlang --bx-home "$consumer_dir/.boxlang" --bx-config boxlang.json Smoke.bxm

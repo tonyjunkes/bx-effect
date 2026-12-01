@@ -1,0 +1,9 @@
+/** Carries both an effectError annotation and an explicit _tag; the explicit _tag must win tag resolution. */
+@effectError( "AnnotatedFailure" )
+class {
+
+	function init() {
+		this._tag = "ExplicitFailure";
+	}
+
+}

@@ -9,8 +9,8 @@ import models.effect.Effect@bxeffect;
 import models.effect.Stream@bxeffect;
 
 program = Stream::fromArray( users )
-	.filter( user -> user.active )
-	.mapEffect( user -> saveUser( user ) )
+	.filter( user => user.active )
+	.mapEffect( user => saveUser( user ) )
 	.take( 100 )
 	.runCollect();
 
@@ -27,14 +27,9 @@ Demand propagates through operators and resource/Context/recovery wrappers.
 inspect its first rejected value, then stops. `grouped(10).take(1)` requests
 only the first ten inputs, and `flatMap` opens one inner Stream at a time.
 An effectful consumer failure stops further upstream transformations.
-
-**Compatibility note:** earlier 1.1.0 array Streams transformed an entire
-source batch before applying downstream limits. Unrequested callbacks, failures,
-and defects now remain unevaluated. Side effects around `flatMap` interleave
-with inner consumption rather than all outer mappings running first. Array
-structure is still snapshotted when `fromArray` is constructed, and each run
-has its own position. Full collection/folding may still process arrays in batches;
-batch size is private and should not be used as an application contract.
+`fromArray` snapshots the array structure when it is constructed, and each run
+has its own position. Full collection and folding may process arrays in batches;
+the batch size is private and not an application contract.
 
 ## Stateful and resource-backed sources
 
@@ -42,10 +37,10 @@ batch size is private and should not be used as an application contract.
 Attempt to finish or present `{ value, state }` to continue:
 
 ```boxlang
-pages = Stream::unfoldEffect( 1, page ->
+pages = Stream::unfoldEffect( 1, page =>
 	page > 5
 		? Effect::succeed( attempt() )
-		: fetchPage( page ).map( response -> attempt( {
+		: fetchPage( page ).map( response => attempt( {
 			value : response,
 			state : page + 1
 		} ) )
