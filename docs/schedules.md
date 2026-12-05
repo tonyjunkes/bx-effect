@@ -9,9 +9,27 @@ polling.repeat( Schedule::spaced( 1, "seconds" ) );
 request.timeout( 5, "seconds" );
 ```
 
+`retry` follows the [typed recovery rule](error-model.md#typed-recovery): it
+retries only a Cause that typed recovery would handle, so defects and retained
+cleanup failures propagate unchanged. `repeat` continues after success and
+returns the final successful value; any failure stops it. Both accept a
+Schedule or the shorthand `{ times: n }`, which means `Schedule::recurs( n )`.
+
 Available constructors are `recurs`, `spaced`, `fixed`, `exponential`, `during`,
-and `cron`. Schedules can be composed with `and`, `or`, `whileInput`, `untilInput`,
-`maxDelay`, `upTo`, `addDelay`, and `jittered`:
+and `cron`. `spaced( duration )` waits the full duration **after an execution
+completes**. `fixed( duration )` targets recurrence start times at a fixed
+interval. When an execution overruns its next target, the next iteration begins
+without an additional delay and missed iterations are not replayed; that
+restart becomes the new interval anchor. With a 10 ms interval and a first
+execution finishing at 35 ms, starts are 0, 35, then 45 ms when subsequent work
+is instantaneous, rather than several starts at 35 ms.
+
+Schedules can be composed with `and`, `or`, `whileInput`, `untilInput`,
+`maxDelay`, `upTo`, `addDelay`, and `jittered`. `and` continues while both
+policies continue and waits the longer delay; `or` continues while either does
+and waits the shorter delay among those continuing. `whileInput` and
+`untilInput` test the latest expected error for `retry`, or the latest success
+value for `repeat`:
 
 ```boxlang
 policy = Schedule::exponential( 100 )
@@ -32,18 +50,18 @@ retried = Effect::scoped( oneAttempt ).retry( policy );
 
 This allows at most five retries after the initial attempt. `maxDelay` caps
 each computed wait, not the execution time or total elapsed retry budget; use
-[`upTo`](#total-time-budgets) for that. It
-accepts the same units as the constructors and returns a new policy without
-changing its source. A zero cap removes waits while retaining the underlying
-continuation decision. Wrapping each attempt in `scoped` releases that attempt's
-resources before its retry wait; wrapping the entire retry instead retains them
-until the complete retry program finishes.
+[`upTo`](#total-time-budgets) for that. It accepts the same units as the
+constructors and returns a new policy without changing its source. A zero cap
+removes waits while retaining the underlying continuation decision. Wrapping
+each attempt in `scoped` releases that attempt's resources before its retry
+wait; wrapping the entire retry instead retains them until the complete retry
+program finishes.
 
 Modifiers apply in composition order. Put `maxDelay` after `jittered`, `and`,
 or `or` when the cap must include their computed delays. A later modifier can
-increase a previously capped wait. When a fixed schedule's wait is shortened,
-its next timing anchor becomes the actual capped start target; an uncapped wait
-or immediate overrun restart retains the normal fixed-schedule anchor.
+increase a previously capped wait. When a `fixed` schedule's wait is shortened,
+its next interval is measured from the capped start; an uncapped wait or an
+overrun restart keeps the normal fixed anchor.
 
 ## Total-time budgets
 
@@ -94,11 +112,10 @@ decision = Schedule::during( 100 ).next( 0, null, 0, 120, 0 );
 ## Cron-aligned waits
 
 `Schedule::cron( expression, timezone )` waits until the next fire time of a cron
-expression. It wraps BoxLang's native `CronExpression` (available on the 1.18.0
-minimum runtime), so it accepts the five-field Unix and six-field Quartz forms the
-native Scheduler accepts, and BX Effect contains no cron parser of its own. The
-optional `timezone` is a Java zone name such as `America/New_York`; it defaults to
-the system timezone.
+expression. It wraps BoxLang's native `CronExpression`, so it accepts the
+five-field Unix and six-field Quartz forms the native Scheduler accepts. The
+optional `timezone` is a Java zone name such as `America/New_York`; it defaults
+to the system timezone.
 
 **The BoxLang Scheduler still owns recurring jobs.** `cron` only computes a delay
 for a retry or repeat inside one run. It registers no task, persists nothing, and
@@ -151,9 +168,8 @@ decision = hourly.next( 0, null, 0, 20 * 60000 );
 `addDelay( fn )` adds `fn( recurrence, value )` milliseconds to each delay. A
 negative result shortens the wait, but the total never drops below zero, and the
 continuation decision is unchanged. A callback returning a non-number is a defect
-reported as `bxeffect.InvalidScheduleException`. For a fixed Schedule whose wait
-changes, the next timing anchor becomes the actual start target, as with
-`maxDelay`.
+reported as `bxeffect.InvalidScheduleException`. A `fixed` Schedule whose wait
+changes measures its next interval from the adjusted start, as with `maxDelay`.
 
 The motivating case is honoring a server's `Retry-After`. Derive the extra wait
 from the expected error value, which for `retry` is the failure itself:
@@ -177,17 +193,14 @@ cap, while `maxDelay` after `addDelay` caps the sum. See the
 [Retry-After recipe](native-integrations.md#honoring-retry-after) for the full
 HTTP flow.
 
-`retry` follows the [typed recovery rule](error-model.md#typed-recovery): it
-retries the first primary expected failure, including one alongside an
-interruption, and never a Cause with a defect or a retained cleanup failure;
-defects remain defects. `repeat`
-continues after success and returns the final successful value. `timeout` fails
-with `{ _tag: "TimeoutError", duration, unit }` and requests interruption for
-the losing fiber. Delays use the runtime Clock; the default live Clock delegates
-to BoxFuture's native delayed executor.
+## Timeouts
 
-`timeout` is a first-completion race (`raceFirst`) of the source against the
-delay. `timeoutOption( duration, unit )` is the same race, but reports the deadline as
+`timeout( duration, unit )` is a first-completion race (`raceFirst`) of the
+source against a Clock delay. When the delay wins it fails with
+`{ _tag: "TimeoutError", duration, unit }` and requests interruption of the
+source.
+
+`timeoutOption( duration, unit )` is the same race, but reports the deadline as
 absence instead of a `TimeoutError`: the Effect succeeds with a present native
 `Attempt` when the source completes first and an empty `Attempt` when the delay
 wins. Source failures and defects keep their own channels, so an expected error
@@ -222,8 +235,8 @@ The slow panel is simply absent past its deadline and the page renders without
 it. Past the deadline the pending native future is cancelled, which is
 interruption, so the outcome is an empty `Attempt` rather than a transport
 error. BoxFuture's `completeOnTimeout` supplies a fallback value but neither
-interrupts the Effect nor runs its finalizers; `timeoutOption` builds on
-`timeout` and awaits them.
+interrupts the Effect nor runs its finalizers; `timeoutOption` interrupts the
+source and awaits them.
 
 Timeouts are **cooperative**. The runtime interrupts and awaits the losing
 Fiber, including its finalizers, before returning. Synchronous user code that
@@ -232,22 +245,18 @@ the configured duration. A timeout does not abandon resources or forcibly stop
 arbitrary code. Configure native HTTP/client/database deadlines as well when
 the underlying operation needs its own limit.
 
-Live `Clock.now()` measures monotonic milliseconds using `System.nanoTime()`,
-anchored to wall time when that Clock instance is created. Wall-clock adjustments
-do not change recurrence delays. It is an elapsed-time clock, not an authoritative
-timestamp source; use native BoxLang date/time APIs for calendar timestamps.
+## Clock and deterministic tests
 
-`spaced( duration )` waits the full duration **after an execution completes**.
-`fixed( duration )` targets recurrence start times at a fixed interval. When an
-execution overruns its next target, the next iteration begins without an
-additional delay; it does not attempt to run missed iterations. Both behaviors
-use the runtime Clock, so `TestClock` can prove their timing without wall-clock
-waiting. The immediate restart becomes the new interval anchor: with a 10 ms
-interval and first execution finishing at 35 ms, starts are 0, 35, then 45 ms
-when subsequent work is instantaneous, rather than several starts at 35 ms.
+Delays use the runtime Clock; the default live Clock delegates to BoxFuture's
+native delayed executor. Live `Clock.now()` measures monotonic milliseconds
+using `System.nanoTime()`, anchored to wall time when that Clock instance is
+created, so wall-clock adjustments do not change recurrence delays. It is an
+elapsed-time clock, not an authoritative timestamp source; use native BoxLang
+date/time APIs for calendar timestamps.
 
 For deterministic TestBox coverage, supply a `TestClock` when constructing a
-runtime and advance it explicitly:
+runtime and advance it explicitly. Every Schedule, `sleep`, and `timeout` then
+runs on simulated time without wall-clock waiting:
 
 ```boxlang
 import models.effect.EffectRuntime@bxeffect;
@@ -261,9 +270,9 @@ clock.advance( 5, "seconds" );
 fiber.join();
 ```
 
-`TestClock` is published deterministic test support for downstream module
-consumers. It does not depend on TestBox, replace BoxLang Scheduled Tasks, or
+`TestClock` is published test support for applications and modules that use BX
+Effect. It does not depend on TestBox, replace BoxLang Scheduled Tasks, or
 create an application scheduler.
 
-A zero-duration TestClock sleep returns an already completed native BoxFuture.
-Count-only recurrence therefore needs no explicit clock advancement.
+A zero-duration TestClock sleep completes immediately, so count-only recurrence
+needs no explicit clock advancement.

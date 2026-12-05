@@ -25,10 +25,9 @@ retained leaves report `isCleanup()`; see [error model](error-model.md#inspectin
 
 Use `onInterrupt( cleanup )` when work is needed only for cancellation, such as
 logging a client disconnect or application reinit that stopped a long report.
-It is `onExit` that checks `cause().isInterrupted()`, so the cleanup runs for a
-Cause containing an interruption and is skipped for success, expected failure,
-and defects. It keeps `onExit` ordering and retains a failing cleanup after the
-interruption in the same way:
+The cleanup runs when the Cause contains an interruption and is skipped for
+success, expected failure, and defects. Ordering and retention of a failing
+cleanup match `onExit`:
 
 ```boxlang
 report = buildReport( reportId )
@@ -57,6 +56,13 @@ Interruption remains cooperative; slow child work or cleanup can extend the
 lifetime. Cleanup failures replace success or follow the body's Cause in
 sequence, and outer `catchCause` can recover the complete failure.
 
+The run's root Scope closes the same way when the run ends. Once a Scope begins
+closing, it rejects newly registered finalizers and child Fibers, so late work
+cannot escape the lifetime that owns its cleanup or use a resource after its
+release. Cleanup failures of children that are interrupted at shutdown, or that
+lose a race, are retained in the same way; see
+[racing and fallbacks](concurrency.md#racing-and-fallbacks).
+
 Nested scopes close from the inside out. Resources and children already owned
 by an outer Scope keep their outer lifetime; inherited Context bindings remain
 available. Return computed values from a local Scope: a resource acquired
@@ -66,8 +72,8 @@ are released when it exits; see [services and Layers](services-and-layers.md) fo
 
 Use `Effect::acquireUseRelease(acquire, use, release)` for a shorter lifetime,
 such as one connection per batch item. Release runs before the following Effect
-or outer recovery, rather than waiting for the root Scope to end. Its callback
-receives `(resource, useExit)`; failed acquisition never calls use or release.
+or outer recovery, rather than waiting for the root Scope to end. The release
+callback receives `(resource, useExit)`; failed acquisition never calls use or release.
 The acquisition handoff and cleanup failure rules above also apply here.
 
 ```boxlang
@@ -77,19 +83,6 @@ saved = Effect::acquireUseRelease(
 	( db, useExit ) => Effect::sync( () => db.close() )
 );
 ```
-
-Races, fail-fast collections, and root shutdown retain terminal child cleanup
-failures. Cleanup can turn a winning success into failure, or append to the
-primary Cause. Ordinary losing business errors and interruption alone are not
-added to the winner. Explicit recovery inside a child, or around the aggregate
-Effect, handles that cleanup failure normally without adding it again at shutdown.
-
-`Layer::scoped` uses the same Scope mechanism for resource-producing services.
-At a root boundary, the runtime first stops child-Fiber admission, interrupts
-and awaits every admitted child, and then begins Scope cleanup. Once cleanup
-begins, the Scope rejects newly registered finalizers and child Fibers. This
-prevents late work from escaping the lifetime that owns its cleanup or using a
-resource after its release.
 
 ## Forking into an outer Scope
 
@@ -132,10 +125,11 @@ Scope's own level, never those of a provide or nested region inside it, since
 the child can outlive them; a later provide in the child builds its own copy.
 A target Scope from another run shares no builds.
 
-Native `futureNew` and `runAsync` workers have no owner or shutdown order, and
-`acquireRelease` and `Effect::scoped` order native finalizers but not Fibers.
-Recurring background jobs belong in the BoxLang Scheduler; see
-[native integrations](native-integrations.md).
+Work started with native `futureNew` or `runAsync` has no owner: no Scope
+interrupts or awaits it before running finalizers, so use `fork` or `forkIn`
+for background work that uses a scoped resource. Recurring background jobs
+belong in the BoxLang Scheduler; see
+[scheduled tasks](native-integrations.md#scheduled-tasks).
 
 ## The Scope class
 

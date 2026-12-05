@@ -10,23 +10,9 @@ application; they are not additional module classes or runtime dependencies.
 
 ## Logging observer
 
-Use the optional adapter with an existing logger object or named BoxLang logger:
-
-```boxlang
-import models.effect.EffectRuntime@bxeffect;
-import models.effect.observability.LoggingObserver@bxeffect;
-
-runtime = new EffectRuntime( {
-	observer : LoggingObserver::make( "application", {
-		"defect:unhandled" : "error",
-		"retry:scheduled" : "debug"
-	} )
-} );
-```
-
-The adapter configures no logger, appender, encoder, or interceptor and never
-throws into the runtime. See BoxLang's [logging configuration](https://boxlang.ortusbooks.com/getting-started/configuration/logging)
-for logger ownership.
+To write runtime diagnostics to an existing BoxLang logger, pass
+`LoggingObserver` as the runtime observer; see the
+[native logger adapter](observability.md#native-logger-adapter).
 
 ## BoxCache
 
@@ -96,7 +82,7 @@ validatedEmail = Effect::suspend( () =>
 accepted = validatedEmail.catchTag( "InvalidEmail", error => handleInvalidEmail( error ) );
 ```
 
-Validation runs at the runtime boundary. A validation failure is an expected
+Validation runs when the Effect runs. A validation failure is an expected
 `Fail`; exceptions thrown by subsequent mapping or application code remain
 defects. The [user-input recipe](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/UserValidation.bx)
 checks payload shape, required email, and whole-number age using native APIs,
@@ -250,15 +236,15 @@ Nested synchronous Effect work can use the surrounding native transaction.
 `transactionRollback()` explicitly before leaving the block. Returning an `Exit`
 or a failed Effect description by itself does not tell JDBC to roll back.
 
-In BoxLang 1.18.0, joined async Effect work uses a native thread context with its
-own connection manager. An async query can therefore commit independently of
-the caller's rollback. Keep transaction work
-sequential within its synchronous native block. For partial rollback,
-use an explicit native savepoint; implicit nested-block behavior depends on
-native runtime configuration and version.
+Async Effect work, such as a forked Fiber or a concurrent `all`, runs on
+another thread with its own connection manager, so its queries are outside the
+caller's transaction and can commit independently of a rollback. Keep
+transaction work sequential within its synchronous native block. For partial
+rollback, use an explicit native savepoint; implicit nested-block behavior
+depends on native runtime configuration.
 
 Effect interruption and timeout are cooperative. Non-cooperative synchronous
-transaction work can commit before the interpreter observes its pending
+transaction work can commit before the runtime observes its pending
 interruption. An interrupted Exit alone therefore does not prove rollback.
 Use native query/client deadlines and an explicit transaction failure path when
 the operation requires database abort semantics. BX Effect owns no connection
@@ -275,9 +261,9 @@ map( "BXEffectRuntime" ).toValue( managedRuntime );
 ```
 
 The runnable [binder](https://github.com/tonyjunkes/bx-effect/blob/main/examples/wirebox/config/EffectBinder.bx)
-creates one lazy `ManagedRuntime` per injector. Its complete application Layer
-resolves the WireBox singleton on the first runtime run, including a run whose
-program fails validation; creating or resolving the runtime itself builds no services:
+creates one lazy `ManagedRuntime` per injector. Its application Layer
+resolves the WireBox singleton on the first runtime run; creating or resolving
+the runtime itself builds no services:
 
 ```boxlang
 var container = getInjector();
@@ -325,7 +311,8 @@ other failures reach ColdBox's error handling. Configure
 the example generates a random password. See the framework's
 [interceptor documentation](https://coldbox.ortusbooks.com/the-basics/interceptors).
 
-From this checkout after `box install`, run the standalone example with:
+From this checkout, after `box install` and `box run-script test:prepare`,
+run the standalone example with:
 
 ```bash
 box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json examples/wirebox/index.bxs
@@ -341,10 +328,10 @@ Visit `/examples/coldbox/index.bxm?name=Ada`. These are checkout commands; when
 copying the recipes into an application, install its own BX Effect and framework
 dependencies and adjust the example class paths and application mapping.
 The handler writes JSON through native BoxLang `header` and `content` components
-and calls `event.noRender()`. This avoids ColdBox 8.3's compiled `cfcontent()`
-renderer call, which is unresolved in the tested native MiniServer distribution.
-No CFML compatibility module is required. Keep native full null support if an
-application independently enables compatibility settings.
+and calls `event.noRender()` instead of using ColdBox's renderer, whose
+`cfcontent()` call does not resolve on the native MiniServer without a CFML
+compatibility module. Keep native full null support if an application
+independently enables compatibility settings.
 
 ## Scheduled tasks
 

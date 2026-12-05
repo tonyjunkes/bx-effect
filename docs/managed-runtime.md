@@ -32,13 +32,13 @@ try {
 }
 ```
 
-Construction is lazy: the Layer starts on the first run. Concurrent first runs
-share one build, and later runs reuse its private Context. Each run forks the
-application memo, so a run that provides the application Layer, or one of its
-merged Layers, reuses the application build instead of rebuilding it. A failed build closes
-partial acquisitions and a later run retries. Each run still owns a separate
-Scope, so request-local `acquireRelease`, finalizers, and child Fibers finish
-without closing application services.
+Construction is lazy: the Layer is built on the first run. Concurrent first
+runs share one build, and later runs reuse it. A run that provides the
+application Layer, or one of its merged Layers, reuses the application build
+instead of rebuilding it (see [Layer sharing](services-and-layers.md#layer-sharing)).
+A failed build closes partial acquisitions and a later run retries. Each run
+still owns a separate Scope, so request-local `acquireRelease`, finalizers, and
+child Fibers finish without closing application services.
 
 ManagedRuntime does not make a supplied service thread-safe. Share a native
 datasource name or application-owned thread-safe pool/client, and acquire a
@@ -54,21 +54,20 @@ Exit. Once closing begins, new runs do not execute user work and fail with the
 tagged expected error `ManagedRuntimeClosed`. Close requests interruption of
 active runs, waits for their Scope cleanup, then releases managed Layer
 resources once in LIFO order. Concurrent close calls share one completion.
-Failed cleanup from runs interrupted by close is retained before managed-service
-cleanup in the closing Exit. Completed runs already removed before close keep
-their own outcomes; close does not replay their business errors.
-The observer sees `scope:closing`, `scope:closed`, then `runtime:completed` for
-the managed close outcome; observer failures remain diagnostic-only.
+Failed cleanup from runs interrupted by close is retained, marked as cleanup,
+before managed-service cleanup in the closing Exit, as are release failures
+from an application Layer build that close interrupted. Runs that completed
+before close keep their own outcomes; close does not replay their business
+errors. An [observer](observability.md) sees `scope:closing`, `scope:closed`,
+then `runtime:completed` for the close outcome.
 
-Interruption is still best effort for arbitrary code. If user code ignores
+Interruption is best effort for arbitrary code. If user code ignores
 interruption, close waits rather than releasing a service that code may still
 use.
 
 `closeFuture()` returns a cancellation-isolated view of the shared shutdown.
 Cancelling one caller's view does not cancel shutdown or another caller's wait.
 Use `close()` or another `closeFuture()` view to await the final cleanup outcome.
-Release failures from a partially built application Layer are retained when
-closing overlaps its interrupted acquisition.
 
 ## Application-lived background work
 
@@ -83,17 +82,11 @@ finish before the services it uses are released.
 Two calls give that ownership. `runtime.runFork( program )` starts a consumer
 from outside any run. A program already running inside a run, such as a startup
 program that must do some work first, starts one with `program.forkDetach()`.
-A detached Fiber is not owned by the Scope of the run that forked it. It joins
-the same active runs that `runFork` registers, and `close()` and `closeFuture()`
-handle both the same way:
-
-1. Close stops admitting work.
-2. It interrupts every active run and detached Fiber, and waits for each to finish.
-3. It releases the managed services once.
-
-Cleanup failures from detached Fibers are kept, marked as cleanup, ahead of
-managed-service cleanup in the closing Exit. Detaching while the runtime is
-closing or closed yields an already-interrupted Fiber without running it.
+A detached Fiber is not owned by the Scope of the run that forked it. It
+registers as an active run, exactly like `runFork`, so
+[close](#closing) interrupts and awaits it, retaining its cleanup failures,
+before releasing the managed services. Detaching while the runtime is closing
+or closed yields an already-interrupted Fiber without running it.
 
 For example, an outbox consumer starts when an application module loads. It
 must stop before the datasource Layer is released on unload or reinit, so no
@@ -179,15 +172,13 @@ function onApplicationEnd( applicationScope ) {
 }
 ```
 
-Do not place the managed Context or Layer memo in application scope. Store only
-the runtime instance so its state and services remain encapsulated.
-
 Build request programs in the request that will run them. The complete
 [Application.bx](https://github.com/tonyjunkes/bx-effect/blob/main/examples/application/Application.bx)
 and [request example](https://github.com/tonyjunkes/bx-effect/blob/main/examples/application/index.bxs)
 show native startup, repeated requests, logging observation, and application-end
-cleanup. The native cache provider is supplied as an externally owned service;
-closing the ManagedRuntime finalizes its work without shutting that provider down.
+cleanup. The native cache provider is bound with `Layer::effect`, not
+`Layer::scoped`, so closing the runtime finishes its work without shutting the
+provider down.
 
 For WireBox-owned services, the [framework recipes](native-integrations.md#wirebox-and-coldbox)
 map one runtime explicitly and close it before injector or ColdBox service teardown,

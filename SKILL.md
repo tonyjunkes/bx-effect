@@ -25,22 +25,13 @@ program = Effect::sync( () => 21 ).map( value => value * 2 );
 println( Effect::runSync( program ) ); // 42
 ```
 
-BX Effect has its own API; TypeScript Effect code does not run as-is. Names it
-shares with Effect 4 mean the same thing: `race` and `raceAll` take the first
-success, `raceFirst` the first completion, `firstSuccessOf` tries alternatives
-in order, `all` is sequential by default, typed recovery handles the first
-expected failure, and each `provide` forks the Layer memo. The deliberate
-differences:
+## Composition and native facilities
 
-- There is no `Effect.gen`; chain with `map`, `flatMap` and `tap`.
-- Native `Attempt` replaces `Option`.
-- `catchAll` keeps its name, because `catch` is a BoxLang keyword.
-- The Cause stays a tree, and typed recovery never discards a failure retained
-  from cleanup.
-- Native BoxLang facilities run inside Effects in place of Effect modules:
-  `isValid` for Schema, BoxCache for Cache, a JDBC datasource for Pool,
-  `getSystemSetting` for Config, and the Scheduler for cron jobs. The module adds
-  execution and ownership around them.
+Chain with `map`, `flatMap` and `tap`, and use native `Attempt` for absence.
+Run native BoxLang facilities inside Effects rather than looking for module
+equivalents: `isValid` for validation, BoxCache for caching, a JDBC datasource
+for pooling, `getSystemSetting` for configuration, and the Scheduler for cron
+jobs. The module adds execution and ownership around them.
 
 ## Build lazily, run at the boundary
 
@@ -111,7 +102,7 @@ Attempt cannot hold null, so a null success or a service bound to null reads as
 empty; use `timeout(duration).catchTag("TimeoutError", handler)` when a null
 success matters.
 
-`cause.reasons()` lists the `Fail`, `Die`, and `Interrupt` leaves in order, and a
+`failureCause.reasons()` lists the `Fail`, `Die`, and `Interrupt` leaves in order, and a
 leaf's `isCleanup()` separates a retained cleanup failure from the primary one.
 
 For native async APIs, choose `tryBoxFuture` when errors should reach `catchTag`
@@ -224,7 +215,6 @@ println( arrayToList( Effect::runFuture( program ).get() ) ); // 2,4,6
 no child Fibers; set `concurrency` (an integer or `"unbounded"`) to run branches
 in parallel. Both default to fail-fast. Explicit `accumulate` waits for all
 branches and combines Causes in input order. Set a concurrency limit for I/O.
-Use `fromBoxFuture(() => nativeAsyncCall())` to keep future creation lazy.
 
 - `race` (alias `raceAll`) resolves with the first success and fails only when
   every contender fails; `raceFirst` resolves with the first completion. Both
@@ -313,7 +303,7 @@ is the supported surface; `models.effect.internal` and cross-class interpreter
 methods are private implementation details. For version-specific behavior, use
 the corresponding release tag instead of `main` in these documentation URLs.
 
-- [Coming from Effect](https://github.com/tonyjunkes/bx-effect/blob/main/docs/coming-from-effect.md) and [migrating from 1.x](https://github.com/tonyjunkes/bx-effect/blob/main/docs/migrating-to-2.0.md): shared names, intentional differences, and upgrade steps.
+- [Migrating from 1.x](https://github.com/tonyjunkes/bx-effect/blob/main/docs/migrating-to-2.0.md): upgrade steps.
 - [Error model](https://github.com/tonyjunkes/bx-effect/blob/main/docs/error-model.md): recovery and failure channels.
 - [Resources](https://github.com/tonyjunkes/bx-effect/blob/main/docs/resources.md) and [Layers](https://github.com/tonyjunkes/bx-effect/blob/main/docs/services-and-layers.md): provisioning placement and ownership.
 - [Concurrency](https://github.com/tonyjunkes/bx-effect/blob/main/docs/concurrency.md), [schedules](https://github.com/tonyjunkes/bx-effect/blob/main/docs/schedules.md), and [Streams](https://github.com/tonyjunkes/bx-effect/blob/main/docs/streams.md): advanced operators and coordination.

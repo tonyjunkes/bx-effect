@@ -6,19 +6,36 @@ values with a `Context` or a `Layer`.
 ```boxlang
 Database = ServiceTag::of( "app/Database" );
 
-DatabaseLive = Layer::effect(
-	Database,
-	Effect::sync( () => datasource.getConnection() )
-);
+DatabaseLive = Layer::scoped( Database, Effect::acquireRelease(
+	Effect::sync( () => datasource.getConnection() ),
+	( db ) => Effect::sync( () => db.close() )
+) );
 
 query = Effect::service( Database )
 	.map( db => db.query( "select 1" ) )
 	.provide( DatabaseLive );
 ```
 
-Contexts are immutable by contract: provisioning copies the service map and
-restores the surrounding context across success and failure. `Layer.merge`
-builds in declaration order, so a later Layer can consume an earlier service.
+Tags compare by their key using BoxLang's native key rules, so
+`ServiceTag::of( "app/Database" )` and `ServiceTag::of( "APP/DATABASE" )` name
+the same service. `key()` returns the spelling you supplied.
+
+Build Layers with:
+
+- `Layer::succeed( tag, value )` for a value you already have.
+- `Layer::effect( tag, effect )` for a service an Effect computes when the
+  Layer is built. The Effect can read services built by earlier Layers.
+- `Layer::scoped( tag, effect )` for a resource. It behaves like
+  `Layer::effect`; the Effect must register its own release with
+  `acquireRelease`, and the release runs when the owning provide exits.
+- `Layer::merge( [ ... ] )` to combine Layers. It is an ordered recipe, not a
+  declared dependency graph: Layers build in declaration order, so a later
+  Layer can consume, or override, an earlier service. BX Effect does not infer
+  dependencies or detect cycles in builder closures.
+
+`provide( context )` supplies ready-made bindings and `provideService( tag,
+service )` adds one. Contexts are immutable: provisioning copies the service
+map and restores the surrounding Context on every exit.
 
 ## Layer sharing
 
@@ -84,13 +101,13 @@ This is not a process-wide service cache. Independent runtime executions build
 independently. WireBox scopes and JDBC datasource pooling decide how long an
 object lives, but they aren't tied to an Effect Scope, a release order or
 finalizers. Use them for process-wide pooling, and use Layers for services whose
-release must follow a program's lifetime.
+release must follow a program's lifetime. To share one build across many runs,
+use a [ManagedRuntime](managed-runtime.md).
 
 `Effect::scoped(program)` starts a fresh local Scope and Layer memo. Provides
 inside it fork from that memo, and a later local Scope rebuilds the same Layer
-instance rather than reusing a released service. Closing restores the outer
-memo. Inherited services are available without rebuilding or transferring their
-ownership:
+instance rather than reusing a released service. Inherited services are
+available without rebuilding or transferring their ownership:
 
 ```boxlang
 localServices = Effect::scoped( work.provide( DatabaseLive ) );
@@ -102,19 +119,33 @@ that happens inside the local Scope; in the second, the provide encloses the
 local Scope, so the service stays alive across it. The same rule preserves
 application-owned services inherited from ManagedRuntime.
 
-Reused outputs are merged into each nested caller's own input Context, so an
-unrelated service from the enclosing caller cannot overwrite a nested caller's
-binding. A custom builder still returns a Context through `build(baseContext)`.
-Use immutable `Context.add` and `Context.merge` to produce bindings: explicit
-writes count as outputs even when their values equal an input binding. Unchanged
-inherited entries are not outputs. A reused dependency-dependent output keeps
-the value computed by the enclosing build; use `Layer::fresh` or separate Layer
-instances for separate builds.
+A reused build contributes only the services it wrote, merged into each nested
+caller's own Context, so a reused build never overwrites a binding the nested
+provide supplied itself. A reused service that depends on another service
+keeps the value computed by the enclosing build; use `Layer::fresh` or separate
+Layer instances when it must be recomputed.
 
-A missing service is a defect (`bxeffect.context.MissingServiceException`), because it indicates
-an unprovided application dependency. Its error detail includes the requested
-tag and a sorted list of tags available in that Context, which makes wiring
-mistakes diagnosable without inventing a Layer dependency graph.
+### Custom Layers
+
+`new Layer( builder )` accepts a builder that receives the input Context and
+returns an Effect producing the output Context. Produce it with immutable
+`Context.add` and `Context.merge`: an explicit write counts as an output for
+sharing even when its value equals an input binding, while unchanged inherited
+entries are not outputs.
+
+```boxlang
+Mailer = ServiceTag::of( "app/Mailer" );
+MailerLive = new Layer( ( baseContext ) => Effect::succeed(
+	baseContext.add( Mailer, smtpMailer )
+) );
+```
+
+## Missing and optional services
+
+A missing service is a defect (`bxeffect.context.MissingServiceException`),
+because it indicates an unprovided application dependency. The message names the
+requested tag and the tags available in that Context, and the exception's
+`extendedInfo` holds them as `requestedTag` and a sorted `availableTags` array.
 
 Use `Effect::serviceOption( tag )` for a service the program can run without. It
 succeeds with a native `Attempt`, present when the tag is bound in the current
@@ -136,10 +167,5 @@ handled = Effect::serviceOption( Metrics ).flatMap( metrics =>
 ```
 
 A Layer can provide the optional service in production while tests omit it. Use
-`Effect::service` when the dependency is required: WireBox also throws for an
-unmapped name, and the defect keeps its tag diagnostics.
-
-`Layer.merge` is intentionally an ordered recipe, not a declared dependency
-graph: later Layers can consume services from earlier ones. BX Effect does not
-attempt to infer dependency cycles from arbitrary builder closures. Graph
-diagnostics require an explicit future Layer-dependency API.
+`Effect::service` when the dependency is required, so a wiring mistake fails
+with the tag diagnostics above.

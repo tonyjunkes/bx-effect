@@ -4,11 +4,10 @@ All notable changes to BX Effect are documented here.
 
 ## 2.0.0 - 11-28-2026
 
-In BX Effect 2.0, names shared with Effect 4 behave as they do in Effect 4. Each
-1.x behaviour stays available under its Effect 4 name, and new capabilities
-complement BoxLang. Read the [migration guide](docs/migrating-to-2.0.md) before
-upgrading, and [Coming from Effect](docs/coming-from-effect.md) for the
-intentional differences and the reasons for them.
+BX Effect 2.0 changes typed recovery, racing, `all`'s default and Layer sharing,
+and adds capabilities that complement BoxLang. The 1.x `race`, `firstSuccessOf`
+and `all` behaviours stay available under other names. Read the
+[migration guide](docs/migrating-to-2.0.md) before upgrading.
 
 ### Breaking changes
 
@@ -76,8 +75,7 @@ intentional differences and the reasons for them.
 - `Effect.cached()`, a per-run memo that complements BoxCache: each run that
   uses it executes the source once.
 - A metrics observer example at `examples/observability/MetricsObserver.bx`.
-- The [Coming from Effect](docs/coming-from-effect.md) and
-  [migration](docs/migrating-to-2.0.md) guides. The public API inventory,
+- The [migration guide](docs/migrating-to-2.0.md). The public API inventory,
   guides, README and portable `SKILL.md` describe 2.0, and the doc-snippet check
   parses every fenced example.
 

@@ -1,16 +1,16 @@
 # Migrating from 1.x to 2.0
 
-BX Effect 2.0 is a major release. Five names that BX Effect shared with Effect 4
-now mean what they mean in Effect 4, and the 1.x behaviour of each stays
-available under its Effect 4 name. There are no shims that switch between old
-and new meanings: a name has one meaning in 2.0. Every other 1.x API keeps its
-name and behaviour, so code that uses only `sync`, `try`, `flatMap`, `forEach`,
-Streams, Scopes, `ManagedRuntime` and the other APIs not listed below needs no
-change.
+BX Effect 2.0 is a major release. Typed recovery, `race`, `firstSuccessOf`,
+`all`'s default and Layer sharing change behaviour. Three 1.x behaviours stay
+available under another name: the 1.x `race` is `raceFirst`, the 1.x
+`firstSuccessOf` is `race`, and the 1.x `all` is
+`all( ..., { concurrency: "unbounded" } )`. There are no compatibility
+switches: a name has one meaning in 2.0. Every other 1.x API keeps its name and
+behaviour, so code that uses only `sync`, `try`, `flatMap`, `forEach`, Streams,
+Scopes, `ManagedRuntime` and the other APIs not listed below needs no change.
 
-Read [Coming from Effect](coming-from-effect.md) for the reasons behind each
-change. Every snippet below is an excerpt: `validateName`, `loadOrders` and
-similar helpers stand for your own code.
+Every snippet below is an excerpt: `validateName`,
+`loadOrders` and similar helpers stand for your own code.
 
 ## Upgrade checklist
 
@@ -222,10 +222,9 @@ fiber.interrupt();
 ## Racing
 
 `race` and `raceAll` return the first **success**, `raceFirst` returns the first
-completion, and `firstSuccessOf` runs one alternative after another. In every
-case the losing contenders are interrupted and awaited, finalizers included, and
-a failed loser release is retained after the primary outcome with its cleanup
-mark.
+completion, and `firstSuccessOf` runs one alternative after another. The racing
+operators interrupt and await the losing contenders, finalizers included, and
+retain a failed loser release after the primary outcome with its cleanup mark.
 
 ### `race` returns the first success
 
@@ -262,8 +261,7 @@ firstToFinish = Effect::raceFirst( [
 
 Replace every 1.x `race` that relied on the first completion with `raceFirst`.
 It is the same operation, including loser interruption and awaiting. `raceAll`
-is the second Effect 4 name for the first-success race and behaves exactly like
-`race`.
+is an alias of `race`.
 
 ### `firstSuccessOf` runs sequentially
 
