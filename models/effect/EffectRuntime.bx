@@ -967,7 +967,7 @@ class {
 
 					case "BuildLayer":
 						try {
-							if ( structKeyExists( current.layer, "isFresh" ) && current.layer.isFresh() ) {
+							if ( current.layer.isFresh() ) {
 								// A fresh Layer bypasses every enclosing build, including its own.
 								continuations.addLast( {
 									kind : "RestoreMemo",

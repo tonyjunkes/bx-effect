@@ -1,7 +1,7 @@
 # Coming from Effect
 
-BX Effect is an Effect-inspired BoxLang module, and since 2.0 the names it shares
-with Effect 4 mean the same thing, so code and habits carry over. This guide lists
+BX Effect is an Effect-inspired BoxLang module. The names it shares with Effect 4
+mean the same thing, so code and habits carry over. This guide lists
 the names that match, the places where BX Effect deliberately differs, and what
 BoxLang already provides without the kernel. A feature is added only when it
 serves a concrete BoxLang workflow, and it builds on the native facility where
@@ -11,16 +11,15 @@ Upgrading from BX Effect 1.x? Use the [migration guide](migrating-to-2.0.md).
 
 ## Aligned names
 
-These names behave as in Effect 4. The 1.x behaviour of each changed name stays
-available under its Effect 4 name.
+These names behave as in Effect 4.
 
 | BX Effect | Behaviour | Details |
 | --- | --- | --- |
 | `Effect::race( effects )`, `Effect::raceAll( effects )` | The first **success** wins. The other contenders are interrupted and awaited, finalizers included. If every contender fails, the Cause is a parallel Cause of every failure in input order. The array shape generalises Effect's two-argument `race`. | [Racing and fallbacks](concurrency.md#racing-and-fallbacks) |
-| `Effect::raceFirst( effects )` | The first **completion**, success or failure, wins. This is the 1.x `race`. | [Racing and fallbacks](concurrency.md#racing-and-fallbacks) |
+| `Effect::raceFirst( effects )` | The first **completion**, success or failure, wins. | [Racing and fallbacks](concurrency.md#racing-and-fallbacks) |
 | `Effect::firstSuccessOf( effects )` | Prioritised fallbacks. Alternatives run one after another, later ones never run after a success, and when all fail the Cause is the last alternative's. | [Racing and fallbacks](concurrency.md#racing-and-fallbacks) |
 | `Effect::all( effects )` | Sequential by default (`concurrency: 1`), with no child Fibers. `concurrency: "unbounded"` or a number opts into parallel work. | [Concurrency](concurrency.md#async-execution-model) |
-| `catchAll`, `catchIf`, `catchTag`, `catchTags`, `orElse`, `tapError`, `retry` | Handle the first expected failure of a Cause that holds no defect. Accumulated failures and a failure next to an interruption are recoverable. `catchCause` handles complete Causes. | [Typed recovery](error-model.md#typed-recovery) |
+| `catchAll`, `catchIf`, `catchTag`, `catchTags`, `orElse`, `tapError`, `retry`, `Stream.catchAll` | Handle the first expected failure of a Cause that holds no defect and no retained cleanup failure. Accumulated failures and a failure next to an interruption are recoverable. `catchCause` handles complete Causes. | [Typed recovery](error-model.md#typed-recovery) |
 | `mapError` | Maps every expected failure in place. | [Typed recovery](error-model.md#typed-recovery) |
 | `provide` | Each `provide` forks the Layer memo: nested provides reuse enclosing builds, siblings build separately, and a provide releases its builds when its program exits. `local: true` and `Layer::fresh` rebuild. | [Layer sharing](services-and-layers.md#layer-sharing) |
 | `fork`, `forkIn`, `forkDetach`, `Effect::scope()` | Fibers are owned by a Scope. `forkIn( scope )` chooses the owner, and `forkDetach` leaves the Scope. | [Forking into an outer Scope](resources.md#forking-into-an-outer-scope) |

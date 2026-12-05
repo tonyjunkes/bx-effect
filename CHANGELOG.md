@@ -84,8 +84,9 @@ intentional differences and the reasons for them.
 ### Maintenance
 
 - Reorganise the specs by contract, remove dead scaffolding and test hygiene
-  issues, consolidate CI, and check documentation snippets in the default suite.
-  The supported runtime is unchanged: BoxLang 1.18.0 and later with Java 21+.
+  issues, consolidate CI, and check documentation snippets and source conventions
+  in the default suite. Develop against BoxLang 1.20.0; the supported runtime is
+  unchanged: BoxLang 1.18.0 and later with Java 21+.
 
 ## 1.4.0 - 11-16-2026
 

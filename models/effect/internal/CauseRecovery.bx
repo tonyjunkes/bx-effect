@@ -8,15 +8,6 @@
 class {
 
 	/**
-	 * Reports whether any leaf of the Cause is a defect, primary or cleanup.
-	 *
-	 * @failureCause Cause to inspect.
-	 */
-	static boolean function hasDefect( required any failureCause ) {
-		return arguments.failureCause.isDefect();
-	}
-
-	/**
 	 * Finds the first Fail leaf, in left-to-right order, that was not retained from cleanup.
 	 *
 	 * @failureCause Cause to inspect; the result Attempt contains the Fail leaf, so a null error stays present.
@@ -31,21 +22,12 @@ class {
 	}
 
 	/**
-	 * Reports whether any leaf of the Cause was retained from cleanup.
-	 *
-	 * @failureCause Cause to inspect.
-	 */
-	static boolean function hasRetainedCleanup( required any failureCause ) {
-		return arguments.failureCause.hasCleanup();
-	}
-
-	/**
 	 * Selects the Fail leaf typed recovery may handle: the first primary Fail of a Cause holding no defect and no retained cleanup failure.
 	 *
 	 * @failureCause Cause to inspect; the result Attempt is empty when typed recovery must let the Cause propagate unchanged.
 	 */
 	static any function recoverableFailure( required any failureCause ) {
-		if ( hasDefect( arguments.failureCause ) || hasRetainedCleanup( arguments.failureCause ) ) {
+		if ( arguments.failureCause.isDefect() || arguments.failureCause.hasCleanup() ) {
 			return attempt();
 		}
 		return firstPrimaryFailure( arguments.failureCause );
@@ -57,7 +39,7 @@ class {
 	 * @failureCause Cause to inspect; the result Attempt is empty when the Cause holds no defect or holds a retained cleanup failure, which must propagate unchanged.
 	 */
 	static any function recoverableDefect( required any failureCause ) {
-		if ( hasRetainedCleanup( arguments.failureCause ) ) {
+		if ( arguments.failureCause.hasCleanup() ) {
 			return attempt();
 		}
 		for ( var reason in arguments.failureCause.reasons() ) {

@@ -146,11 +146,8 @@ class {
 			}
 			try {
 				memoRun.addFinalizer( () => Effect::sync( () => forgetRun( memoRun ) ), Context::empty() );
-			} catch ( any error ) {
-				if ( isStruct( error ) && structKeyExists( error, "type" ) && error.type == "bxeffect.ScopeClosedException" ) {
-					return null;
-				}
-				rethrow;
+			} catch ( bxeffect.ScopeClosedException closed ) {
+				return null;
 			}
 			entry = {
 				id : createUUID(),

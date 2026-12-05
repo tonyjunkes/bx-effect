@@ -12,9 +12,9 @@ or release resources when work finishes or is interrupted. You can introduce it
 around one operation and build from there.
 
 Inspired by [Effect](https://effect.website/), BX Effect provides its own API for
-BoxLang applications. Since 2.0 the names it shares with Effect 4 mean the same
-thing. If you know Effect, start with [Coming from Effect](docs/coming-from-effect.md);
-if you are upgrading from 1.x, follow the [migration guide](docs/migrating-to-2.0.md).
+BoxLang applications. The names it shares with Effect 4 mean the same thing. If
+you know Effect, start with [Coming from Effect](docs/coming-from-effect.md); if
+you are upgrading from 1.x, follow the [migration guide](docs/migrating-to-2.0.md).
 
 ## Requirements
 

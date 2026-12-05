@@ -131,18 +131,14 @@ class extends="testbox.system.BaseSpec" {
 
 				expect( firstFailure.isPresent() ).toBeTrue();
 				expect( firstFailure.get().error() ).toBe( "a" );
-				expect( CauseRecovery::hasRetainedCleanup( mixed ) ).toBeTrue();
-				expect( CauseRecovery::hasDefect( mixed ) ).toBeFalse();
 			} );
 
-			it( "reports absent primary failures, defects, and missing cleanup", () => {
+			it( "reports an absent primary failure", () => {
 				var onlyCleanup = Cause::fail( "release" ).asCleanup();
 				var defectAndInterrupt = Cause::parallel( Cause::die( "broken" ), Cause::interrupt( "fiber-1" ) );
 
 				expect( CauseRecovery::firstPrimaryFailure( onlyCleanup ).isPresent() ).toBeFalse();
 				expect( CauseRecovery::firstPrimaryFailure( defectAndInterrupt ).isPresent() ).toBeFalse();
-				expect( CauseRecovery::hasDefect( defectAndInterrupt ) ).toBeTrue();
-				expect( CauseRecovery::hasRetainedCleanup( defectAndInterrupt ) ).toBeFalse();
 				expect( CauseRecovery::firstPrimaryFailure( Cause::fail( null ) ).get().kind() ).toBe( "Fail" );
 			} );
 

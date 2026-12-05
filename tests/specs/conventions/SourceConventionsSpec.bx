@@ -33,19 +33,19 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "indents with tabs and uses LF line endings", () => {
-				expect( collect( "whitespaceViolations" ) ).toBeEmpty( report( "whitespace", "whitespaceViolations" ) );
+				expectNoViolations( "whitespace", "whitespaceViolations" );
 			} );
 
 			it( "expands finally blocks", () => {
-				expect( collect( "finallyViolations" ) ).toBeEmpty( report( "finally", "finallyViolations" ) );
+				expectNoViolations( "finally", "finallyViolations" );
 			} );
 
 			it( "names scripts and templates in lower camelCase, classes in PascalCase, and pure-script templates .bxs", () => {
-				expect( collect( "fileViolations" ) ).toBeEmpty( report( "file", "fileViolations" ) );
+				expectNoViolations( "file", "fileViolations" );
 			} );
 
 			it( "keeps example exception types out of the bxeffect namespace", () => {
-				expect( collect( "exampleViolations" ) ).toBeEmpty( report( "example", "exampleViolations" ) );
+				expectNoViolations( "example", "exampleViolations" );
 			} );
 
 			it( "reports each seeded violation", () => {
@@ -80,12 +80,13 @@ class extends="testbox.system.BaseSpec" {
 	}
 
 	/**
-	 * Builds a failure message listing every violation of one rule.
+	 * Expects one rule to find no violations, listing each one in the failure message.
 	 * @label Rule label for the message.
 	 * @rule Name of the violation function.
 	 */
-	private string function report( required string label, required string rule ) {
-		return "#arguments.label# convention violations (see AGENTS.md BoxLang conventions):" & char( 10 ) & collect( arguments.rule ).toList( char( 10 ) );
+	private void function expectNoViolations( required string label, required string rule ) {
+		var violations = collect( arguments.rule );
+		expect( violations ).toBeEmpty( "#arguments.label# convention violations (see AGENTS.md BoxLang conventions):" & char( 10 ) & violations.toList( char( 10 ) ) );
 	}
 
 	/**

@@ -166,18 +166,32 @@ class extends="testbox.system.BaseSpec" {
 				expect( builds.get() ).toBe( 2 );
 
 				var waiterBuilds = new AtomicInteger( 0 );
-				var slowFailure = Layer::effect( repository, Effect::fromBoxFuture( () => futureNew( () => {
+				var pendingBuild = futureNew();
+				var waiters = new java.util.concurrent.CopyOnWriteArrayList();
+				var slowFailure = Layer::effect( repository, Effect::fromBoxFuture( () => {
 					waiterBuilds.incrementAndGet();
-					sleep( 25 );
-					return null;
-				} ) ).flatMap( ( ignored ) => Effect::fail( "slow-unavailable" ) ) );
-				var failingFanOut = new Layer( ( baseContext ) => Effect::all( [
-					Layer::merge( [ slowFailure ] ).build( baseContext ),
-					Layer::merge( [ slowFailure ] ).build( baseContext )
-				], { concurrency: 2, mode: "accumulate" } ).map( ( contexts ) => contexts[ 1 ] ) );
-				var waiterExit = Effect::runSyncExit( Effect::service( repository ).provide( failingFanOut ) );
-				expect( waiterExit.cause().failures() ).toBe( [ "slow-unavailable", "slow-unavailable" ] );
-				expect( waiterBuilds.get() ).toBe( 1 );
+					return pendingBuild;
+				} ).flatMap( ( ignored ) => Effect::fail( "slow-unavailable" ) ) );
+				var failingFanOut = new Layer( ( baseContext ) => {
+					var waitingBuild = Effect::sync( () => waiters.add( java.lang.Thread::currentThread() ) )
+						.flatMap( () => Layer::merge( [ slowFailure ] ).build( baseContext ) );
+					return Effect::all( [ waitingBuild, waitingBuild ], { concurrency: 2, mode: "accumulate" } )
+						.map( ( contexts ) => contexts[ 1 ] );
+				} );
+				var fiber = Effect::runFork( Effect::service( repository ).provide( failingFanOut ) );
+				try {
+					// Fail the build only once both branches wait on it, so neither can arrive late and retry.
+					AsyncTestSupport::awaitCondition( () => waiters.size() == 2
+						&& waiters.toArray().every( ( worker ) => worker.getState().toString() == "WAITING" ), 5000 );
+					pendingBuild.complete( null );
+					var waiterExit = AsyncTestSupport::awaitTermination( fiber );
+					expect( waiterExit.cause().failures() ).toBe( [ "slow-unavailable", "slow-unavailable" ] );
+					expect( waiterBuilds.get() ).toBe( 1 );
+				} finally {
+					pendingBuild.complete( null );
+					fiber.interrupt();
+					AsyncTestSupport::awaitTermination( fiber );
+				}
 			} );
 
 			it( "rebuilds the whole subtree for a local provide while nested provides reuse its builds", () => {

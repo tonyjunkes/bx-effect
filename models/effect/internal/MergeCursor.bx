@@ -50,9 +50,9 @@ class {
 			// Refill only on the next demand: take(1) must not start a replacement pull.
 			var admission = variables.started ? Effect::succeed( null ) : startPumps();
 			variables.started = true;
+			// An owing pump waits on its gate, so its gate is still registered.
 			for ( var index in variables.pendingRefills ) {
-				// An owing pump waits on its gate, so it cannot have ended; guard the lookup anyway.
-				if ( structKeyExists( variables.gates, index ) ) { admission = andThen( admission, variables.gates[ index ].release() ); }
+				admission = andThen( admission, variables.gates[ index ].release() );
 			}
 			variables.pendingRefills = [];
 			return admission.flatMap( () => nextValue( requested ) );

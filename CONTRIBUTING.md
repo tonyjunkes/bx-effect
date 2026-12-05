@@ -1,7 +1,7 @@
 # Contributing
 
 BX Effect supports BoxLang 1.18.0 and later with Java 21+. The development
-baseline is BoxLang 1.19.0. Development uses stable TestBox and pinned
+baseline is BoxLang 1.20.0. Development uses stable TestBox and pinned
 Derby/ColdBox dependencies; see [box.json](box.json) for their versions.
 These development dependencies are excluded from the production package.
 
@@ -27,7 +27,7 @@ junction on Windows and a symbolic link elsewhere. The test configs load the
 module only from that link, so a neighbouring folder, such as another worktree
 or project, is never loaded in its place. It then rebuilds the pinned
 ColdBox/cbproxies sources using the selected runtime's native compiler. Their published package contains snapshot-generated
-bytecode incompatible with stable 1.19.0. Source checksums, compilation results,
+bytecode that stable runtimes may not load. Source checksums, compilation results,
 and checkout-local targets are verified before the installed development copy
 is replaced. Original dependencies and build output remain under
 `.boxlang/framework-build`. Run preparation in every new checkout or worktree,

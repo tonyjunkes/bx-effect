@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: ortus-boxlang/setup-boxlang@2be71fb3bf4df3caa99065b17a55e1706571dca4 # 1.6.0
         with:
-          version: '1.19.0'
+          version: '1.20.0'
           with-commandbox: true
       - name: Install development dependencies
         run: |

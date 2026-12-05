@@ -47,6 +47,10 @@ class extends="testbox.system.BaseSpec" {
 						expectSkipped( operator, () => Effect::fail( "a" ).ensuring( Effect::fail( "release" ) ) );
 					} );
 
+					it( "skips a Cause that only holds a retained cleanup failure", () => {
+						expectSkipped( operator, () => Effect::succeed( 1 ).ensuring( Effect::fail( "release" ) ) );
+					} );
+
 					it( "skips a Cause that only holds interruption", () => {
 						expectSkipped( operator, () => Effect::failCause( Cause::interrupt( "other-fiber" ) ) );
 					} );
@@ -302,6 +306,31 @@ class extends="testbox.system.BaseSpec" {
 					expect( probe.attempts.get() ).toBe( 2 );
 					expect( outcome.isFailure() ).toBeTrue();
 					expect( describeCause( outcome.cause() ) ).toBe( describeCause( Cause::fail( firstError ) ) );
+				}
+			},
+			{
+				name : "result",
+				apply : ( program, probe ) => program.result(),
+				verifyHandled : ( outcome, probe, firstError, sourceCause ) => {
+					expect( outcome.value().isFailure() ).toBeTrue();
+					expect( outcome.value().error() ).toBe( firstError );
+				}
+			},
+			{
+				name : "ignore",
+				apply : ( program, probe ) => program.ignore(),
+				verifyHandled : ( outcome, probe, firstError, sourceCause ) => {
+					expect( outcome.isSuccess() ).toBeTrue();
+					expect( isNull( outcome.value() ) ).toBeTrue();
+				}
+			},
+			{
+				name : "retryOrElse",
+				apply : ( program, probe ) => program.retryOrElse( { times: 1 }, ( error ) => probe.record( error ) ),
+				verifyHandled : ( outcome, probe, firstError, sourceCause ) => {
+					expect( probe.attempts.get() ).toBe( 2 );
+					expect( outcome.value() ).toBe( "recovered" );
+					expect( probe.handled ).toBe( [ firstError ] );
 				}
 			},
 			{

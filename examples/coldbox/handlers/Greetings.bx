@@ -1,27 +1,24 @@
+import models.effect.Effect@bxeffect;
+
 /** ColdBox handles transport; the injected action returns complete Effect outcomes. */
 class {
 	property name="greetingAction" inject="GreetingAction";
 
 	/**
 	 * Maps an expected input failure to 400 and a successful greeting to 200.
+	 * Any other outcome, such as a defect, throws to the ColdBox error handler.
 	 * @event ColdBox request context.
 	 * @rc Public request collection.
 	 * @prc Private request collection.
 	 */
 	void function index( required any event, required struct rc, required struct prc ) {
 		var outcome = variables.greetingAction.run( arguments.event.getValue( "name", "Ada" ) );
-		if ( outcome.isSuccess() ) {
-			var responseData = { greeting: outcome.value() };
-			var responseStatus = 200;
-		} else if ( outcome.cause().kind() == "Fail" && outcome.cause().error()._tag == "InvalidName" ) {
-			var responseData = outcome.cause().error();
-			var responseStatus = 400;
-		} else {
-			throw( type: "examples.GreetingException", message: outcome.cause().pretty() );
-		}
+		var response = Effect::runSync( Effect::fromExit( outcome )
+			.map( greeting => { status: 200, body: { greeting: greeting } } )
+			.catchTag( "InvalidName", error => Effect::succeed( { status: 400, body: error } ) ) );
 		arguments.event.noRender();
-		bx:header statusCode=responseStatus;
+		bx:header statusCode=response.status;
 		bx:content type="application/json";
-		writeOutput( JSONSerialize( responseData ) );
+		writeOutput( JSONSerialize( response.body ) );
 	}
 }

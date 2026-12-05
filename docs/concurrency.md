@@ -258,11 +258,11 @@ waiters; the original signal can still be completed.
 `program.cached()` is an in-run memo. It succeeds with an Effect that runs
 `program` at most once per run and replays the resulting `Exit` to every caller
 in that run: the same value, the same expected failure, the same defect, and a
-failure retained from cleanup keeps its cleanup mark. It complements BoxCache
-and does not replace it: there is no expiry, key, eviction or cross-run
-storage, and each execution of `cached()` creates a new memo. A separate run
-that uses the memo, even one running at the same time, executes the source
-afresh, once, and shares nothing with other runs.
+failure retained from cleanup keeps its cleanup mark. Each execution of
+`cached()` creates a new memo, and a separate run that uses it, even one running
+at the same time, executes the source afresh. There is no expiry, key, eviction
+or cross-run storage: caching across requests belongs to BoxCache `getOrSet`;
+see [the BoxCache recipe](native-integrations.md#boxcache).
 
 Several sub-programs and concurrent branches of one request often need the same
 tenant-configuration lookup. Wrapping it in `cached()` runs the JDBC query once
@@ -291,18 +291,12 @@ Concurrent first callers share one in-flight run, as the Layer memo does for
 service builds. The execution is a child of the Scope current when `cached()`
 ran (in another run, of that run's root Scope), not of the caller that happened
 to start it, so interrupting any one caller, including the first, never cancels
-it for the others. Each waiter reads the shared outcome through its own
-dependent future, as `Deferred.await()` does. When the owning Scope closes it
+it for the others. When the owning Scope closes it
 interrupts and awaits an in-flight execution first. That interruption is not
 memoized: callers still waiting, and later callers, start a new execution owned
 by the run's root Scope, or run the source unshared once the run itself is
 closing. The execution uses the Context of the caller that starts it; later
 callers replay the result whatever Context they provide.
-
-Real caching, such as expiry or sharing across requests, belongs to BoxCache
-`getOrSet`; see [the BoxCache recipe](native-integrations.md#boxcache). Use
-`cached()` for a value that is expensive to compute but only needs to be
-computed once while a single run is working.
 
 ## Semaphore
 
