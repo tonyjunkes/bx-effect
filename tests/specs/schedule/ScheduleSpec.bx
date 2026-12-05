@@ -36,10 +36,13 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "keeps jittered delays inside the configured range", () => {
 				var jittered = Schedule::spaced( 100 ).jittered( 0.5, 1.5 );
-				var decision = jittered.next( 0, null );
-
-				expect( decision.delay >= 50 ).toBeTrue();
-				expect( decision.delay <= 150 ).toBeTrue();
+				var distinct = {};
+				for ( var sample = 1; sample <= 200; sample++ ) {
+					var delay = jittered.next( 0, null ).delay;
+					expect( delay ).toBeBetween( 50, 150 );
+					distinct[ toString( delay ) ] = true;
+				}
+				expect( distinct.count() ).toBeGT( 1 );
 				expect( () => Schedule::spaced( 1 ).jittered( 2, 1 ) )
 					.toThrow( type: "bxeffect.InvalidScheduleException" );
 			} );

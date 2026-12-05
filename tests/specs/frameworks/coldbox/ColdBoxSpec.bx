@@ -40,14 +40,30 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "processes native async HTTP responses concurrently with explicit per-request outcomes", () => {
+				var key = createUUID();
+				var entered = new CountDownLatch( 1 );
+				var release = new CountDownLatch( 1 );
+				cache().set( "bxeffect/http-delayed/" & key, { entered: entered, release: release }, 60 );
+				var slow = "http://127.0.0.1:#cgi.server_port#/tests/frameworks/delayed.bxs?key=#key#";
 				var base = "http://127.0.0.1:#cgi.server_port#/examples/coldbox/index.bxm?name=";
-				var outcomes = Effect::runSync( Stream::fromArray( [ base & "Ada", base ] ).mapEffect(
-					address => FetchJson::get( address ).map( data => Result::success( data ) )
-						.catchAll( error => Effect::succeed( Result::failure( error ) ) ), { concurrency: 2 }
-				).runCollect() );
-				expect( outcomes[ 1 ].value().greeting ).toBe( "Hello, Ada!" );
-				expect( outcomes[ 2 ].error()._tag ).toBe( "HttpStatusError" );
-				expect( outcomes[ 2 ].error().status ).toBe( 400 );
+				try {
+					// The slow fixture answers only after a later request finishes, so it succeeds only when they overlap.
+					var outcomes = Effect::runSync( Stream::fromArray( [ slow, base & "Ada", base ] ).mapEffect(
+						address => FetchJson::get( address ).map( data => Result::success( data ) )
+							.catchAll( error => Effect::succeed( Result::failure( error ) ) )
+							.tap( outcome => Effect::sync( () => { if ( address != slow ) { release.countDown(); } } ) ),
+						{ concurrency: 3 }
+					).runCollect() );
+					expect( entered.getCount() ).toBe( 0 );
+					expect( outcomes[ 1 ].isSuccess() ).toBeTrue();
+					expect( outcomes[ 1 ].value().complete ).toBeTrue();
+					expect( outcomes[ 2 ].value().greeting ).toBe( "Hello, Ada!" );
+					expect( outcomes[ 3 ].error()._tag ).toBe( "HttpStatusError" );
+					expect( outcomes[ 3 ].error().status ).toBe( 400 );
+				} finally {
+					release.countDown();
+					cache().clear( "bxeffect/http-delayed/" & key );
+				}
 			} );
 
 			it( "retries a native HTTP status failure by constructing a fresh request", () => {
@@ -65,15 +81,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( accepted.status ).toBe( 200 );
 				expect( accepted.body.greeting ).toBe( "Hello, Ada!" );
 				var rejected = sendRequest( "name=", "/examples/coldbox/index.bxm" );
-				expect( rejected.status ).toBe( 400 );
-				expect( rejected.body._tag ).toBe( "InvalidName" );
-			} );
-
-			it( "dispatches the real handler with injected services and expected HTTP outcomes", () => {
-				var accepted = sendRequest( "name=Ada" );
-				expect( accepted.status ).toBe( 200 );
-				expect( accepted.body.greeting ).toBe( "Hello, Ada!" );
-				var rejected = sendRequest( "name=" );
 				expect( rejected.status ).toBe( 400 );
 				expect( rejected.body._tag ).toBe( "InvalidName" );
 			} );

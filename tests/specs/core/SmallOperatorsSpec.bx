@@ -59,17 +59,20 @@ class extends="testbox.system.BaseSpec" {
 				var outcome = AsyncTestSupport::awaitTermination( fiber, 3000 );
 				expect( outcome.cause().kind() ).toBe( "Sequential" );
 				expect( outcome.cause().left().isInterrupted() ).toBeTrue();
+				expect( outcome.cause().left().isCleanup() ).toBeFalse();
+				expect( outcome.cause().right().isCleanup() ).toBeTrue();
 				expect( outcome.cause().right().defect().message ).toBe( "cleanup failed" );
 				expect( fiber.hasCleanupFailure() ).toBeTrue();
 			} );
 		} );
 
 		describe( "serviceOption", () => {
-			it( "is lazy and returns an empty Attempt when the service is not provided", () => {
+			it( "looks up the service when it runs and reads an absent binding as empty, not a defect", () => {
 				var tag = ServiceTag::of( "test/Optional" );
 				var program = Effect::serviceOption( tag );
-				var result = Effect::runSync( program );
-				expect( result.isPresent() ).toBeFalse();
+				expect( Effect::runSync( program ).isPresent() ).toBeFalse();
+				expect( Effect::runSync( program.provideService( tag, "late" ) ).get() ).toBe( "late" );
+				expect( Effect::runSyncExit( Effect::service( tag ) ).cause().kind() ).toBe( "Die" );
 			} );
 
 			it( "returns a present Attempt holding the provided service", () => {
@@ -86,21 +89,7 @@ class extends="testbox.system.BaseSpec" {
 					describeProgram.map( ( outer ) => [ inner, outer ] )
 				);
 				expect( Effect::runSync( program ) ).toBe( [ "inner", "fallback" ] );
-
-				var outerProvided = describeProgram.provideService( tag, "outer" );
-				var nested = Effect::serviceOption( tag ).provideService( tag, "inner" ).flatMap( ( inner ) =>
-					Effect::serviceOption( tag ).map( ( after ) => [ inner.get(), after.isPresent() ] )
-				);
-				expect( Effect::runSync( nested ) ).toBe( [ "inner", false ] );
-				expect( Effect::runSync( outerProvided ) ).toBe( "outer" );
-			} );
-
-			it( "does not turn a missing service into a defect while Effect::service still does", () => {
-				var tag = ServiceTag::of( "test/Optional" );
-				var optional = Effect::runSyncExit( Effect::serviceOption( tag ) );
-				expect( optional.isSuccess() ).toBeTrue();
-				var required = Effect::runSyncExit( Effect::service( tag ) );
-				expect( required.cause().kind() ).toBe( "Die" );
+				expect( Effect::runSync( program.provideService( tag, "outer" ) ) ).toBe( [ "inner", "outer" ] );
 			} );
 		} );
 	}

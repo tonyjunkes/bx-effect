@@ -152,11 +152,14 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "interrupts one waiter without cancelling the set or other waiters", () => {
 				var release = new CountDownLatch( 1 );
+				var joiners = new CopyOnWriteArrayList();
 				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::sync( () => awaitLatch( release ) ) )
-					.flatMap( ( member ) => workers.join().fork().flatMap( ( cancelledWaiter ) => workers.awaitEmpty().fork()
+					.flatMap( ( member ) => AsyncTestSupport::recordWorker( joiners )
+						.flatMap( () => workers.join() ).fork().flatMap( ( cancelledWaiter ) => workers.awaitEmpty().fork()
 						.flatMap( ( drainWaiter ) => Effect::sync( () => {
+							AsyncTestSupport::awaitBlockedWorkers( joiners, 1 );
 							cancelledWaiter.interrupt();
-							var cancelledExit = cancelledWaiter.await();
+							var cancelledExit = AsyncTestSupport::awaitTermination( cancelledWaiter );
 							var memberRunning = !member.isDone();
 							release.countDown();
 							return {
@@ -240,10 +243,9 @@ class extends="testbox.system.BaseSpec" {
 					awaitLatch( started );
 					handle.interrupt();
 					handle.await();
-					return handle.isDone();
-				} ) ).flatMap( ( done ) => workers.size().map( ( remaining ) => [ done, remaining ] ) ) );
+				} ) ).flatMap( () => workers.size() ) );
 
-				expect( Effect::runSync( program ) ).toBe( [ true, 0 ] );
+				expect( Effect::runSync( program ) ).toBe( 0 );
 			} );
 		} );
 	}

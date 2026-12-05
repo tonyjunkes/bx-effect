@@ -100,13 +100,18 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "marks an unjoined child's failed release at root shutdown", () => {
-				var ready = Deferred::make();
-				var childProgram = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
-					.ensuring( Effect::fail( "child-release" ) );
+				var withUnjoinedChild = ( parentResult ) => {
+					var ready = Deferred::make();
+					var childProgram = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
+						.ensuring( Effect::fail( "child-release" ) );
+					return childProgram.fork().flatMap( () => ready.await() ).flatMap( () => parentResult );
+				};
 
-				var outcome = Effect::runSyncExit( childProgram.fork().flatMap( () => ready.await() ).flatMap( () => Effect::fail( "parent" ) ) );
+				var failed = Effect::runSyncExit( withUnjoinedChild( Effect::fail( "parent" ) ) );
+				expect( describeReasons( failed.cause() ) ).toBe( [ "Fail:parent:primary", "Fail:child-release:cleanup" ] );
 
-				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:parent:primary", "Fail:child-release:cleanup" ] );
+				var succeeded = Effect::runSyncExit( withUnjoinedChild( Effect::succeed( "parent" ) ) );
+				expect( describeReasons( succeeded.cause() ) ).toBe( [ "Fail:child-release:cleanup" ] );
 			} );
 
 			it( "keeps an unjoined child's mapped cleanup failure owned until its Scope claims it", () => {

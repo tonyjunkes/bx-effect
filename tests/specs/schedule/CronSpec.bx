@@ -3,6 +3,9 @@ import models.effect.EffectRuntime@bxeffect;
 import models.effect.Schedule@bxeffect;
 import models.effect.testing.TestClock@bxeffect;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import ortus.boxlang.runtime.async.CronExpression;
 import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
@@ -65,12 +68,18 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "defaults to the system timezone and composes with other policies", () => {
-				var hourly = Schedule::cron( "0 * * * *" );
-				expect( hourly.next( 0, null, 0, 0 ).continue ).toBeTrue();
+				var now = millisAt( "2026-01-05T03:30:00Z" );
+				var systemZone = ZoneId::systemDefault();
+				var defaultDelay = Schedule::cron( "0 9 * * *" ).next( 0, null, 0, now ).delay;
+				expect( defaultDelay ).toBe( Schedule::cron( "0 9 * * *", systemZone.getId() ).next( 0, null, 0, now ).delay );
+				// A zone with another offset at this instant fires a local 09:00 at a different real time.
+				var systemOffset = systemZone.getRules().getOffset( Instant::ofEpochMilli( now ) );
+				var otherZone = systemOffset.equals( ZoneOffset::UTC ) ? "Asia/Tokyo" : "UTC";
+				expect( defaultDelay ).notToBe( Schedule::cron( "0 9 * * *", otherZone ).next( 0, null, 0, now ).delay );
 				var bounded = Schedule::cron( "0 * * * *", "UTC" ).and( Schedule::recurs( 1 ) );
-				var now = millisAt( "2026-01-05T10:15:30Z" );
-				expect( bounded.next( 0, null, 0, now ).delay ).toBe( 2670000 );
-				expect( bounded.next( 1, null, 0, now ).continue ).toBeFalse();
+				var boundedNow = millisAt( "2026-01-05T10:15:30Z" );
+				expect( bounded.next( 0, null, 0, boundedNow ).delay ).toBe( 2670000 );
+				expect( bounded.next( 1, null, 0, boundedNow ).continue ).toBeFalse();
 			} );
 		} );
 
@@ -87,11 +96,19 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "keeps the native diagnostic in the exception message", () => {
+				var nativeMessage = "";
+				try {
+					CronExpression::parse( "* * *" );
+				} catch ( any nativeError ) {
+					nativeMessage = nativeError.message;
+				}
+				expect( nativeMessage ).notToBeEmpty();
 				try {
 					Schedule::cron( "* * *" );
 					fail( "expected an invalid schedule" );
 				} catch ( bxeffect.InvalidScheduleException error ) {
 					expect( error.message ).toInclude( "* * *" );
+					expect( error.message ).toInclude( nativeMessage );
 				}
 			} );
 		} );
@@ -128,8 +145,8 @@ class extends="testbox.system.BaseSpec" {
 			it( "repeats on a calendar boundary and completes with the last value", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );
-				var runs = new java.util.concurrent.atomic.AtomicInteger( 0 );
-				var program = Effect::sync( () => runs.incrementAndGet() )
+				var starts = new java.util.concurrent.CopyOnWriteArrayList();
+				var program = Effect::sync( () => { starts.add( clock.now() ); return starts.size(); } )
 					.repeat( Schedule::cron( "*/30 * * * * *", "UTC" ).and( Schedule::recurs( 2 ) ) );
 				var rootFiber = runtime.runFork( program );
 				try {
@@ -140,7 +157,7 @@ class extends="testbox.system.BaseSpec" {
 					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
 					expect( outcome.isSuccess() ).toBeTrue();
 					expect( outcome.value() ).toBe( 3 );
-					expect( clock.now() ).toBe( 60000 );
+					expect( starts.toArray() ).toBe( [ 0, 30000, 60000 ] );
 				} finally {
 					rootFiber.interrupt();
 				}
@@ -149,17 +166,25 @@ class extends="testbox.system.BaseSpec" {
 			it( "interrupts a cron wait and runs finalizers", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );
+				var attempts = new java.util.concurrent.atomic.AtomicInteger( 0 );
 				var cleaned = new java.util.concurrent.atomic.AtomicInteger( 0 );
-				var program = Effect::fail( "boom" )
+				var outerCleaned = new java.util.concurrent.atomic.AtomicInteger( 0 );
+				var program = Effect::sync( () => attempts.incrementAndGet() )
+					.flatMap( ( attemptNumber ) => Effect::fail( "boom" ) )
 					.ensuring( Effect::sync( () => cleaned.incrementAndGet() ) )
-					.retry( Schedule::cron( "0 * * * *", "UTC" ) );
+					.retry( Schedule::cron( "0 * * * *", "UTC" ) )
+					.ensuring( Effect::sync( () => outerCleaned.incrementAndGet() ) );
 				var rootFiber = runtime.runFork( program );
 				try {
 					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
 					expect( cleaned.get() ).toBe( 1 );
+					expect( outerCleaned.get() ).toBe( 0 );
 					rootFiber.interrupt();
 					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
 					expect( outcome.cause().kind() ).toBe( "Interrupt" );
+					expect( outerCleaned.get() ).toBe( 1 );
+					expect( attempts.get() ).toBe( 1 );
+					expect( cleaned.get() ).toBe( 1 );
 					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 0 );
 				} finally {
 					rootFiber.interrupt();

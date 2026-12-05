@@ -19,8 +19,13 @@ class extends="testbox.system.BaseSpec" {
 				var ownerScope = new Scope();
 				var program = Effect::scope();
 				var outcome = new EffectRuntime().runSyncExitWithContext( program, Context::empty(), null, ownerScope );
-				expect( outcome.value() ).toBe( ownerScope );
-				expect( isInstanceOf( Effect::runSync( program ), "Scope" ) ).toBeTrue();
+				expect( outcome.value() ).toBeSameInstanceAs( ownerScope );
+				var firstRunScope = Effect::runSync( program );
+				var secondRunScope = Effect::runSync( program );
+				expect( firstRunScope ).notToBeSameInstanceAs( ownerScope );
+				expect( secondRunScope ).notToBeSameInstanceAs( firstRunScope );
+				expect( firstRunScope.isClosed() ).toBeTrue();
+				expect( secondRunScope.isClosed() ).toBeTrue();
 				ownerScope.close();
 			} );
 
@@ -155,8 +160,8 @@ class extends="testbox.system.BaseSpec" {
 					.ensuring( Effect::fail( "child-release" ) );
 				var outcome = Effect::runSyncExit( Effect::scope().flatMap( ( outerScope ) => Effect::scoped( leaking.forkIn( outerScope ) )
 					.tap( () => Effect::sync( () => awaitLatch( started ) ) ) ) );
-				expect( outcome.isFailure() ).toBeTrue();
-				expect( outcome.cause().failures() ).toBe( [ "child-release" ] );
+				expect( outcome.cause().reasons().map( ( reason ) => reason.error() & ":" & reason.isCleanup() ) )
+					.toBe( [ "child-release:true" ] );
 			} );
 
 			it( "leaves the child with its target Scope when the forking Fiber is interrupted", () => {

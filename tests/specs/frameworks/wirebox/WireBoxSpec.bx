@@ -15,7 +15,7 @@ class extends="testbox.system.BaseSpec" {
 				var container = new Injector( binder: "examples.wirebox.config.EffectBinder" );
 				try {
 					var managed = container.getInstance( "BXEffectRuntime" );
-					expect( container.getInstance( "BXEffectRuntime" ) ).toBe( managed );
+					expect( container.getInstance( "BXEffectRuntime" ) ).toBeSameInstanceAs( managed );
 					expect( container.getScope( "singleton" ).exists( container.getBinder().getMapping( "GreetingService" ) ) ).toBeFalse();
 					var action = container.getInstance( "GreetingAction" );
 					expect( action.run( " " ).cause().error()._tag ).toBe( "InvalidName" );

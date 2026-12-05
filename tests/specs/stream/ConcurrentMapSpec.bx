@@ -168,6 +168,8 @@ class extends="testbox.system.BaseSpec" {
 					Effect::fromBoxFuture( () => { entered.countDown(); return pending; } )
 						.ensuring( Effect::fail( "release" ) ), { concurrency: 2 } ).runCollect() );
 				expect( outcome.cause().failures() ).toBe( [ "source", "release" ] );
+				expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+					.toBe( [ "source:false", "release:true" ] );
 				expect( outcome.cause().isDefect() ).toBeFalse();
 				expect( pending.isCancelled() ).toBeTrue();
 			} );
@@ -224,6 +226,8 @@ class extends="testbox.system.BaseSpec" {
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
 				expect( outcome.cause().isDefect() ).toBeFalse();
 				expect( outcome.cause().failures() ).toBe( [ "release-1", "release-2" ] );
+				expect( outcome.cause().reasons().filter( reason => reason.kind() == "Fail" ).map( reason => reason.error() & ":" & reason.isCleanup() ) )
+					.toBe( [ "release-1:true", "release-2:true" ] );
 				expect( pending[ 1 ].isCancelled() && pending[ 2 ].isCancelled() ).toBeTrue();
 			} );
 
@@ -233,6 +237,7 @@ class extends="testbox.system.BaseSpec" {
 				var outcome = runProgram( streamProgram.fork().flatMap( child =>
 					Effect::fromBoxFuture( () => child.terminationFuture() ).as( "parent" ) ) );
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
+				expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) ).toBe( [ "release:true" ] );
 			} );
 
 			it( "retains mapper cleanup once when upstream fails before queued delivery", () => {
@@ -258,7 +263,10 @@ class extends="testbox.system.BaseSpec" {
 				} ) );
 				var fiber = runtime.runFork( program );
 				try {
-					expect( AsyncTestSupport::awaitTermination( fiber, 10000 ).cause().failures() ).toBe( [ "mapped", "release" ] );
+					var outcome = AsyncTestSupport::awaitTermination( fiber, 10000 );
+					expect( outcome.cause().failures() ).toBe( [ "mapped", "release" ] );
+					expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+						.toBe( [ "mapped:false", "release:true" ] );
 				} finally {
 					consumerEntered.countDown();
 					mapperDone.countDown();
@@ -326,8 +334,16 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "rejects unsupported and unbounded options eagerly", () => {
-				for ( var settings in [ { concurrency: 0 }, { concurrency: 1.5 }, { concurrency: "unbounded" }, { mode: "accumulate" }, { unordered: "invalid" } ] ) {
-					expect( () => Stream::empty().mapEffect( value => Effect::succeed( value ), settings ) ).toThrow();
+				var rejected = [
+					{ settings: { concurrency: 0 }, type: "bxeffect.InvalidConcurrencyException" },
+					{ settings: { concurrency: 1.5 }, type: "bxeffect.InvalidConcurrencyException" },
+					{ settings: { concurrency: "unbounded" }, type: "bxeffect.InvalidConcurrencyException" },
+					{ settings: { mode: "accumulate" }, type: "bxeffect.InvalidStreamOptionException" },
+					{ settings: { unordered: "invalid" }, type: "bxeffect.InvalidStreamOptionException" }
+				];
+				for ( var invalid in rejected ) {
+					var settings = invalid.settings;
+					expect( () => Stream::empty().mapEffect( value => Effect::succeed( value ), settings ) ).toThrow( type: invalid.type );
 				}
 			} );
 		} );

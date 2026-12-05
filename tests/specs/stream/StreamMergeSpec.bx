@@ -211,10 +211,17 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "rejects unsupported options and non-Stream sources eagerly", () => {
-				for ( var settings in [ { concurrency: 0 }, { concurrency: 1.5 }, { concurrency: "unbounded" }, { unordered: true } ] ) {
-					expect( () => Stream::mergeAll( [ Stream::empty() ], settings ) ).toThrow();
+				var rejected = [
+					{ settings: { concurrency: 0 }, type: "bxeffect.InvalidConcurrencyException" },
+					{ settings: { concurrency: 1.5 }, type: "bxeffect.InvalidConcurrencyException" },
+					{ settings: { concurrency: "unbounded" }, type: "bxeffect.InvalidConcurrencyException" },
+					{ settings: { unordered: true }, type: "bxeffect.InvalidStreamOptionException" }
+				];
+				for ( var invalid in rejected ) {
+					var settings = invalid.settings;
+					expect( () => Stream::mergeAll( [ Stream::empty() ], settings ) ).toThrow( type: invalid.type );
 				}
-				expect( () => Stream::mergeAll( [ Stream::empty(), "not a stream" ] ) ).toThrow();
+				expect( () => Stream::mergeAll( [ Stream::empty(), "not a stream" ] ) ).toThrow( type: "bxeffect.InvalidStreamOptionException" );
 			} );
 		} );
 	}

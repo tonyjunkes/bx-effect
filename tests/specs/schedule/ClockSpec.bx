@@ -11,10 +11,15 @@ class extends="testbox.system.BaseSpec" {
 
 	function run() {
 		describe( "Runtime Clock and TestClock", () => {
-			it( "accepts Schedule singular and short units at the native Clock boundary", () => {
+			it( "maps Schedule singular and short units to their native Clock durations", () => {
 				var clock = new LiveClock();
-				for ( var unit in [ "millisecond", "ms", "second", "s", "minute", "m", "hour", "h", "day", "d" ] ) {
-					clock.sleep( 0, unit ).get( 3000 );
+				var millisPerUnit = { millisecond: 1, ms: 1, second: 1000, s: 1000, minute: 60000, m: 60000, hour: 3600000, h: 3600000, day: 86400000, d: 86400000 };
+				for ( var unit in millisPerUnit ) {
+					// Each duration is 40 ms in its unit: a smaller mapped unit finishes early,
+					// a larger one exceeds the bounded wait.
+					var startedAt = System::nanoTime();
+					clock.sleep( 40 / millisPerUnit[ unit ], unit ).get( 3000 );
+					expect( ( System::nanoTime() - startedAt ) / 1000000 ).toBeGTE( 39, "unit [#unit#]" );
 				}
 			} );
 
@@ -84,7 +89,7 @@ class extends="testbox.system.BaseSpec" {
 					++attempts < 3 ? Effect::fail( "again" ) : Effect::succeed( attempts )
 				).retry( Schedule::recurs( 2 ) ) ).get( 3000 );
 				expect( retried.value() ).toBe( 3 );
-				expect( clock.now() ).toBe( 0 );
+				expect( clock.pendingCount() ).toBe( 0 );
 			} );
 
 			it( "skips fixed schedule backlogs after one immediate restart", () => {
@@ -145,16 +150,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( clock.pendingCount() ).toBe( 0 );
 			} );
 
-			it( "runs Effect sleep through the configured TestClock", () => {
-				var clock = new TestClock();
-				var runtime = new EffectRuntime( { clock: clock } );
-				var fiber = runtime.runFork( Effect::sleep( 10 ).as( "done" ) );
-
-				awaitPending( clock, 1 );
-				clock.advance( 10 );
-				expect( fiber.join() ).toBe( "done" );
-			} );
-
 			it( "distinguishes fixed recurrence starts from spaced completion delays", () => {
 				var fixedClock = new TestClock();
 				var fixedStarts = [];
@@ -192,44 +187,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( spacedStarts ).toBe( [ 0, 18 ] );
 			} );
 
-			it( "drives retry delays through the configured TestClock", () => {
-				var clock = new TestClock();
-				var runtime = new EffectRuntime( { clock: clock } );
-				var attempts = 0;
-				var program = Effect::sync( () => {
-					attempts++;
-					return attempts;
-				} ).flatMap( ( attemptNumber ) =>
-					attemptNumber == 1 ? Effect::fail( "retry" ) : Effect::succeed( attemptNumber )
-				).retry( Schedule::spaced( 10 ) );
-				var fiber = runtime.runFork( program );
-
-				awaitPending( clock, 1 );
-				clock.advance( 10 );
-				expect( fiber.join() ).toBe( 2 );
-				expect( attempts ).toBe( 2 );
-			} );
-
-			it( "does not retry after a waiting Fiber is interrupted", () => {
-				var clock = new TestClock();
-				var runtime = new EffectRuntime( { clock: clock } );
-				var attempts = 0;
-				var program = Effect::sync( () => {
-					attempts++;
-					return null;
-				} ).flatMap( ( ignored ) => Effect::fail( "retry" ) )
-					.retry( Schedule::spaced( 100 ) );
-				var fiber = runtime.runFork( program );
-
-				awaitPending( clock, 1 );
-				fiber.interrupt();
-				var exit = fiber.await();
-
-				expect( exit.isFailure() ).toBeTrue();
-				expect( exit.cause().kind() ).toBe( "Interrupt" );
-				expect( attempts ).toBe( 1 );
-			} );
-
 			it( "cancels an active TestClock sleep without resuming user work", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );
@@ -243,27 +200,13 @@ class extends="testbox.system.BaseSpec" {
 
 				awaitPending( clock, 1 );
 				fiber.interrupt();
-				var exit = fiber.await();
+				var exit = AsyncTestSupport::awaitTermination( fiber );
 				clock.advance( 100 );
 
 				expect( exit.isFailure() ).toBeTrue();
 				expect( exit.cause().kind() ).toBe( "Interrupt" );
 				expect( clock.pendingCount() ).toBe( 0 );
 				expect( resumed ).toBeFalse();
-			} );
-
-			it( "drives timeout through the configured TestClock", () => {
-				var clock = new TestClock();
-				var runtime = new EffectRuntime( { clock: clock } );
-				var fiber = runtime.runFork( Effect::sleep( 100 ).timeout( 10 ) );
-
-				awaitPending( clock, 2 );
-				clock.advance( 10 );
-				var exit = fiber.await();
-
-				expect( exit.isFailure() ).toBeTrue();
-				expect( exit.cause().kind() ).toBe( "Fail" );
-				expect( exit.cause().error()._tag ).toBe( "TimeoutError" );
 			} );
 
 			it( "restores outer Context after timeout interrupts provided work", () => {

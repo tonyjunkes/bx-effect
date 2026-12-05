@@ -25,7 +25,10 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( program ) ).toBe( "local" );
 				expect( events ).toBe( [ "acquire:local", "release:local", "following" ] );
 				Effect::runSync( program );
-				expect( events.len() ).toBe( 6 );
+				expect( events ).toBe( [
+					"acquire:local", "release:local", "following",
+					"acquire:local", "release:local", "following"
+				] );
 			} );
 
 			it( "keeps nested and outer resources in their own LIFO lifetimes", () => {

@@ -49,6 +49,9 @@ class extends="testbox.system.BaseSpec" {
 						expect( outcome.cause().isInterrupted() ).toBeTrue();
 						expect( outcome.cause().isDefect() ).toBeFalse();
 						expect( outcome.cause().failures().len() ).toBe( width );
+						expect( outcome.cause().reasons()
+							.filter( ( reason ) => reason.kind() == "Fail" )
+							.every( ( reason ) => reason.isCleanup() ) ).toBeTrue();
 						expect( released.get() ).toBe( width );
 					} finally {
 						proceed.countDown();
@@ -80,7 +83,7 @@ class extends="testbox.system.BaseSpec" {
 					try {
 						awaitGate( ready );
 						awaitGate( entered );
-						awaitBlockedWorkers( workers, 16 );
+						AsyncTestSupport::awaitBlockedWorkers( workers, 16 );
 						pending.complete( "shared" );
 						var outcome = AsyncTestSupport::awaitTermination( fiber );
 						expect( outcome.isSuccess() ).toBeTrue();
@@ -268,7 +271,7 @@ class extends="testbox.system.BaseSpec" {
 					}
 					try {
 						awaitGate( entered );
-						awaitBlockedWorkers( workers, 8 );
+						AsyncTestSupport::awaitBlockedWorkers( workers, 8 );
 						var shutdowns = Effect::runSync( Effect::all( [ queueSource.shutdown(), queueSource.shutdown(), hub.shutdown(), hub.shutdown() ] ) );
 						expect( shutdowns[ 1 ] || shutdowns[ 2 ] ).toBeTrue();
 						expect( shutdowns[ 1 ] && shutdowns[ 2 ] ).toBeFalse();
@@ -557,7 +560,7 @@ class extends="testbox.system.BaseSpec" {
 							) );
 						}
 						awaitGate( entered );
-						awaitBlockedWorkers( workers, width );
+						AsyncTestSupport::awaitBlockedWorkers( workers, width );
 						var cancelled = 0;
 						for ( var waiter in waiters ) {
 							if ( randomizer.nextBoolean() ) {
@@ -599,24 +602,6 @@ class extends="testbox.system.BaseSpec" {
 		if ( !arguments.gate.await( 5, TimeUnit::SECONDS ) ) {
 			throw( type: "bxeffect.testing.TestTimeoutException", message: "Stress gate timed out (seed 1102026)" );
 		}
-	}
-
-	/**
-	 * Confirms actual blocking at the only wait in each admitted branch.
-	 *
-	 * @workers Native interpreter threads captured immediately before the known wait.
-	 * @count Number of workers expected in this test iteration.
-	 */
-	private void function awaitBlockedWorkers( required any workers, required numeric count ) {
-		var captured = arguments.workers;
-		var expected = arguments.count;
-		AsyncTestSupport::awaitCondition( () => {
-			if ( captured.size() != expected ) { return false; }
-			for ( var worker in captured ) {
-				if ( worker.getState().toString() != "WAITING" ) { return false; }
-			}
-			return true;
-		}, 5000 );
 	}
 
 	/**

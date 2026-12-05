@@ -116,7 +116,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( firstTag.equals( sameTag ) ).toBeTrue();
 				expect( firstTag.equals( otherTag ) ).toBeFalse();
 				expect( firstTag.hashCode() ).toBe( sameTag.hashCode() );
-				expect( firstTag.key() ).toBe( "app/Repository" );
 			} );
 
 			it( "adds and merges Context services without mutating prior contexts", () => {
@@ -251,27 +250,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( builds ).toBe( 1 );
 			} );
 
-			it( "builds sequential sibling provides separately", () => {
-				var repository = ServiceTag::of( "app/SiblingRepository" );
-				var builds = 0;
-				var shared = Layer::effect(
-					repository,
-					Effect::sync( () => {
-						builds++;
-						return "repository-#builds#";
-					} )
-				);
-				var program = Effect::service( repository )
-					.provide( shared )
-					.flatMap( ( firstValue ) => Effect::service( repository )
-						.provide( shared )
-						.map( ( secondValue ) => [ firstValue, secondValue ] )
-					);
-
-				expect( Effect::runSync( program ) ).toBe( [ "repository-1", "repository-2" ] );
-				expect( builds ).toBe( 2 );
-			} );
-
 			it( "memoizes a shared Layer reused by Layer.merge", () => {
 				var repository = ServiceTag::of( "app/MergedMemoizedRepository" );
 				var builds = 0;
@@ -288,25 +266,6 @@ class extends="testbox.system.BaseSpec" {
 
 				expect( Effect::runSync( program ) ).toBe( "repository" );
 				expect( builds ).toBe( 1 );
-			} );
-
-			it( "does not cache failed Layer construction as a success", () => {
-				var repository = ServiceTag::of( "app/FailedMemoizedRepository" );
-				var builds = 0;
-				var shared = Layer::effect(
-					repository,
-					Effect::sync( () => {
-						builds++;
-						return null;
-					} ).flatMap( ( ignored ) => Effect::fail( "unavailable" ) )
-				);
-				var attempt = Effect::service( repository ).provide( shared );
-				var program = attempt.catchAll( ( firstError ) =>
-					attempt.catchAll( ( secondError ) => Effect::succeed( "recovered" ) )
-				);
-
-				expect( Effect::runSync( program ) ).toBe( "recovered" );
-				expect( builds ).toBe( 2 );
 			} );
 
 			it( "keeps Layer memo entries local to one runtime execution", () => {

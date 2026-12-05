@@ -1,4 +1,6 @@
 import java.lang.System;
+import java.lang.Thread;
+import models.effect.Effect@bxeffect;
 
 /** Shared bounded polling for asynchronous TestBox specifications. */
 class {
@@ -32,6 +34,29 @@ class {
 	 */
 	static boolean function isTerminated( required any fiber ) {
 		return arguments.fiber.terminationFuture().isDone();
+	}
+
+	/**
+	 * Records the interpreter thread that runs the next instruction, for awaitBlockedWorkers.
+	 */
+	static any function recordWorker( required any workers ) {
+		var captured = arguments.workers;
+		return Effect::sync( () => captured.add( Thread::currentThread() ) );
+	}
+
+	/**
+	 * Waits until every recorded worker is parked, so the test acts on a Fiber inside its known wait.
+	 */
+	static void function awaitBlockedWorkers( required any workers, required numeric count, numeric timeoutMillis = 5000 ) {
+		var captured = arguments.workers;
+		var expected = arguments.count;
+		awaitCondition( () => {
+			if ( captured.size() != expected ) { return false; }
+			for ( var worker in captured ) {
+				if ( worker.getState().toString() != "WAITING" ) { return false; }
+			}
+			return true;
+		}, arguments.timeoutMillis );
 	}
 
 }

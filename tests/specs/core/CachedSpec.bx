@@ -215,7 +215,7 @@ class extends="testbox.system.BaseSpec" {
 
 				var second = Effect::runFork( holder.memo );
 				try {
-					expect( AsyncTestSupport::awaitCondition( () => calls.get() == 2 ) ).toBeTrue();
+					AsyncTestSupport::awaitCondition( () => calls.get() == 2 );
 				} finally {
 					Effect::runSync( gate.succeed( true ) );
 				}

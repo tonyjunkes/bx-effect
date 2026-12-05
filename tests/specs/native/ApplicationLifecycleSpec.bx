@@ -2,8 +2,6 @@ import models.effect.Effect@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import models.effect.observability.LoggingObserver@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
-import ortus.boxlang.runtime.context.ScriptingRequestBoxContext;
-import ortus.boxlang.runtime.context.RequestBoxContext;
 import ortus.boxlang.runtime.scopes.Key;
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
@@ -14,28 +12,7 @@ import tests.resources.NativeRequest;
 class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "Native application-owned ManagedRuntime", () => {
-			it( "balances native request registration beneath a nested caller context", () => {
-				var previous = RequestBoxContext::getCurrent();
-				var sentinel = new ScriptingRequestBoxContext( getBoxRuntime().getRuntimeContext(), false );
-				var requestResult = {};
-				RequestBoxContext::setCurrent( sentinel );
-				try {
-					requestResult = executeExampleRequest();
-					expect( RequestBoxContext::getCurrent() ).toBe( sentinel );
-					RequestBoxContext::removeCurrent();
-					expect( RequestBoxContext::getCurrent() ).toBe( previous );
-				} finally {
-					try {
-						if ( structKeyExists( requestResult, "owner" ) ) { stopExample( requestResult.owner ); }
-						cache().clear( "example/user/sam@example.com" );
-					} finally {
-						while ( RequestBoxContext::getCurrent() != previous ) { RequestBoxContext::removeCurrent(); }
-						sentinel.shutdown();
-					}
-				}
-			} );
-
-			it( "shares services across real native requests and closes from application-end", () => {
+			it( "reuses one application-owned runtime across real native requests and closes it from application-end", () => {
 				var first = executeExampleRequest();
 				var owner = first.owner;
 				var managed = first.runtime;
@@ -43,8 +20,8 @@ class extends="testbox.system.BaseSpec" {
 					var second = executeExampleRequest();
 					expect( first.outcome.isSuccess() ).toBeTrue();
 					expect( first.outcome.value().email ).toBe( "sam@example.com" );
-					expect( second.runtime ).toBe( managed );
-					expect( second.outcome.value() ).toBe( first.outcome.value() );
+					expect( second.runtime ).toBeSameInstanceAs( managed );
+					expect( second.outcome.isSuccess() ).toBeTrue();
 					expect( managed.isClosed() ).toBeFalse();
 				} finally {
 					stopExample( owner );

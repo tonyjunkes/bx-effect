@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import tests.resources.AsyncTestSupport;
 import tests.resources.SynchronizedRefProbe;
 import java.lang.System;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -190,11 +191,14 @@ class extends="testbox.system.BaseSpec" {
 					return holding.succeed( true ).flatMap( () => release.await() ).map( () => value + 10 );
 				} ) );
 				Effect::runSync( holding.await() );
-				var waiter = Effect::runFork( cell.updateEffect( ( value ) => {
-					waiterRan.incrementAndGet();
-					return Effect::succeed( value + 100 );
-				} ) );
-				AsyncTestSupport::awaitCondition( () => SynchronizedRefProbe::isLocked( cell ) );
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeTrue();
+				var workers = new CopyOnWriteArrayList();
+				var waiter = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => cell.updateEffect( ( value ) => {
+						waiterRan.incrementAndGet();
+						return Effect::succeed( value + 100 );
+					} ) ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 				expect( waiter.isDone() ).toBeFalse();
 
 				waiter.interrupt();

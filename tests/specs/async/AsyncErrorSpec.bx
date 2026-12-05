@@ -1,6 +1,7 @@
 import models.effect.Effect@bxeffect;
 import models.effect.Schedule@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
+import models.effect.internal.ThrowablePolicy@bxeffect;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CancellationException;
@@ -86,11 +87,19 @@ class extends="testbox.system.BaseSpec" {
 				var released = [];
 				var program = Effect::acquireUseRelease(
 					Effect::succeed( "handle" ),
-					resource => Effect::service( tag ).flatMap( label => Effect::tryBoxFuture(
-						() => futureNew( label ), error => "transport" ) ),
+					resource => Effect::service( tag ).flatMap( label => Effect::tryBoxFuture( () => {
+						var rejected = futureNew();
+						rejected.completeExceptionally( new IllegalArgumentException( label ) );
+						return rejected;
+					}, error => { return { _tag: "Transport", label: error.getMessage() }; } ) ),
 					resource => Effect::service( tag ).map( label => released.append( label ) )
-				).provideService( tag, "inherited" );
-				expect( Effect::runSync( program ) ).toBe( "inherited" );
+				).catchAll( failure => Effect::service( tag ).map( label => {
+					return { failure: failure, label: label, releasedAtRecovery: duplicate( released ) };
+				} ) ).provideService( tag, "inherited" );
+				var outcome = Effect::runSync( program );
+				expect( outcome.failure ).toBe( { _tag: "Transport", label: "inherited" } );
+				expect( outcome.label ).toBe( "inherited" );
+				expect( outcome.releasedAtRecovery ).toBe( [ "inherited" ] );
 				expect( released ).toBe( [ "inherited" ] );
 			} );
 
@@ -117,7 +126,14 @@ class extends="testbox.system.BaseSpec" {
 				var maps = 0;
 				var rejected = futureNew();
 				rejected.completeExceptionally( new LinkageError( "fatal" ) );
-				expect( () => Effect::runSyncExit( Effect::tryBoxFuture( () => rejected, error => { maps++; return "wrong"; } ) ) ).toThrow();
+				var escapedError = null;
+				try {
+					Effect::runSyncExit( Effect::tryBoxFuture( () => rejected, error => { maps++; return "wrong"; } ) );
+				} catch ( any error ) {
+					escapedError = error;
+				}
+				expect( ThrowablePolicy::isFatal( escapedError ) ).toBeTrue();
+				expect( escapedError.message ).toInclude( "fatal" );
 				expect( maps ).toBe( 0 );
 			} );
 		} );

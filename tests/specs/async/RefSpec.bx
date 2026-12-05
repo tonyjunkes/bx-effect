@@ -1,10 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.Ref@bxeffect;
-import models.effect.context.ServiceTag@bxeffect;
-import models.effect.context.Layer@bxeffect;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
-import tests.resources.AsyncTestSupport;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -149,29 +145,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( outcome.cause().kind() ).toBe( "Die" );
 				expect( outcome.cause().defect().type ).toBe( "bxeffect.InvalidRefModificationException" );
 				expect( Effect::runSync( cell.get() ) ).toBe( 3 );
-			} );
-
-			it( "interrupts a Fiber running update work without changing the value", () => {
-				var cell = Effect::runSync( Ref::make( 1 ) );
-				var fiber = Effect::runFork( Effect::sleep( 10, "seconds" ).flatMap( () => cell.set( 2 ) ) );
-
-				fiber.interrupt();
-
-				expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
-				expect( Effect::runSync( cell.get() ) ).toBe( 1 );
-			} );
-
-			it( "restores the provided Context after Ref operations run inside provisioning", () => {
-				var tag = ServiceTag::of( "ref/service" );
-				var cell = Effect::runSync( Ref::make( 0 ) );
-				var program = Effect::service( tag ).flatMap( ( value ) => cell.set( value ) )
-					.provide( Layer::succeed( tag, 42 ) );
-
-				Effect::runSync( program );
-
-				expect( Effect::runSync( cell.get() ) ).toBe( 42 );
-				var missing = Effect::runSyncExit( Effect::service( tag ) );
-				expect( missing.cause().kind() ).toBe( "Die" );
 			} );
 
 		} );

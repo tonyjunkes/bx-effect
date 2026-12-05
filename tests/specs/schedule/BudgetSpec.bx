@@ -135,7 +135,11 @@ class extends="testbox.system.BaseSpec" {
 					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 2 );
 					clock.advance( 50 );
 					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
+					expect( outcome.cause().kind() ).toBe( "Fail" );
 					expect( outcome.cause().error()._tag ).toBe( "TimeoutError" );
+					// The interrupted sleeper is canceled, so moving past its deadline cannot resume it.
+					expect( clock.pendingCount() ).toBe( 0 );
+					expect( clock.advance( 50 ) ).toBe( 0 );
 					expect( finishes.size() ).toBe( 0 );
 				} finally {
 					rootFiber.interrupt();
@@ -268,15 +272,30 @@ class extends="testbox.system.BaseSpec" {
 				expect( delayed.next( 0, null, 0, 100, 0 ).continue ).toBeFalse();
 			} );
 
-			it( "builds budgets lazily without running or sleeping", () => {
+			it( "builds budgets lazily and starts them when the run starts", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );
-				var calls = new java.util.concurrent.atomic.AtomicInteger( 0 );
-				var program = Effect::sync( () => calls.incrementAndGet() ).retry( Schedule::spaced( 5 ).upTo( 50 ) );
-				expect( calls.get() ).toBe( 0 );
+				var starts = new java.util.concurrent.CopyOnWriteArrayList();
+				var program = Effect::sync( () => starts.add( clock.now() ) )
+					.flatMap( ( started ) => Effect::fail( "busy" ) )
+					.retry( Schedule::spaced( 20 ).upTo( 50 ) );
+				expect( starts.size() ).toBe( 0 );
 				expect( clock.pendingCount() ).toBe( 0 );
-				expect( runtime.runSync( program ) ).toBe( 1 );
-				expect( calls.get() ).toBe( 1 );
+				// Time spent before the run must not count against the budget.
+				clock.advance( 1000 );
+				var rootFiber = runtime.runFork( program );
+				try {
+					for ( var step in [ 20, 20, 20 ] ) {
+						AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+						clock.advance( step );
+					}
+					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
+					expect( outcome.cause().error() ).toBe( "busy" );
+					expect( starts.toArray() ).toBe( [ 1000, 1020, 1040, 1060 ] );
+					expect( clock.pendingCount() ).toBe( 0 );
+				} finally {
+					rootFiber.interrupt();
+				}
 			} );
 		} );
 	}

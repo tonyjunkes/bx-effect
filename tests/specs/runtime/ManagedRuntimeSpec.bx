@@ -362,14 +362,16 @@ class extends="testbox.system.BaseSpec" {
 				expect( runtime.close() ).toBe( closeExit );
 			} );
 
-			it( "returns native BoxFutures and Fibers", () => {
+			it( "resolves runFutureExit to the complete Exit and runFuture and runFork to the value", () => {
 				var tagToUse = ServiceTag::of( "managed/Boundaries" );
 				var runtime = ManagedRuntime::make( Layer::succeed( tagToUse, 9 ) );
 				var futureExit = runtime.runFutureExit( Effect::service( tagToUse ) );
+				var failedExit = runtime.runFutureExit( Effect::fail( "expected" ) );
 				var futureValue = runtime.runFuture( Effect::service( tagToUse ) );
 				var fiber = runtime.runFork( Effect::service( tagToUse ) );
 
-				expect( futureExit.getClass().getName() ).toInclude( "BoxFuture" );
+				expect( futureExit.get().value() ).toBe( 9 );
+				expect( failedExit.get().cause().error() ).toBe( "expected" );
 				expect( futureValue.get() ).toBe( 9 );
 				expect( fiber.join() ).toBe( 9 );
 				runtime.close();

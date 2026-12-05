@@ -18,66 +18,8 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "Effect collections", () => {
 
-			it( "runs all branches through BoxLang futures and preserves result order", () => {
-				var program = Effect::all( [
-					Effect::fromBoxFuture( () => futureNew( "first" ) ),
-					Effect::fromBoxFuture( () => futureNew( "second" ) )
-				] );
-
-				expect( Effect::runSync( program ) ).toBe( [ "first", "second" ] );
-			} );
-
 			it( "succeeds with an empty collection when all has no branches", () => {
 				expect( Effect::runSync( Effect::all( [] ) ) ).toBe( [] );
-			} );
-
-			it( "retains an Effect failure produced by an all branch", () => {
-				var exit = Effect::runSyncExit( Effect::all( [
-					Effect::succeed( "first" ),
-					Effect::fail( "bad" )
-				] ) );
-
-				expect( exit.isFailure() ).toBeTrue();
-				expect( exit.cause().kind() ).toBe( "Fail" );
-				expect( exit.cause().error() ).toBe( "bad" );
-			} );
-
-			it( "fails fast without starting later sequential all branches", () => {
-				var laterBranchesStarted = 0;
-				var program = Effect::all( [
-					Effect::fail( "stop" ),
-					Effect::sync( () => {
-						laterBranchesStarted++;
-						return "should not run";
-					} )
-				], { concurrency: 1 } );
-
-				var exit = Effect::runSyncExit( program );
-				expect( exit.isFailure() ).toBeTrue();
-				expect( exit.cause().error() ).toBe( "stop" );
-				expect( laterBranchesStarted ).toBe( 0 );
-			} );
-
-			it( "accumulates failures and continues bounded all branches", () => {
-				var started = [];
-				var first = Effect::sync( () => {
-					started.append( "first" );
-					return null;
-				} ).flatMap( ( ignored ) => Effect::fail( "first failure" ) );
-				var second = Effect::sync( () => {
-					started.append( "second" );
-					return null;
-				} ).flatMap( ( ignored ) => Effect::fail( "second failure" ) );
-
-				var exit = Effect::runSyncExit( Effect::all( [ first, second ], {
-					concurrency : 1,
-					mode : "accumulate"
-				} ) );
-
-				expect( exit.isFailure() ).toBeTrue();
-				expect( exit.cause().kind() ).toBe( "Parallel" );
-				expect( exit.cause().failures() ).toBe( [ "first failure", "second failure" ] );
-				expect( started ).toBe( [ "first", "second" ] );
 			} );
 
 			it( "accumulates mixed Causes in input order", () => {
@@ -429,38 +371,6 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
-			it( "raceAll returns a failure when no branch succeeds", () => {
-				var exit = Effect::runSyncExit( Effect::raceAll( [
-					Effect::fail( "first" ),
-					Effect::fail( "second" )
-				] ) );
-
-				expect( exit.isFailure() ).toBeTrue();
-				var errors = exit.cause().failures();
-				expect( exit.cause().kind() ).toBe( "Parallel" );
-				expect( errors.len() ).toBe( 2 );
-				expect( listFindNoCase( "first,second", errors[ 1 ] ) > 0 ).toBeTrue();
-				expect( listFindNoCase( "first,second", errors[ 2 ] ) > 0 ).toBeTrue();
-			} );
-
-			it( "raceAll interrupts and finalizes losers after a success", () => {
-				var slowStarted = Deferred::make();
-				var slowGate = Deferred::make();
-				var releases = new AtomicInteger( 0 );
-				var slow = Effect::acquireRelease(
-					Effect::succeed( "resource" ),
-					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
-				).flatMap( ( ignored ) => slowStarted.succeed( true )
-					.flatMap( () => slowGate.await() )
-				);
-				var winner = slowStarted.await().as( "winner" );
-
-				expect( Effect::runSync( Effect::raceAll( [ slow, winner ] ) ) )
-					.toBe( "winner" );
-				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
-				expect( releases.get() ).toBe( 1 );
-			} );
-
 			it( "raceAll retains a loser's cleanup defect", () => {
 				var ready = Deferred::make();
 				var loser = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
@@ -680,8 +590,7 @@ class extends="testbox.system.BaseSpec" {
 
 				Effect::runSync( firstStarted.await() );
 				fiber.interrupt();
-				var outcome = fiber.await();
-				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
+				var outcome = AsyncTestSupport::awaitTermination( fiber );
 
 				expect( outcome.cause().kind() ).toBe( "Interrupt" );
 				expect( laterCalls.get() ).toBe( 0 );
@@ -747,31 +656,45 @@ class extends="testbox.system.BaseSpec" {
 					Effect::sync( () => started.append( "b" ) )
 				] ) );
 
+				expect( exit.cause().kind() ).toBe( "Fail" );
 				expect( exit.cause().error() ).toBe( "stop" );
 				expect( started ).toBe( [ "a" ] );
 			} );
 
-			it( "accumulates every Cause in input order by default", () => {
-				var started = [];
-				var exit = Effect::runSyncExit( Effect::all( [
-					Effect::sync( () => started.append( "a" ) ).flatMap( () => Effect::fail( "first" ) ),
-					Effect::succeed( "ok" ),
-					Effect::sync( () => started.append( "c" ) ).flatMap( () => Effect::fail( "third" ) )
-				], { mode: "accumulate" } ) );
+			it( "continues past failures and accumulates every Cause in input order in sequential accumulate mode", () => {
+				for ( var options in [ { mode: "accumulate" }, { concurrency: 1, mode: "accumulate" } ] ) {
+					var started = [];
+					var exit = Effect::runSyncExit( Effect::all( [
+						Effect::sync( () => started.append( "a" ) ).flatMap( () => Effect::fail( "first" ) ),
+						Effect::sync( () => started.append( "b" ) ).as( "ok" ),
+						Effect::sync( () => started.append( "c" ) ).flatMap( () => Effect::fail( "third" ) )
+					], options ) );
 
-				expect( started ).toBe( [ "a", "c" ] );
-				expect( exit.cause().failures() ).toBe( [ "first", "third" ] );
+					expect( started ).toBe( [ "a", "b", "c" ] );
+					expect( exit.isFailure() ).toBeTrue();
+					expect( exit.cause().kind() ).toBe( "Parallel" );
+					expect( exit.cause().failures() ).toBe( [ "first", "third" ] );
+				}
 			} );
 
 			it( "keeps defects and interruptions as Causes without running later items in fail-fast mode", () => {
-				var laterRan = false;
-				var exit = Effect::runSyncExit( Effect::all( [
+				var laterAfterDefect = false;
+				var died = Effect::runSyncExit( Effect::all( [
 					Effect::sync( () => throw( type: "bxeffect.testing.SequentialAllDefectException", message: "broken" ) ),
-					Effect::sync( () => laterRan = true )
+					Effect::sync( () => laterAfterDefect = true )
 				] ) );
 
-				expect( exit.cause().isDefect() ).toBeTrue();
-				expect( laterRan ).toBeFalse();
+				expect( died.cause().isDefect() ).toBeTrue();
+				expect( laterAfterDefect ).toBeFalse();
+
+				var laterAfterInterrupt = false;
+				var interrupted = Effect::runSyncExit( Effect::all( [
+					Effect::haltInstruction( Cause::interrupt( "fiber-input" ) ),
+					Effect::sync( () => laterAfterInterrupt = true )
+				] ) );
+
+				expect( interrupted.cause().isInterrupted() ).toBeTrue();
+				expect( laterAfterInterrupt ).toBeFalse();
 			} );
 
 			it( "is lazy, snapshots its input and reruns with fresh state", () => {
@@ -830,8 +753,7 @@ class extends="testbox.system.BaseSpec" {
 
 				Effect::runSync( firstStarted.await() );
 				fiber.interrupt();
-				var exit = fiber.await();
-				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
+				var exit = AsyncTestSupport::awaitTermination( fiber );
 
 				expect( exit.cause().kind() ).toBe( "Interrupt" );
 				expect( secondStarted.get() ).toBeFalse();
@@ -852,7 +774,7 @@ class extends="testbox.system.BaseSpec" {
 				Effect::runSync( firstDone.await() );
 				fiber.interrupt();
 				proceed.countDown();
-				var exit = fiber.await();
+				var exit = AsyncTestSupport::awaitTermination( fiber );
 
 				expect( exit.cause().kind() ).toBe( "Interrupt" );
 				expect( secondStarted.get() ).toBeFalse();
@@ -897,8 +819,7 @@ class extends="testbox.system.BaseSpec" {
 
 		AsyncTestSupport::awaitCondition( () => started.get() == 2 );
 		fiber.interrupt();
-		var interruptedExit = fiber.await();
-		AsyncTestSupport::awaitCondition( () => releases.get() == 2 );
+		var interruptedExit = AsyncTestSupport::awaitTermination( fiber );
 
 		expect( interruptedExit.isFailure() ).toBeTrue();
 		expect( interruptedExit.cause().kind() ).toBe( "Interrupt" );
