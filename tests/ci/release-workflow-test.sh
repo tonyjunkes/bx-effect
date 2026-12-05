@@ -140,7 +140,7 @@ latest_leg_checks() {
   done
   step 'Verify release automation' "$verify" | grep -Fq 'bash tests/ci/release-workflow-test.sh'
   step 'Inspect package metadata' "$verify" | grep -Fxq '        run: box package show'
-  step 'Verify installed consumer' "$verify" | grep -Fq 'Smoke.bxm'
+  step 'Verify installed consumer' "$verify" | grep -Fq 'smoke.bxs'
   [[ "$(grep -c 'box package show' "$verify")" == 1 ]]
   expect_failure grep -q 'box package show' "$pr" "$workflow"
 }

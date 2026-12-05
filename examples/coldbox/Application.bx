@@ -15,7 +15,6 @@ class {
 
 	/**
 	 * Dispatches through ColdBox, including its native reinitialization checks.
-	 * @targetPage Requested template.
 	 */
 	boolean function onRequestStart( required string targetPage ) {
 		return application.cbBootstrap.onRequestStart( arguments.targetPage );

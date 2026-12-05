@@ -62,8 +62,6 @@ class {
 
 	/**
 	 * Appends one wrapped value; the caller must hold the parent hub lock.
-	 *
-	 * @value Value carried by this operation; may be null.
 	 */
 	void function enqueueNative( any value ) {
 		variables.items.addLast( { value: arguments.value } );

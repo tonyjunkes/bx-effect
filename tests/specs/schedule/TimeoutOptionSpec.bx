@@ -1,0 +1,98 @@
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import models.effect.testing.TestClock@bxeffect;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import tests.resources.AsyncTestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "timeoutOption", () => {
+			it( "is lazy and does not start the source until executed", () => {
+				var started = 0;
+				var program = Effect::sync( () => { started++; return 1; } ).timeoutOption( 10 );
+				expect( started ).toBe( 0 );
+				var clock = new TestClock();
+				var present = new EffectRuntime( { clock: clock } ).runFuture( program ).get( 3000 );
+				expect( started ).toBe( 1 );
+				expect( present.isPresent() ).toBeTrue();
+			} );
+
+			it( "succeeds with a present Attempt when the source completes before the deadline", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var result = runtime.runFuture( Effect::succeed( "ready" ).timeoutOption( 10 ) ).get( 3000 );
+				expect( result.isPresent() ).toBeTrue();
+				expect( result.get() ).toBe( "ready" );
+				AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 0 );
+			} );
+
+			it( "succeeds with an empty Attempt when the deadline passes first", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var outcomeFuture = runtime.runFuture( Effect::sleep( 50 ).as( "late" ).timeoutOption( 10 ) );
+				AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 2 );
+				clock.advance( 10 );
+				var result = outcomeFuture.get( 3000 );
+				expect( result.isPresent() ).toBeFalse();
+			} );
+
+			it( "propagates source failures, including a source error that reuses the TimeoutError tag", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var sourceFailure = { _tag: "TimeoutError", origin: "source" };
+				var outcome = runtime.runFutureExit( Effect::fail( sourceFailure ).timeoutOption( 10 ) ).get( 3000 );
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.cause().error().origin ).toBe( "source" );
+				var defect = runtime.runFutureExit( Effect::die( "boom" ).timeoutOption( 10 ) ).get( 3000 );
+				expect( defect.cause().kind() ).toBe( "Die" );
+			} );
+
+			it( "awaits source finalizers after a timeout before reporting absence", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var cleanupEntered = new CountDownLatch( 1 );
+				var releaseCleanup = new CountDownLatch( 1 );
+				var source = Effect::sleep( 1000 ).ensuring( Effect::sync( () => {
+					cleanupEntered.countDown();
+					if ( !releaseCleanup.await( 3, TimeUnit::SECONDS ) ) {
+						throw( type: "bxeffect.testing.GateTimeoutException", message: "cleanup gate" );
+					}
+				} ) );
+				var outcomeFuture = runtime.runFuture( source.timeoutOption( 10 ) );
+				try {
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 2 );
+					clock.advance( 10 );
+					expect( cleanupEntered.await( 3, TimeUnit::SECONDS ) ).toBeTrue();
+					expect( outcomeFuture.isDone() ).toBeFalse();
+					releaseCleanup.countDown();
+					expect( outcomeFuture.get( 3000 ).isPresent() ).toBeFalse();
+				} finally {
+					releaseCleanup.countDown();
+					outcomeFuture.get( 3000 );
+				}
+			} );
+
+			it( "cancels a pending tryBoxFuture source and yields an empty Attempt instead of a transport error", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var pending = futureNew();
+				var transportMapped = 0;
+				var program = Effect::tryBoxFuture(
+					try: () => pending,
+					catch: error => { transportMapped++; return { _tag: "TransportError" }; }
+				).timeoutOption( 10 );
+				var outcomeFuture = runtime.runFutureExit( program );
+				AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+				clock.advance( 10 );
+				var outcome = outcomeFuture.get( 3000 );
+				expect( outcome.isSuccess() ).toBeTrue();
+				expect( outcome.value().isPresent() ).toBeFalse();
+				expect( pending.isCancelled() ).toBeTrue();
+				expect( transportMapped ).toBe( 0 );
+			} );
+		} );
+	}
+
+}

@@ -1,0 +1,270 @@
+import models.effect.Effect@bxeffect;
+import models.effect.FiberSet@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "FiberSet", () => {
+			it( "tracks running members and removes each one when it finishes", () => {
+				var release = new CountDownLatch( 1 );
+				var worker = Effect::sync( () => awaitLatch( release ) );
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( worker )
+					.flatMap( () => workers.run( worker ) )
+					.flatMap( () => workers.size() )
+					.flatMap( ( runningSize ) => Effect::sync( () => {
+						release.countDown();
+						return runningSize;
+					} ) )
+					.flatMap( ( runningSize ) => workers.awaitEmpty().flatMap( () => workers.size() ).map( ( drainedSize ) => [ runningSize, drainedSize ] ) ) );
+				expect( Effect::runSync( program ) ).toBe( [ 2, 0 ] );
+			} );
+
+			it( "fails join with the first member failure while other members keep running", () => {
+				var release = new CountDownLatch( 1 );
+				var slow = Effect::sync( () => awaitLatch( release ) ).as( "slow" );
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( slow ).flatMap( ( slowFiber ) =>
+					workers.run( Effect::fail( "delivery-failed" ) )
+						.flatMap( () => workers.join().exit() )
+						.flatMap( ( joinExit ) => Effect::sync( () => {
+							var stillRunning = !slowFiber.isDone();
+							release.countDown();
+							return { joinExit: joinExit, stillRunning: stillRunning, slowValue: slowFiber.join() };
+						} ) )
+				) );
+				var outcome = Effect::runSync( program );
+				expect( outcome.joinExit.cause().failures() ).toBe( [ "delivery-failed" ] );
+				expect( outcome.stillRunning ).toBeTrue();
+				expect( outcome.slowValue ).toBe( "slow" );
+			} );
+
+			it( "succeeds join once every member has ended without failure, ignoring interrupted members", () => {
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::succeed( 1 ) )
+					.flatMap( () => workers.run( Effect::fromBoxFuture( () => futureNew() ) ) )
+					.flatMap( ( blocked ) => Effect::sync( () => blocked.interrupt() ) )
+					.flatMap( () => workers.join() )
+					.flatMap( () => workers.size() ) );
+				expect( Effect::runSync( program ) ).toBe( 0 );
+				expect( Effect::runSync( FiberSet::make().flatMap( ( workers ) => workers.join() ) ) ).toBeNull();
+			} );
+
+			it( "keeps defects in the join Cause and reports the first failure to later joins", () => {
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::die( "worker-bug" ) )
+					.flatMap( () => workers.join().exit() )
+					.flatMap( ( firstExit ) => workers.run( Effect::fail( "later" ) )
+						.flatMap( () => workers.awaitEmpty() )
+						.flatMap( () => workers.join().exit() )
+						.map( ( secondExit ) => [ firstExit, secondExit ] ) ) );
+				var exits = Effect::runSync( program );
+				expect( exits[ 1 ].cause().defects() ).toBe( [ "worker-bug" ] );
+				expect( exits[ 2 ].cause().defects() ).toBe( [ "worker-bug" ] );
+			} );
+
+			it( "clears by interrupting and awaiting current members, then keeps admitting new ones", () => {
+				var stopped = new AtomicInteger( 0 );
+				var started = new CountDownLatch( 2 );
+				var blocked = Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( blocked )
+					.flatMap( ( first ) => workers.run( blocked ).flatMap( ( second ) => Effect::sync( () => awaitLatch( started ) )
+						.flatMap( () => workers.clear() )
+						.flatMap( () => Effect::sync( () => {
+							return {
+								stoppedAfterClear : stopped.get(),
+								exits : [ first.await().cause().kind(), second.await().cause().kind() ]
+							};
+						} ) ) ) )
+					.flatMap( ( cleared ) => workers.size().flatMap( ( clearedSize ) => workers.run( Effect::succeed( "after" ) )
+						.flatMap( ( later ) => Effect::sync( () => later.join() ) )
+						.flatMap( ( laterValue ) => workers.join().map( () => [ cleared, clearedSize, laterValue ] ) ) ) ) );
+				var outcome = Effect::runSync( program );
+				expect( outcome[ 1 ].stoppedAfterClear ).toBe( 2 );
+				expect( outcome[ 1 ].exits ).toBe( [ "Interrupt", "Interrupt" ] );
+				expect( outcome[ 2 ] ).toBe( 0 );
+				expect( outcome[ 3 ] ).toBe( "after" );
+			} );
+
+			it( "interrupts and awaits members when the owning Scope closes, before that Scope's finalizers", () => {
+				var events = new CopyOnWriteArrayList();
+				var started = new CountDownLatch( 2 );
+				var member = ( name ) => Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( name & ":stopped" ) ) );
+				var region = Effect::acquireRelease( Effect::succeed( "connection" ), ( value ) => Effect::sync( () => events.add( "region:release" ) ) )
+					.flatMap( () => FiberSet::make() )
+					.tap( ( workers ) => workers.run( member( "a" ) ) )
+					.tap( ( workers ) => workers.run( member( "b" ) ) )
+					.tap( () => Effect::sync( () => awaitLatch( started ) ) );
+				var program = Effect::scoped( region ).flatMap( ( workers ) => workers.size().map( ( closedSize ) => {
+					events.add( "after-region" );
+					return { workers: workers, closedSize: closedSize };
+				} ) );
+				var outcome = Effect::runSync( program );
+				var recorded = events.toArray();
+				expect( recorded.len() ).toBe( 4 );
+				expect( recorded.slice( 1, 2 ).sort( "text" ) ).toBe( [ "a:stopped", "b:stopped" ] );
+				expect( recorded.slice( 3 ) ).toBe( [ "region:release", "after-region" ] );
+				expect( outcome.closedSize ).toBe( 0 );
+			} );
+
+			it( "returns an interrupted, untracked Fiber from run after the owning Scope closed", () => {
+				var calls = new AtomicInteger( 0 );
+				var workers = Effect::runSync( FiberSet::make() );
+				var late = Effect::runSync( workers.run( Effect::sync( () => calls.incrementAndGet() ) ) );
+				expect( late.await().cause().kind() ).toBe( "Interrupt" );
+				expect( AsyncTestSupport::isTerminated( late ) ).toBeTrue();
+				expect( calls.get() ).toBe( 0 );
+				expect( Effect::runSync( workers.size() ) ).toBe( 0 );
+				expect( Effect::runSync( workers.join() ) ).toBeNull();
+			} );
+
+			it( "is lazy: building make or run neither creates a set nor forks", () => {
+				var calls = new AtomicInteger( 0 );
+				var counted = Effect::sync( () => calls.incrementAndGet() );
+				var makeSet = FiberSet::make();
+				var program = makeSet.flatMap( ( workers ) => {
+					var pending = workers.run( counted );
+					return workers.size().flatMap( ( beforeRun ) => pending.flatMap( () => workers.awaitEmpty() )
+						.flatMap( () => pending )
+						.flatMap( () => workers.awaitEmpty() )
+						.map( () => [ beforeRun, calls.get() ] ) );
+				} );
+				expect( calls.get() ).toBe( 0 );
+				expect( Effect::runSync( program ) ).toBe( [ 0, 2 ] );
+				var pair = Effect::runSync( makeSet.zip( makeSet ) );
+				expect( pair[ 1 ] === pair[ 2 ] ).toBeFalse();
+			} );
+
+			it( "gives members the Context at the run site and restores the caller's Context", () => {
+				var tag = ServiceTag::of( "fiberSet/Context" );
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::service( tag ) )
+					.provideService( tag, "provided" )
+					.flatMap( ( member ) => Effect::sync( () => member.join() ) )
+					.flatMap( ( memberValue ) => Effect::service( tag ).exit().map( ( afterExit ) => [ memberValue, afterExit.cause().kind() ] ) ) );
+				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
+			} );
+
+			it( "interrupts one waiter without cancelling the set or other waiters", () => {
+				var release = new CountDownLatch( 1 );
+				var joiners = new CopyOnWriteArrayList();
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::sync( () => awaitLatch( release ) ) )
+					.flatMap( ( member ) => AsyncTestSupport::recordWorker( joiners )
+						.flatMap( () => workers.join() ).fork().flatMap( ( cancelledWaiter ) => workers.awaitEmpty().fork()
+						.flatMap( ( drainWaiter ) => Effect::sync( () => {
+							AsyncTestSupport::awaitBlockedWorkers( joiners, 1 );
+							cancelledWaiter.interrupt();
+							var cancelledExit = AsyncTestSupport::awaitTermination( cancelledWaiter );
+							var memberRunning = !member.isDone();
+							release.countDown();
+							return {
+								cancelled : cancelledExit.cause().kind(),
+								memberRunning : memberRunning,
+								drained : drainWaiter.await().isSuccess()
+							};
+						} ) ) ) )
+					.flatMap( ( outcome ) => workers.join().as( outcome ) ) );
+				expect( Effect::runSync( program ) ).toBe( { cancelled: "Interrupt", memberRunning: true, drained: true } );
+			} );
+
+			it( "keeps a member tracked and owned when the Fiber calling run is interrupted", () => {
+				var stopped = new CountDownLatch( 1 );
+				var started = new CountDownLatch( 1 );
+				var blocked = Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => stopped.countDown() ) );
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( blocked )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.fork()
+					.flatMap( ( caller ) => Effect::sync( () => {
+						awaitLatch( started );
+						caller.interrupt();
+						AsyncTestSupport::awaitTermination( caller );
+						return null;
+					} ) )
+					.flatMap( () => workers.size() )
+					.flatMap( ( trackedSize ) => workers.clear().map( () => [ trackedSize, stopped.getCount() ] ) ) );
+				expect( Effect::runSync( program ) ).toBe( [ 1, 0 ] );
+			} );
+
+			it( "reports a joined member's cleanup failure exactly once", () => {
+				var member = Effect::scoped( Effect::acquireRelease(
+					Effect::succeed( "connection" ),
+					( resource ) => Effect::fail( "release" )
+				) );
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( member ).flatMap( () => workers.join() ) );
+
+				var outcome = Effect::runSyncExit( program );
+
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:release:cleanup" ] );
+			} );
+
+			it( "reports a cleared member's cleanup failure exactly once, through its Scope", () => {
+				var started = new CountDownLatch( 1 );
+				var member = Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::fail( "release" ) );
+				var observed = {};
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( member )
+					.flatMap( () => Effect::sync( () => awaitLatch( started ) ) )
+					.flatMap( () => workers.clear().exit() )
+					.flatMap( ( clearExit ) => workers.join().exit().map( ( joinExit ) => {
+						observed.clear = clearExit.isSuccess();
+						observed.join = joinExit.isSuccess();
+						return null;
+					} ) ) );
+
+				var outcome = Effect::runSyncExit( program );
+
+				expect( observed ).toBe( { clear: true, join: true } );
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:release:cleanup" ] );
+			} );
+
+			it( "forgets the first member failure when the set is cleared", () => {
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::fail( "before-clear" ) )
+					.flatMap( () => workers.awaitEmpty() )
+					.flatMap( () => workers.clear() )
+					.flatMap( () => workers.join().exit() ) );
+
+				expect( Effect::runSync( program ).isSuccess() ).toBeTrue();
+			} );
+
+			it( "completes a member handle only after the member has left the set", () => {
+				var started = new CountDownLatch( 1 );
+				var member = Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sleep( 300 ) );
+				var program = FiberSet::make().flatMap( ( workers ) => workers.run( member ).flatMap( ( handle ) => Effect::sync( () => {
+					awaitLatch( started );
+					handle.interrupt();
+					handle.await();
+				} ) ).flatMap( () => workers.size() ) );
+
+				expect( Effect::runSync( program ) ).toBe( 0 );
+			} );
+		} );
+	}
+
+	/**
+	 * Renders each leaf as kind, value, and origin so assertions read in tree order.
+	 */
+	private array function describeReasons( required any failureCause ) {
+		return arguments.failureCause.reasons().map( ( reason ) => {
+			var leafValue = reason.kind() == "Fail" ? reason.error() : reason.kind() == "Die" ? "defect" : "interrupt";
+			return reason.kind() & ":" & leafValue & ":" & ( reason.isCleanup() ? "cleanup" : "primary" );
+		} );
+	}
+
+	private function awaitLatch( required any latch ) {
+		if ( !arguments.latch.await( 5, TimeUnit::SECONDS ) ) {
+			throw( type: "bxeffect.testing.TestTimeoutException", message: "Latch was not released" );
+		}
+		return null;
+	}
+
+}

@@ -122,8 +122,41 @@ class extends="testbox.system.BaseSpec" {
 					: Effect::sync( () => awaitGate( entered ) ).flatMap( () => Effect::fail( "mapped" ) ),
 					{ concurrency: 3 } ).runCollect() );
 				expect( outcome.cause().failures() ).toBe( [ "mapped", "release" ] );
+				expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+					.toBe( [ "mapped:false", "release:true" ] );
 				expect( pending.isCancelled() ).toBeTrue();
 				expect( input.isShutdown() ).toBeFalse();
+			} );
+
+			it( "keeps typed recovery after the pipeline from discarding retained mapper cleanup", () => {
+				var recoveries = [
+					( pipeline, handled ) => pipeline.runCollect().catchAll( error => handled( error ) ),
+					( pipeline, handled ) => pipeline.runCollect().catchIf( error => true, error => handled( error ) ),
+					( pipeline, handled ) => pipeline.runCollect().catchTag( "java.lang.String", error => handled( error ) ),
+					( pipeline, handled ) => pipeline.runCollect().orElse( Effect::suspend( () => handled( "fallback" ) ) ),
+					( pipeline, handled ) => pipeline.runCollect().tapError( error => handled( error ) ),
+					( pipeline, handled ) => pipeline.catchAll( error => Stream::fromEffect( handled( error ) ) ).runCollect(),
+					( pipeline, handled ) => pipeline.runCollect().retry( { times: 2 } )
+				];
+				recoveries.each( recover => {
+					var handlerRuns = new AtomicInteger();
+					var attempts = new AtomicInteger();
+					var outcome = runProgram( recover(
+						Stream::suspend( () => { attempts.incrementAndGet(); return blockedOrderedPipeline(); } ),
+						error => Effect::sync( () => handlerRuns.incrementAndGet() )
+					) );
+					expect( handlerRuns.get() ).toBe( 0 );
+					expect( attempts.get() ).toBe( 1 );
+					expect( outcome.cause().failures() ).toBe( [ "mapped", "release" ] );
+					expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+						.toBe( [ "mapped:false", "release:true" ] );
+				} );
+
+				var seen = runProgram( blockedOrderedPipeline().runCollect().catchCause( failureCause => Effect::succeed( failureCause.failures() ) ) );
+				expect( seen.value() ).toBe( [ "mapped", "release" ] );
+				var primaryOnly = runProgram( Effect::all( [ Effect::fail( "a" ), Effect::fail( "b" ) ], { mode: "accumulate", concurrency: 2 } )
+					.catchAll( error => Effect::succeed( error ) ) );
+				expect( primaryOnly.value() ).toBe( "a" );
 			} );
 
 			it( "retains an upstream failure while interrupting pending mappers", () => {
@@ -135,6 +168,8 @@ class extends="testbox.system.BaseSpec" {
 					Effect::fromBoxFuture( () => { entered.countDown(); return pending; } )
 						.ensuring( Effect::fail( "release" ) ), { concurrency: 2 } ).runCollect() );
 				expect( outcome.cause().failures() ).toBe( [ "source", "release" ] );
+				expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+					.toBe( [ "source:false", "release:true" ] );
 				expect( outcome.cause().isDefect() ).toBeFalse();
 				expect( pending.isCancelled() ).toBeTrue();
 			} );
@@ -191,6 +226,8 @@ class extends="testbox.system.BaseSpec" {
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
 				expect( outcome.cause().isDefect() ).toBeFalse();
 				expect( outcome.cause().failures() ).toBe( [ "release-1", "release-2" ] );
+				expect( outcome.cause().reasons().filter( reason => reason.kind() == "Fail" ).map( reason => reason.error() & ":" & reason.isCleanup() ) )
+					.toBe( [ "release-1:true", "release-2:true" ] );
 				expect( pending[ 1 ].isCancelled() && pending[ 2 ].isCancelled() ).toBeTrue();
 			} );
 
@@ -200,6 +237,7 @@ class extends="testbox.system.BaseSpec" {
 				var outcome = runProgram( streamProgram.fork().flatMap( child =>
 					Effect::fromBoxFuture( () => child.terminationFuture() ).as( "parent" ) ) );
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
+				expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) ).toBe( [ "release:true" ] );
 			} );
 
 			it( "retains mapper cleanup once when upstream fails before queued delivery", () => {
@@ -225,7 +263,10 @@ class extends="testbox.system.BaseSpec" {
 				} ) );
 				var fiber = runtime.runFork( program );
 				try {
-					expect( AsyncTestSupport::awaitTermination( fiber, 10000 ).cause().failures() ).toBe( [ "mapped", "release" ] );
+					var outcome = AsyncTestSupport::awaitTermination( fiber, 10000 );
+					expect( outcome.cause().failures() ).toBe( [ "mapped", "release" ] );
+					expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+						.toBe( [ "mapped:false", "release:true" ] );
 				} finally {
 					consumerEntered.countDown();
 					mapperDone.countDown();
@@ -293,8 +334,16 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "rejects unsupported and unbounded options eagerly", () => {
-				for ( var settings in [ { concurrency: 0 }, { concurrency: 1.5 }, { concurrency: "unbounded" }, { mode: "accumulate" }, { unordered: "invalid" } ] ) {
-					expect( () => Stream::empty().mapEffect( value => Effect::succeed( value ), settings ) ).toThrow();
+				var rejected = [
+					{ settings: { concurrency: 0 }, type: "bxeffect.InvalidConcurrencyException" },
+					{ settings: { concurrency: 1.5 }, type: "bxeffect.InvalidConcurrencyException" },
+					{ settings: { concurrency: "unbounded" }, type: "bxeffect.InvalidConcurrencyException" },
+					{ settings: { mode: "accumulate" }, type: "bxeffect.InvalidStreamOptionException" },
+					{ settings: { unordered: "invalid" }, type: "bxeffect.InvalidStreamOptionException" }
+				];
+				for ( var invalid in rejected ) {
+					var settings = invalid.settings;
+					expect( () => Stream::empty().mapEffect( value => Effect::succeed( value ), settings ) ).toThrow( type: invalid.type );
 				}
 			} );
 		} );
@@ -307,6 +356,20 @@ class extends="testbox.system.BaseSpec" {
 		} finally {
 			stopFiber( fiber );
 		}
+	}
+
+	/**
+	 * Builds the fail-fast scenario: a blocked ordered item with failing release and a failing sibling.
+	 */
+	private any function blockedOrderedPipeline() {
+		var input = Queue::unbounded();
+		Effect::runSync( input.offer( 1 ).zip( input.offer( 2 ) ) );
+		var entered = new CountDownLatch( 1 );
+		var pending = futureNew();
+		return Stream::fromQueue( input ).mapEffect( value => value == 1
+			? Effect::fromBoxFuture( () => { entered.countDown(); return pending; } ).ensuring( Effect::fail( "release" ) )
+			: Effect::sync( () => awaitGate( entered ) ).flatMap( () => Effect::fail( "mapped" ) ),
+			{ concurrency: 3 } );
 	}
 
 	private void function stopFiber( required any fiber ) {

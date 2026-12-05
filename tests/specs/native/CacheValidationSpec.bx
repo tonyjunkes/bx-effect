@@ -60,7 +60,7 @@ class extends="testbox.system.BaseSpec" {
 				// Two callers force contention without exhausting Java 21 carriers inside native monitor waits.
 				var workers = new java.util.concurrent.atomic.AtomicReferenceArray( 2 );
 				for ( var index = 1; index <= 2; index++ ) { programs.append( observeCacheWorker( program, workers, index - 1 ) ); }
-				var rootFiber = Effect::runFork( Effect::all( programs ).provideService( cacheTag, provider ) );
+				var rootFiber = Effect::runFork( Effect::all( programs, { concurrency: "unbounded" } ).provideService( cacheTag, provider ) );
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
 					AsyncTestSupport::awaitCondition( () => cacheWorkersWaiting( workers ), 3000 );

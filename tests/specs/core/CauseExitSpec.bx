@@ -59,7 +59,7 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "inspects and maps deep Cause trees without growing the JVM stack", () => {
-				var depth = 2000;
+				var depth = 5000;
 				var effectCause = Cause::fail( 0 );
 				for ( var index = 1; index <= depth; index++ ) {
 					effectCause = Cause::sequential( effectCause, Cause::fail( index ) );

@@ -17,9 +17,6 @@ class {
 		return this;
 	}
 
-	/**
-	 * Creates a Context with no services.
-	 */
 	static Context function empty() {
 		return new Context();
 	}
@@ -27,7 +24,6 @@ class {
 	/**
 	 * Creates a Context with one added or replaced binding.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 * @service Service implementation stored by reference.
 	 */
 	Context function add( required ServiceTag tag, any service ) {
@@ -42,7 +38,6 @@ class {
 	/**
 	 * Looks up a tag; missing services throw context.MissingServiceException with sorted available tags.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 */
 	any function get( required ServiceTag tag ) {
 		var serviceKey = arguments.tag.key();
@@ -64,7 +59,6 @@ class {
 	/**
 	 * Checks whether a tag is bound without retrieving the service.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 */
 	boolean function has( required ServiceTag tag ) {
 		return structKeyExists( variables.services, arguments.tag.key() );

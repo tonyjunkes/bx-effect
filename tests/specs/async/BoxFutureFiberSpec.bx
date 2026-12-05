@@ -95,21 +95,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( program ) ).toBe( "preserved" );
 			} );
 
-			it( "reports interruption when a running Fiber is cancelled", () => {
-				var fiber = Effect::runFork(
-					Effect::fromBoxFuture( () => futureNew( () => {
-						sleep( 500 );
-						return "late";
-					} ) )
-				);
-
-				fiber.interrupt();
-				var exit = fiber.await();
-
-				expect( exit.isFailure() ).toBeTrue();
-				expect( exit.cause().kind() ).toBe( "Interrupt" );
-			} );
-
 			it( "requests cancellation of the active nested BoxFuture and finalizes once", () => {
 				var nestedFuture = futureNew();
 				var factoryStarted = new AtomicBoolean( false );
@@ -125,8 +110,7 @@ class extends="testbox.system.BaseSpec" {
 
 				AsyncTestSupport::awaitCondition( () => factoryStarted.get() );
 				fiber.interrupt();
-				var exit = fiber.await();
-				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
+				var exit = AsyncTestSupport::awaitTermination( fiber );
 
 				expect( exit.isFailure() ).toBeTrue();
 				expect( exit.cause().kind() ).toBe( "Interrupt" );

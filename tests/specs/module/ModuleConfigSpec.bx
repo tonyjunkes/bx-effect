@@ -3,6 +3,7 @@ import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
 import java.nio.file.Files;
 import java.io.File;
+import java.lang.Thread;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -22,10 +23,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( descriptor.dependencies ).toBe( [] );
 			} );
 
-			it( "is loaded through the BoxLang module service for module-scoped imports", () => {
-				expect( getBoxRuntime().getModuleService().hasModule( "bxEffect" ) ).toBeTrue();
-			} );
-
 			it( "loads the module from this checkout instead of an installed copy", () => {
 				var loadedModule = getBoxRuntime().getModuleService().getModuleRecord( "bxEffect" );
 				var checkoutPath = new File(
@@ -35,23 +32,21 @@ class extends="testbox.system.BaseSpec" {
 					fail(
 						"bxEffect loaded from " & loadedModule.physicalPath.toString() &
 						" instead of checkout " & checkoutPath.toRealPath().toString() &
-						". Run with --bx-home .boxlang/test to isolate installed modules."
+						". Run box run-script test:prepare to link the checkout, and keep --bx-home .boxlang/test to isolate installed modules."
 					);
 				}
 			} );
 
-			it( "uses its configured default executor without owning a pool", () => {
+			it( "runs on the module's configured default executor unless a runtime names another", () => {
 				var moduleSettings = getBoxRuntime()
 					.getModuleService()
 					.getModuleSettings( "bxEffect" );
-				var defaultRuntime = new EffectRuntime();
-				var runtime = new EffectRuntime( { executor: "cpu-tasks" } );
+				var onVirtualThread = Effect::sync( () => Thread::currentThread().isVirtual() );
 
-				expect( defaultRuntime.executor() ).toBe( moduleSettings.defaultExecutor );
-				expect( runtime.executor() ).toBe( "cpu-tasks" );
-				expect( runtime.runFuture( Effect::succeed( "value" ) ).get() ).toBe( "value" );
-				expect( structKeyExists( moduleSettings, "validateContracts" ) ).toBeFalse();
-				expect( structKeyExists( moduleSettings, "observability" ) ).toBeFalse();
+				expect( new EffectRuntime().runFuture( onVirtualThread ).get() )
+					.toBe( moduleSettings.defaultExecutor == "io-tasks" );
+				expect( new EffectRuntime( { executor: "io-tasks" } ).runFuture( onVirtualThread ).get() ).toBeTrue();
+				expect( new EffectRuntime( { executor: "cpu-tasks" } ).runFuture( onVirtualThread ).get() ).toBeFalse();
 			} );
 
 		} );

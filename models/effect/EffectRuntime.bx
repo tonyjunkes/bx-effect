@@ -5,6 +5,7 @@ import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Fiber;
 import bxModules.bxEffect.models.effect.context.Context;
+import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.FiberControl;
 import bxModules.bxEffect.models.effect.internal.LayerMemo;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
@@ -18,14 +19,17 @@ import java.util.ArrayDeque;
  *
  * Each root execution owns a Scope and Layer memo. Child interpreters inherit
  * Context values and share their enclosing Scope and memo. Scoped instructions
- * introduce local ownership; each owner shuts down children before draining
- * finalizers. Observer callbacks are diagnostic-only.
+ * introduce local ownership with a fresh memo. Each Layer provide forks the
+ * memo and owns a local Scope for its builds, released when the provided
+ * program exits. Each owner shuts down children before draining finalizers.
+ * Observer callbacks are diagnostic-only.
  */
 class {
 
 	variables.executorName = null;
 	variables.clock = null;
 	variables.observer = null;
+	variables.detachOwner = null;
 
 	/**
 	 * Configures the execution boundary without starting any program.
@@ -47,8 +51,6 @@ class {
 
 	/**
 	 * Runs immediately, waits for root cleanup, and throws EffectFailureException for a failed Exit.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	any function runSync( required Effect program ) {
 		var effectExit = runSyncExit( arguments.program );
@@ -65,8 +67,6 @@ class {
 
 	/**
 	 * Runs immediately with an empty Context and a fresh root Scope.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	any function runSyncExit( required Effect program ) {
 		return runSyncExitWithContext( arguments.program, Context::empty() );
@@ -74,8 +74,6 @@ class {
 
 	/**
 	 * Starts execution on the configured executor without blocking the caller.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	BoxFuture function runFuture( required Effect program ) {
 		var programToRun = arguments.program;
@@ -84,8 +82,6 @@ class {
 
 	/**
 	 * Starts execution asynchronously with an empty Context and a fresh root Scope.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	BoxFuture function runFutureExit( required Effect program ) {
 		return runFutureExitWithContext( arguments.program, Context::empty() );
@@ -93,8 +89,6 @@ class {
 
 	/**
 	 * Starts a root Fiber with an empty Context and a fresh Scope.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	Fiber function runFork( required Effect program ) {
 		return runForkWithContext( arguments.program, Context::empty() );
@@ -103,7 +97,6 @@ class {
 	/**
 	 * Starts internal interpretation with explicit Context and optional shared ownership.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @initialContext Service bindings at the start of interpretation.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 * @sharedScope Optional externally owned Scope; null creates a fresh owned root Scope.
@@ -144,6 +137,18 @@ class {
 	}
 
 	/**
+	 * Internal: routes `forkDetach` admission from every interpreter of this runtime, including
+	 * finalizers, to an owner. The owner's `admitDetached( program, context )` returns the
+	 * started Fiber, or null when it no longer admits work.
+	 *
+	 * @owner Runtime-private owner such as ManagedRuntime.
+	 */
+	EffectRuntime function ownDetachedFibers( required any owner ) {
+		variables.detachOwner = arguments.owner;
+		return this;
+	}
+
+	/**
 	 * Reads the runtime's live or injected Clock.
 	 */
 	any function clock() {
@@ -151,30 +156,19 @@ class {
 	}
 
 	/**
-	 * Resolves the activated module's default executor with a defensive fallback.
+	 * Resolves the activated module's default executor, or io-tasks when the module is not registered.
 	 */
 	private string function resolveDefaultExecutor() {
-		var fallbackExecutor = "io-tasks";
-		try {
-			var moduleService = getBoxRuntime().getModuleService();
-			if ( !moduleService.hasModule( "bxEffect" ) ) {
-				return fallbackExecutor;
-			}
-
-			var moduleSettings = moduleService.getModuleSettings( "bxEffect" );
-			return structKeyExists( moduleSettings, "defaultExecutor" )
-				? moduleSettings.defaultExecutor
-				: fallbackExecutor;
-		} catch ( any error ) {
-			ThrowablePolicy::rethrowIfFatal( error );
-			return fallbackExecutor;
+		var moduleService = getBoxRuntime().getModuleService();
+		if ( !moduleService.hasModule( "bxEffect" ) ) {
+			return "io-tasks";
 		}
+		return moduleService.getModuleSettings( "bxEffect" ).defaultExecutor ?: "io-tasks";
 	}
 
 	/**
 	 * Starts a Fiber with separate public completion and actual termination futures.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @initialContext Service bindings at the start of interpretation.
 	 * @sharedScope Optional externally owned Scope; null creates a fresh owned root Scope.
 	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
@@ -195,25 +189,22 @@ class {
 		var terminationFuture = futureNew();
 		// Public cancellation may resolve runtimeFuture before its worker exits.
 		// Owners wait on this separate signal before releasing shared resources.
-		var runtimeFuture = futureNew(
-			() => {
-				try {
-					var completedExit = runSyncExitWithContext(
-						programToRun,
-						contextToUse,
-						controlState,
-						scopeToUse,
-						layerMemoToUse
-					);
-					terminationFuture.complete( completedExit );
-					return completedExit;
-				} catch ( any error ) {
-					terminationFuture.complete( Exit::failure( Cause::die( error ) ) );
-					throw( object: error );
-				}
-			},
-			executor()
-		);
+		var runtimeFuture = futureNew(() => {
+			try {
+				var completedExit = runSyncExitWithContext(
+					programToRun,
+					contextToUse,
+					controlState,
+					scopeToUse,
+					layerMemoToUse
+				);
+				terminationFuture.complete( completedExit );
+				return completedExit;
+			} catch ( any error ) {
+				terminationFuture.complete( Exit::failure( Cause::die( error ) ) );
+				throw( object: error );
+			}
+		}, executor());
 		return new Fiber(
 			future: runtimeFuture,
 			fiberId: fiberId,
@@ -226,7 +217,6 @@ class {
 	 * Interprets instruction nodes with an explicit continuation stack,
 	 * restoring Context and unwinding cleanup on every outcome.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @initialContext Service bindings at the start of interpretation.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 * @sharedScope Optional externally owned Scope; null creates a fresh owned root Scope.
@@ -281,6 +271,20 @@ class {
 						runtimeContext = successFrame.context;
 						break;
 					}
+					if ( successFrame.kind == "RestoreMemo" ) {
+						runtimeLayerMemo = successFrame.layerMemo;
+						break;
+					}
+					if ( successFrame.kind == "CloseProvide" ) {
+						var provideExit = closeProvide( Exit::success( current.value ), successFrame, arguments.controlState, interruptionObserved );
+						runtimeScope = successFrame.scope;
+						runtimeLayerMemo = successFrame.layerMemo;
+						runtimeContext = successFrame.context;
+						current = provideExit.isSuccess()
+							? { kind: "Succeed", value: provideExit.value() }
+							: haltInstruction( provideExit.cause() );
+						break;
+					}
 					if ( successFrame.kind == "CloseLocalScope" ) {
 						var localExit = closeLocalScope( Exit::success( current.value ), runtimeScope, arguments.controlState, interruptionObserved );
 						runtimeScope = successFrame.scope;
@@ -313,19 +317,15 @@ class {
 									Exit::failure( registrationCause ), runtimeContext
 								);
 								current = haltInstruction( releaseExit.isFailure()
-									? Cause::sequential( registrationCause, releaseExit.cause() )
+									? Cause::sequential( registrationCause, retainCleanup( releaseExit.cause(), arguments.controlState ) )
 									: registrationCause );
-								if ( releaseExit.isFailure() ) {
-									recordCleanup( releaseExit.cause(), arguments.controlState );
-								}
 							}
 							break;
 						}
 						if ( successFrame.kind == "ProvideLayer" ) {
-							continuations.addLast( {
-								kind : "RestoreContext",
-								context : runtimeContext
-							} );
+							// The provide's Scope owns only its builds; the provided program
+							// keeps the enclosing owner. CloseProvide restores the Context.
+							runtimeScope = successFrame.scope;
 							runtimeContext = runtimeContext.merge( current.value );
 							current = successFrame.effect.instructionNode();
 							break;
@@ -356,6 +356,7 @@ class {
 								effect : successFrame.effect,
 								schedule : successFrame.schedule,
 								recurrence : successFrame.recurrence,
+								startedAt : successFrame.startedAt,
 								scheduledAt : isNull( successFrame.scheduledAt )
 									? variables.clock.now()
 									: successFrame.scheduledAt
@@ -369,7 +370,8 @@ class {
 									successFrame.recurrence,
 									current.value,
 									successFrame.scheduledAt,
-									variables.clock.now()
+									variables.clock.now(),
+									successFrame.startedAt
 								);
 								if ( repeatDecision.continue ) {
 									continuations.addLast( {
@@ -377,6 +379,7 @@ class {
 										effect : successFrame.effect,
 										schedule : successFrame.schedule,
 										recurrence : successFrame.recurrence + 1,
+										startedAt : successFrame.startedAt,
 										scheduledAt : repeatDecision.nextScheduledAt
 									} );
 									current = {
@@ -397,8 +400,7 @@ class {
 							runtimeContext
 						);
 						if ( finalizerExit.isFailure() ) {
-							recordCleanup( finalizerExit.cause(), arguments.controlState );
-							current = haltInstruction( finalizerExit.cause() );
+							current = haltInstruction( retainCleanup( finalizerExit.cause(), arguments.controlState ) );
 						}
 						break;
 					}
@@ -435,6 +437,23 @@ class {
 							runtimeContext = failureFrame.context;
 							continue;
 						}
+						if ( failureFrame.kind == "RestoreMemo" ) {
+							runtimeLayerMemo = failureFrame.layerMemo;
+							continue;
+						}
+						if ( failureFrame.kind == "CloseProvide" ) {
+							var failedProvideExit = closeProvide( Exit::failure( current.cause ), failureFrame, arguments.controlState, interruptionObserved );
+							runtimeScope = failureFrame.scope;
+							runtimeLayerMemo = failureFrame.layerMemo;
+							runtimeContext = failureFrame.context;
+							current = haltInstruction( failedProvideExit.cause() );
+							// As for local Scopes, acknowledge interruption delivered by closure.
+							if ( !interruptionObserved && !isNull( arguments.controlState )
+								&& arguments.controlState.isInterrupted() && current.cause.isInterrupted() ) {
+								interruptionObserved = true;
+							}
+							continue;
+						}
 						if ( failureFrame.kind == "CloseLocalScope" ) {
 							var failedLocalExit = closeLocalScope( Exit::failure( current.cause ), runtimeScope, arguments.controlState, interruptionObserved );
 							runtimeScope = failureFrame.scope;
@@ -456,23 +475,32 @@ class {
 								runtimeContext
 							);
 							if ( cleanupExit.isFailure() ) {
-								recordCleanup( cleanupExit.cause(), arguments.controlState );
 								current = haltInstruction(
-									Cause::sequential( current.cause, cleanupExit.cause() )
+									Cause::sequential( current.cause, retainCleanup( cleanupExit.cause(), arguments.controlState ) )
 								);
 							}
 							continue;
 						}
 						if ( failureFrame.kind == "Retry" ) {
-							if ( current.cause.kind() != "Fail" ) {
+							var retryable = CauseRecovery::recoverableFailure( current.cause );
+							if ( !retryable.isPresent() ) {
 								continue;
+							}
+							if ( consumesOwnInterruption( current.cause, arguments.controlState ) ) {
+								interruptionObserved = false;
+							}
+							// Retry consumes other primary failures and interruptions like any
+							// typed handler, so exhaustion leaves only the retried failure.
+							if ( current.cause.kind() != "Fail" ) {
+								current = haltInstruction( retryable.get() );
 							}
 							try {
 								var retryDecision = failureFrame.schedule.next(
 									failureFrame.recurrence,
 									current.cause.error(),
 									failureFrame.scheduledAt,
-									variables.clock.now()
+									variables.clock.now(),
+									failureFrame.startedAt
 								);
 								if ( retryDecision.continue ) {
 									notifyObserver( "retry:scheduled", {
@@ -485,6 +513,7 @@ class {
 										effect : failureFrame.effect,
 										schedule : failureFrame.schedule,
 										recurrence : failureFrame.recurrence + 1,
+										startedAt : failureFrame.startedAt,
 										scheduledAt : retryDecision.nextScheduledAt
 									} );
 									current = {
@@ -503,6 +532,11 @@ class {
 							continue;
 						}
 						if ( failureFrame.kind == "FoldCause" ) {
+							if ( failureFrame.typedRecovery && consumesOwnInterruption( current.cause, arguments.controlState ) ) {
+								// Typed recovery consumes interruption leaves only as Cause data.
+								// The running Fiber's request takes effect again at the next check.
+								interruptionObserved = false;
+							}
 							try {
 								current = failureFrame.onFailure( current.cause ).instructionNode();
 							} catch ( any error ) {
@@ -713,20 +747,47 @@ class {
 					break;
 
 				case "Fork":
+					var interruptWhenClosed = structKeyExists( current, "interruptWhenClosed" ) && current.interruptWhenClosed;
 					try {
 						var childProgram = current.effect;
 						var childContext = runtimeContext;
 						var childScope = structKeyExists( current, "ownerScope" ) ? current.ownerScope : runtimeScope;
-						var childLayerMemo = runtimeLayerMemo;
-						var childFiber = childScope.forkChild( () => runForkWithContext(
+						var childLayerMemo = interruptWhenClosed
+							? ownerLayerMemo( childScope, runtimeScope, runtimeLayerMemo, continuations )
+							: runtimeLayerMemo;
+						var startChild = () => runForkWithContext(
 							childProgram,
 							childContext,
 							childScope,
 							childLayerMemo
-						) );
+						);
+						var childAdmission = structKeyExists( current, "admitChild" ) ? current.admitChild : null;
+						// An admission callback starts and tracks the child under the Scope lock.
+						var childFiber = isNull( childAdmission )
+							? childScope.forkChild( startChild )
+							: childScope.forkChild( () => childAdmission( startChild ) );
 						current = {
 							kind : "Succeed",
 							value : childFiber
+						};
+					} catch ( any error ) {
+						current = interruptWhenClosed && isScopeClosedError( error )
+							&& ( isNull( arguments.controlState ) || !arguments.controlState.isInterrupted() )
+							? { kind: "Succeed", value: interruptedFiber() }
+							: interruptionOrDefectInstruction( error, arguments.controlState );
+					}
+					break;
+
+				case "ForkDetach":
+					try {
+						// A detached Fiber owns a fresh root Scope and Layer memo: it outlives
+						// this lifetime, so it never reuses a build this lifetime releases.
+						var detachedFiber = isNull( variables.detachOwner )
+							? runForkWithContext( current.effect, runtimeContext )
+							: variables.detachOwner.admitDetached( current.effect, runtimeContext );
+						current = {
+							kind : "Succeed",
+							value : isNull( detachedFiber ) ? interruptedFiber() : detachedFiber
 						};
 					} catch ( any error ) {
 						current = interruptionOrDefectInstruction( error, arguments.controlState );
@@ -828,6 +889,17 @@ class {
 					}
 					break;
 
+				case "AccessServiceOption":
+					try {
+						current = {
+							kind : "Succeed",
+							value : runtimeContext.has( current.tag ) ? attempt( runtimeContext.get( current.tag ) ) : attempt()
+						};
+					} catch ( any error ) {
+						current = interruptionOrDefectInstruction( error, arguments.controlState );
+					}
+					break;
+
 					case "ProvideContext":
 					continuations.addLast( {
 						kind : "RestoreContext",
@@ -839,10 +911,25 @@ class {
 
 					case "ProvideLayer":
 						try {
+							// Each provide forks the memo: it reuses enclosing builds, keeps
+							// its own private, and releases them through its own Scope.
+							var provideMemo = current.local ? new LayerMemo() : runtimeLayerMemo.fork();
+							var provideScope = runtimeScope.openLocalScope();
+							continuations.addLast( {
+								kind : "CloseProvide",
+								provideScope : provideScope,
+								provideMemo : provideMemo,
+								scope : runtimeScope,
+								layerMemo : runtimeLayerMemo,
+								context : runtimeContext
+							} );
 							continuations.addLast( {
 								kind : "ProvideLayer",
-								effect : current.effect
+								effect : current.effect,
+								scope : runtimeScope
 							} );
+							runtimeScope = provideScope;
+							runtimeLayerMemo = provideMemo;
 							current = Effect::buildLayerInstruction(
 								current.layer,
 								Context::empty()
@@ -854,6 +941,16 @@ class {
 
 					case "BuildLayer":
 						try {
+							if ( current.layer.isFresh() ) {
+								// A fresh Layer bypasses every enclosing build, including its own.
+								continuations.addLast( {
+									kind : "RestoreMemo",
+									layerMemo : runtimeLayerMemo
+								} );
+								runtimeLayerMemo = new LayerMemo();
+								current = current.layer.build( current.baseContext ).instructionNode();
+								break;
+							}
 							var layerIdentity = current.layer.identity();
 							var layerBuild = runtimeLayerMemo.begin( layerIdentity );
 							if ( layerBuild.owner ) {
@@ -897,6 +994,15 @@ class {
 						}
 						break;
 
+				case "UseLayerMemo":
+					continuations.addLast( {
+						kind : "RestoreMemo",
+						layerMemo : runtimeLayerMemo
+					} );
+					runtimeLayerMemo = current.layerMemo;
+					current = current.effect.instructionNode();
+					break;
+
 				case "Scoped":
 					try {
 						var openedScope = runtimeScope.openLocalScope();
@@ -913,6 +1019,10 @@ class {
 					} catch ( any error ) {
 						current = interruptionOrDefectInstruction( error, arguments.controlState );
 					}
+					break;
+
+				case "CurrentScope":
+					current = { kind: "Succeed", value: runtimeScope };
 					break;
 
 				case "AcquireRelease":
@@ -953,19 +1063,22 @@ class {
 					continuations.addLast( {
 						kind : "FoldCause",
 						onFailure : current.onFailure,
-						onSuccess : current.onSuccess
+						onSuccess : current.onSuccess,
+						typedRecovery : structKeyExists( current, "typedRecovery" )
 					} );
 					current = current.effect.instructionNode();
 					break;
 
 				case "Retry":
 				case "Repeat":
+					var startedAtMillis = variables.clock.now();
 					continuations.addLast( {
 						kind : current.kind,
 						effect : current.effect,
 						schedule : current.schedule,
 						recurrence : 0,
-						scheduledAt : variables.clock.now()
+						startedAt : startedAtMillis,
+						scheduledAt : startedAtMillis
 					} );
 					current = current.effect.instructionNode();
 					break;
@@ -1049,6 +1162,76 @@ class {
 	}
 
 	/**
+	 * Selects the Layer memo that was current when the target Scope's lifetime began, before any provide
+	 * or nested region inside it. A targeted child may outlive every such provide or region, so it never
+	 * reuses builds they release when they exit; it shares only builds owned at its Scope's own level.
+	 * A Scope this interpreter did not open shares no builds.
+	 *
+	 * @ownerScope Scope admitting the child.
+	 * @currentScope Scope of the forking interpreter.
+	 * @currentMemo Layer memo of the forking interpreter.
+	 * @continuations Pending frames; each local-lifetime and provide frame records the enclosing Scope and memo it restores.
+	 */
+	private any function ownerLayerMemo(
+		required any ownerScope,
+		required any currentScope,
+		required any currentMemo,
+		required any continuations
+	) {
+		var selected = arguments.ownerScope === arguments.currentScope ? arguments.currentMemo : null;
+		var scopeAbove = arguments.currentScope;
+		// Walk outward from the innermost frame. Each frame restores the Scope and memo below it.
+		var frames = arguments.continuations.descendingIterator();
+		while ( frames.hasNext() ) {
+			var frame = frames.next();
+			if ( frame.kind != "CloseLocalScope" && frame.kind != "CloseProvide" ) {
+				continue;
+			}
+			if ( scopeAbove === arguments.ownerScope && !( frame.scope === arguments.ownerScope ) ) {
+				// This frame opened the target Scope: everything outward belongs to enclosing lifetimes.
+				break;
+			}
+			if ( frame.scope === arguments.ownerScope ) {
+				selected = frame.layerMemo;
+			}
+			scopeAbove = frame.scope;
+		}
+		return isNull( selected ) ? new LayerMemo() : selected;
+	}
+
+	/**
+	 * Recognizes rejected child admission from a closing or closed Scope.
+	 */
+	private boolean function isScopeClosedError( required any throwableValue ) {
+		return isStruct( arguments.throwableValue )
+			&& structKeyExists( arguments.throwableValue, "type" )
+			&& arguments.throwableValue.type == "bxeffect.ScopeClosedException";
+	}
+
+	/**
+	 * Returns a Fiber that was never admitted or started, already interrupted, with matching terminal diagnostics.
+	 */
+	private Fiber function interruptedFiber() {
+		var fiberId = createUUID();
+		var controlState = new FiberControl( fiberId );
+		controlState.interrupt();
+		notifyObserver( "fiber:started", { fiberId: fiberId } );
+		var interruptedExit = Exit::failure( Cause::interrupt( fiberId ) );
+		controlState.completeCleanup( interruptedExit );
+		var completionFuture = futureNew();
+		completionFuture.complete( interruptedExit );
+		var terminationFuture = futureNew();
+		terminationFuture.complete( interruptedExit );
+		notifyTerminalEvents( interruptedExit, controlState );
+		return new Fiber(
+			future: completionFuture,
+			fiberId: fiberId,
+			control: controlState,
+			terminationFuture: terminationFuture
+		);
+	}
+
+	/**
 	 * Gives requested Fiber interruption precedence over normalization of a thrown wait error.
 	 *
 	 * @throwableValue Thrown value or native throwable wrapper to inspect.
@@ -1067,6 +1250,18 @@ class {
 			return haltInstruction( Cause::interrupt( isNull( arguments.controlState ) ? "external" : arguments.controlState.fiberId() ) );
 		}
 		return defectInstruction( arguments.throwableValue );
+	}
+
+	/**
+	 * Reports whether the Cause carries the running Fiber's own pending interruption.
+	 *
+	 * @failureCause Cause a recovery frame is about to consume.
+	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
+	 */
+	private boolean function consumesOwnInterruption( required Cause failureCause, any controlState = null ) {
+		return !isNull( arguments.controlState )
+			&& arguments.controlState.isInterrupted()
+			&& CauseRecovery::interruptsFiber( arguments.failureCause, arguments.controlState.fiberId() );
 	}
 
 	/**
@@ -1109,6 +1304,8 @@ class {
 		return frameKind == "RegisterFinalizer"
 			|| frameKind == "RegisterUseFinalizer"
 			|| frameKind == "CloseLocalScope"
+			|| frameKind == "CloseProvide"
+			|| frameKind == "RestoreMemo"
 			|| frameKind == "RestoreContext";
 	}
 
@@ -1138,8 +1335,6 @@ class {
 
 	/**
 	 * Constructs the expected error for a closed Queue operation.
-	 *
-	 * @operation Operation name used in validation or shutdown diagnostics.
 	 */
 	private struct function queueShutdownError( required string operation ) {
 		return {
@@ -1151,8 +1346,6 @@ class {
 
 	/**
 	 * Constructs the expected error for a closed hub operation.
-	 *
-	 * @operation Operation name used in validation or shutdown diagnostics.
 	 */
 	private struct function pubSubShutdownError( required string operation ) {
 		return {
@@ -1164,8 +1357,6 @@ class {
 
 	/**
 	 * Constructs the expected error for an unsubscribed consumer operation.
-	 *
-	 * @operation Operation name used in validation or shutdown diagnostics.
 	 */
 	private struct function subscriptionShutdownError( required string operation ) {
 		return {
@@ -1246,6 +1437,29 @@ class {
 	}
 
 	/**
+	 * Hides a provide's builds from later reuse, then stops its build children and releases its services in LIFO order.
+	 *
+	 * @initialExit Outcome of the provided program, or of a failed build.
+	 * @frame CloseProvide continuation holding the provide's Scope and memo.
+	 * @controlState Optional Fiber control whose pending interruption must retain cleanup failures.
+	 * @interruptionObserved Whether the interpreter already delivered this Fiber's interruption to user code.
+	 */
+	private any function closeProvide(
+		required any initialExit,
+		required struct frame,
+		any controlState = null,
+		boolean interruptionObserved = false
+	) {
+		arguments.frame.provideMemo.close();
+		return closeLocalScope(
+			arguments.initialExit,
+			arguments.frame.provideScope,
+			arguments.controlState,
+			arguments.interruptionObserved
+		);
+	}
+
+	/**
 	 * Closes an explicitly owned Scope using the same cleanup ordering as a root run.
 	 *
 	 * @initialExit Program outcome before Scope cleanup is added.
@@ -1284,7 +1498,6 @@ class {
 	/**
 	 * Dispatches diagnostics without letting nonfatal observer errors alter program outcomes.
 	 *
-	 * @eventName Runtime diagnostic event name.
 	 * @details Event-specific diagnostic fields; defaults to an empty struct.
 	 */
 	private void function notifyObserver( required string eventName, struct details = {} ) {
@@ -1307,7 +1520,6 @@ class {
 	 * Calls an exit handler in its captured Context through finalizer execution.
 	 *
 	 * @handler Callback receiving the completed Exit and returning the cleanup Effect.
-	 * @completedExit Execution outcome to publish, unwrap, or combine with cleanup.
 	 * @finalizerContext Context captured at the cleanup boundary or registration site.
 	 */
 	private any function executeFrameFinalizer(
@@ -1332,7 +1544,7 @@ class {
 	 */
 	private any function runFinalizer( required function finalizer, required Context finalizerContext ) {
 		try {
-			return new EffectRuntime( { executor: executor(), clock: variables.clock } ).runSyncExitWithContext(
+			return finalizerRuntime().runSyncExitWithContext(
 				arguments.finalizer(),
 				arguments.finalizerContext
 			);
@@ -1340,6 +1552,18 @@ class {
 			ThrowablePolicy::rethrowIfFatal( error );
 			return Exit::failure( Cause::die( error ) );
 		}
+	}
+
+	/**
+	 * Creates a runtime for one finalizer that keeps this runtime's executor, Clock and detached-Fiber owner.
+	 */
+	private EffectRuntime function finalizerRuntime() {
+		var cleanupRuntime = new EffectRuntime( { executor: executor(), clock: variables.clock } );
+		// Work a finalizer detaches stays owned by the runtime that ran the finalizer.
+		if ( !isNull( variables.detachOwner ) ) {
+			cleanupRuntime.ownDetachedFibers( variables.detachOwner );
+		}
+		return cleanupRuntime;
 	}
 
 	/**
@@ -1352,7 +1576,7 @@ class {
 			var finalizerProgram = structKeyExists( arguments.finalizerEntry, "kind" )
 				? arguments.finalizerEntry.release( arguments.finalizerEntry.resource )
 				: arguments.finalizerEntry.finalizer();
-			return new EffectRuntime( { executor: executor(), clock: variables.clock } ).runSyncExitWithContext(
+			return finalizerRuntime().runSyncExitWithContext(
 				finalizerProgram,
 				arguments.finalizerEntry.context
 			);
@@ -1416,8 +1640,6 @@ class {
 	 *
 	 * @programs Child Effects in input order.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 * @options Validated concurrency and mode settings controlling child admission and failure collection.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 */
@@ -1501,7 +1723,6 @@ class {
 	 *
 	 * @count Number of input programs.
 	 * @outcomes Indexed completed Exits, omitting successful entries when discarding.
-	 * @discard Whether successful output should be discarded.
 	 */
 	private struct function collectAllOutcomes( required numeric count, required struct outcomes, required boolean discard ) {
 		var combinedCause = null;
@@ -1589,8 +1810,6 @@ class {
 	 *
 	 * @programs Child Effects in input order.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 */
 	private any function awaitAny(
@@ -1617,8 +1836,6 @@ class {
 	 *
 	 * @programs Child Effects in input order.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 */
 	private any function awaitFirstSuccess(
@@ -1671,11 +1888,8 @@ class {
 	/**
 	 * Atomically admits a child to the parent Scope and attaches input-order metadata.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @index One-based input position retained across asynchronous completion.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 */
 	private struct function startIndexedChild(
 		required Effect program,
@@ -1711,9 +1925,7 @@ class {
 	/**
 	 * Attaches operation-local success and rejection notifications to an admitted child.
 	 *
-	 * @program Child Effect to execute.
 	 * @index Input position retained for ordered outcomes.
-	 * @inheritedContext Context inherited by the child.
 	 * @parentScope Scope owning the child lifetime.
 	 * @sharedLayerMemo Runtime-local Layer build memo shared with the child.
 	 * @completionState Queue and wakeup state owned by this collection.
@@ -1726,8 +1938,13 @@ class {
 		required LayerMemo sharedLayerMemo,
 		required struct completionState
 	) {
-		var admitted = startIndexedChild( arguments.program, arguments.index,
-			arguments.inheritedContext, arguments.parentScope, arguments.sharedLayerMemo );
+		var admitted = startIndexedChild(
+			arguments.program,
+			arguments.index,
+			arguments.inheritedContext,
+			arguments.parentScope,
+			arguments.sharedLayerMemo
+		);
 		var notifications = arguments.completionState;
 		var childIndex = arguments.index;
 		// Native handle() retains throwable identity before asyncAny's diagnostic conversion.
@@ -1742,7 +1959,6 @@ class {
 	 * Removes a completed child from the local waiting set without mutating the supplied array.
 	 *
 	 * @indexedFibers Child records containing their input index, Fiber, and completion future.
-	 * @fiberId Logical Fiber identifier used in interruption and diagnostics.
 	 */
 	private array function removeIndexedFiber( required array indexedFibers, required string fiberId ) {
 		var remaining = [];
@@ -1769,8 +1985,6 @@ class {
 
 	/**
 	 * Requests interruption for all pending children before waiting for each to terminate.
-	 *
-	 * @childFibers Child Fiber handles participating in this operation.
 	 */
 	private any function interruptFibers( required array childFibers ) {
 		for ( var childFiber in arguments.childFibers ) {
@@ -1790,12 +2004,10 @@ class {
 	}
 
 	/**
-	 * Starts children with inherited Context and shared root ownership.
+	 * Starts children with inherited Context, admitted to and owned by the given Scope.
 	 *
 	 * @programs Child Effects in input order.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 */
 	private array function forkChildren(
 		required array programs,
@@ -1822,8 +2034,6 @@ class {
 
 	/**
 	 * Builds completion views carrying each child's identity.
-	 *
-	 * @childFibers Child Fiber handles participating in this operation.
 	 */
 	private array function awaitFactories( required array childFibers ) {
 		var factories = [];
@@ -1835,8 +2045,6 @@ class {
 
 	/**
 	 * Attaches logical identity to a dependent completion view.
-	 *
-	 * @childFiber Child whose completion is being observed.
 	 */
 	private BoxFuture function completionForFiber( required Fiber childFiber ) {
 		var fiberToAwait = arguments.childFiber;
@@ -1894,12 +2102,22 @@ class {
 	 * Associates a cleanup Cause with this runtime's Fiber when one exists.
 	 *
 	 * @failureCause Cleanup failure tree to retain through the terminal boundary.
-	 * @controlState Optional Fiber control for this run.
 	 */
 	private void function recordCleanup( required Cause failureCause, any controlState = null ) {
 		if ( !isNull( arguments.controlState ) ) {
 			arguments.controlState.recordCleanup( arguments.failureCause );
 		}
+	}
+
+	/**
+	 * Marks a cleanup failure as cleanup-origin and records its provenance before it joins an outcome.
+	 *
+	 * @failureCause Failed finalizer, release, or child cleanup tree.
+	 */
+	private Cause function retainCleanup( required Cause failureCause, any controlState = null ) {
+		var markedCause = arguments.failureCause.asCleanup();
+		recordCleanup( markedCause, arguments.controlState );
+		return markedCause;
 	}
 
 	/**
@@ -1920,17 +2138,16 @@ class {
 	 * Appends failed cleanup after the primary outcome while recording its provenance.
 	 *
 	 * @completedExit Outcome before the newly observed cleanup failure.
-	 * @cleanupCause Optional cleanup failure to add.
 	 * @controlState Optional Fiber control for terminal recovery tracking.
 	 */
 	private any function appendCleanup( required any completedExit, any cleanupCause = null, any controlState = null ) {
 		if ( isNull( arguments.cleanupCause ) ) {
 			return arguments.completedExit;
 		}
-		recordCleanup( arguments.cleanupCause, arguments.controlState );
+		var markedCause = retainCleanup( arguments.cleanupCause, arguments.controlState );
 		return Exit::failure( arguments.completedExit.isSuccess()
-			? arguments.cleanupCause
-			: Cause::sequential( arguments.completedExit.cause(), arguments.cleanupCause ) );
+			? markedCause
+			: Cause::sequential( arguments.completedExit.cause(), markedCause ) );
 	}
 
 }

@@ -87,9 +87,20 @@ class extends="testbox.system.BaseSpec" {
 				for ( var failed in [ { program: Effect::die( "defect" ), expectedKind: "Die" }, { program: Effect::failCause( Cause::interrupt( "test" ) ), expectedKind: "Interrupt" } ] ) {
 					var clock = new TestClock();
 					var runtime = new EffectRuntime( { clock: clock } );
-					var outcome = runtime.runSyncExit( failed.program.retry( Schedule::exponential( 10 ).maxDelay( 15 ).and( Schedule::recurs( 3 ) ) ) );
-					expect( outcome.cause().kind() ).toBe( failed.expectedKind );
-					expect( clock.pendingCount() ).toBe( 0 );
+					var attempts = new java.util.concurrent.atomic.AtomicInteger( 0 );
+					var failedProgram = failed.program;
+					var attempt = Effect::sync( () => attempts.incrementAndGet() ).flatMap( ( attemptNumber ) => failedProgram );
+					var rootFiber = runtime.runFork( attempt.retry( Schedule::exponential( 10 ).maxDelay( 15 ).and( Schedule::recurs( 3 ) ) ) );
+					try {
+						// A retried attempt would park on the TestClock, so a regression times out here instead of hanging.
+						var outcome = AsyncTestSupport::awaitTermination( rootFiber, 3000 );
+						expect( outcome.cause().kind() ).toBe( failed.expectedKind );
+						expect( attempts.get() ).toBe( 1 );
+						expect( clock.pendingCount() ).toBe( 0 );
+					} finally {
+						rootFiber.interrupt();
+						AsyncTestSupport::awaitTermination( rootFiber );
+					}
 				}
 			} );
 		} );

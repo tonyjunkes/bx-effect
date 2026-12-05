@@ -1,0 +1,240 @@
+import models.effect.Effect@bxeffect;
+import models.effect.Deferred@bxeffect;
+import models.effect.SynchronizedRef@bxeffect;
+import java.util.concurrent.atomic.AtomicInteger;
+import tests.resources.AsyncTestSupport;
+import tests.resources.SynchronizedRefProbe;
+import java.lang.System;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "SynchronizedRef", () => {
+
+			it( "offers the plain Ref operations", () => {
+				var cell = Effect::runSync( SynchronizedRef::make( 1 ) );
+				var setProgram = cell.set( 5 );
+
+				expect( Effect::runSync( cell.get() ) ).toBe( 1 );
+				Effect::runSync( setProgram );
+				expect( Effect::runSync( cell.getAndSet( 6 ) ) ).toBe( 5 );
+				expect( Effect::runSync( cell.getAndUpdate( ( value ) => value + 1 ) ) ).toBe( 6 );
+				expect( Effect::runSync( cell.updateAndGet( ( value ) => value + 1 ) ) ).toBe( 8 );
+				Effect::runSync( cell.update( ( value ) => value * 2 ) );
+				expect( Effect::runSync( cell.modify( ( value ) => [ "was " & value, 0 ] ) ) ).toBe( "was 16" );
+				expect( Effect::runSync( cell.get() ) ).toBe( 0 );
+			} );
+
+			it( "builds effectful updates lazily and runs them only on execution", () => {
+				var cell = Effect::runSync( SynchronizedRef::make( 1 ) );
+				var calls = new AtomicInteger();
+				var programs = [
+					cell.updateEffect( ( value ) => { calls.incrementAndGet(); return Effect::succeed( value + 1 ); } ),
+					cell.modifyEffect( ( value ) => { calls.incrementAndGet(); return Effect::succeed( [ value, value + 1 ] ); } ),
+					cell.getAndUpdateEffect( ( value ) => { calls.incrementAndGet(); return Effect::succeed( value + 1 ); } ),
+					cell.updateAndGetEffect( ( value ) => { calls.incrementAndGet(); return Effect::succeed( value + 1 ); } )
+				];
+
+				expect( calls.get() ).toBe( 0 );
+				expect( Effect::runSync( cell.get() ) ).toBe( 1 );
+				expect( Effect::runSync( programs[ 1 ] ) ).toBeNull();
+				expect( Effect::runSync( programs[ 2 ] ) ).toBe( 2 );
+				expect( Effect::runSync( programs[ 3 ] ) ).toBe( 3 );
+				expect( Effect::runSync( programs[ 4 ] ) ).toBe( 5 );
+				expect( calls.get() ).toBe( 4 );
+				expect( Effect::runSync( cell.get() ) ).toBe( 5 );
+			} );
+
+			it( "runs the update Effect exactly once per execution", () => {
+				var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
+				var runs = new AtomicInteger();
+				var results = [];
+				for ( var index = 1; index <= 20; index++ ) {
+					results.append( cell.updateEffect( ( value ) => Effect::sync( () => {
+						runs.incrementAndGet();
+						return value + 1;
+					} ) ) );
+				}
+
+				Effect::runSync( Effect::all( results, { concurrency : 8 } ) );
+
+				expect( runs.get() ).toBe( 20 );
+				expect( Effect::runSync( cell.get() ) ).toBe( 20 );
+			} );
+
+			it( "serialises effectful updates so none overlap or are lost", () => {
+				var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
+				var active = new AtomicInteger();
+				var overlaps = new AtomicInteger();
+				var updates = [];
+				for ( var index = 1; index <= 24; index++ ) {
+					updates.append( cell.updateEffect( ( value ) => Effect::sync( () => {
+						if ( active.incrementAndGet() > 1 ) {
+							overlaps.incrementAndGet();
+						}
+						return value;
+					} ).flatMap( ( seen ) => Effect::sleep( 1 ).map( () => {
+						active.decrementAndGet();
+						return seen + 1;
+					} ) ) ) );
+				}
+
+				Effect::runSync( Effect::all( updates, { concurrency : 12 } ) );
+
+				expect( overlaps.get() ).toBe( 0 );
+				expect( Effect::runSync( cell.get() ) ).toBe( 24 );
+			} );
+
+			it( "serialises plain updates with effectful ones", () => {
+				var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
+				var mixed = [];
+				for ( var index = 1; index <= 20; index++ ) {
+					mixed.append( cell.updateEffect( ( value ) => Effect::sleep( 1 ).map( () => value + 1 ) ) );
+					mixed.append( cell.update( ( value ) => value + 1 ) );
+				}
+
+				Effect::runSync( Effect::all( mixed, { concurrency : 10 } ) );
+
+				expect( Effect::runSync( cell.get() ) ).toBe( 40 );
+			} );
+
+			it( "leaves the value unchanged after an expected failure", () => {
+				var cell = Effect::runSync( SynchronizedRef::make( 7 ) );
+				var outcome = Effect::runSyncExit( cell.updateEffect( ( value ) => Effect::fail( "refused" ) ) );
+
+				expect( outcome.cause().kind() ).toBe( "Fail" );
+				expect( outcome.cause().error() ).toBe( "refused" );
+				expect( Effect::runSync( cell.get() ) ).toBe( 7 );
+				expect( Effect::runSync( cell.updateAndGetEffect( ( value ) => Effect::succeed( value + 1 ) ) ) ).toBe( 8 );
+			} );
+
+			it( "leaves the value unchanged after a defect in the update function or Effect", () => {
+				var cell = Effect::runSync( SynchronizedRef::make( 7 ) );
+				var thrown = Effect::runSyncExit( cell.modifyEffect( ( value ) => {
+					throw( type: "bxeffect.testing.DefectException", message: "bad update" );
+				} ) );
+				var died = Effect::runSyncExit( cell.getAndUpdateEffect( ( value ) => Effect::die( "boom" ) ) );
+				var invalid = Effect::runSyncExit( cell.modifyEffect( ( value ) => Effect::succeed( value ) ) );
+
+				expect( thrown.cause().kind() ).toBe( "Die" );
+				expect( died.cause().kind() ).toBe( "Die" );
+				expect( invalid.cause().defect().type ).toBe( "bxeffect.InvalidRefModificationException" );
+				expect( Effect::runSync( cell.get() ) ).toBe( 7 );
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse();
+			} );
+
+			it( "leaves the value unchanged and releases the permit when an update is interrupted", () => {
+				var cell = Effect::runSync( SynchronizedRef::make( 1 ) );
+				var started = Deferred::make();
+				var never = Deferred::make();
+				var fiber = Effect::runFork( cell.updateEffect( ( value ) => {
+					return started.succeed( true ).flatMap( () => never.await() ).map( () => value + 1 );
+				} ) );
+
+				expect( Effect::runSync( started.await() ) ).toBeTrue();
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeTrue();
+				fiber.interrupt();
+
+				expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
+				expect( Effect::runSync( cell.get() ) ).toBe( 1 );
+				AsyncTestSupport::awaitCondition( () => !SynchronizedRefProbe::isLocked( cell ) );
+				expect( Effect::runSync( cell.updateAndGetEffect( ( value ) => Effect::succeed( value + 1 ) ) ) ).toBe( 2 );
+			} );
+
+			it( "discards a write whose update observed interruption before it committed", () => {
+				var holder = {};
+				var ready = Deferred::make();
+				var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
+				var selfInterrupting = ( value ) => {
+					holder.fiber.interrupt();
+					return value + 1;
+				};
+				holder.fiber = Effect::runFork( ready.await().flatMap( () => cell.update( selfInterrupting ) ) );
+				Effect::runSync( ready.succeed( true ) );
+
+				expect( AsyncTestSupport::awaitTermination( holder.fiber ).cause().kind() ).toBe( "Interrupt" );
+				expect( Effect::runSync( cell.get() ) ).toBe( 0 );
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse();
+			} );
+
+			it( "never loses, duplicates or reports success without a write under seeded interruption (seed 1102026)", () => {
+				var randomizer = new java.util.Random( 1102026 );
+				for ( var iteration = 1; iteration <= 200; iteration++ ) {
+					var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
+					var fiber = Effect::runFork( cell.updateAndGetEffect( ( value ) => Effect::sync( () => value + 1 ) ) );
+					var spinUntil = System::nanoTime() + randomizer.nextInt( 1500000 );
+					while ( System::nanoTime() < spinUntil ) {
+						// Busy-wait so the interrupt lands at a seeded point of the update.
+					}
+					fiber.interrupt();
+
+					var outcome = AsyncTestSupport::awaitTermination( fiber );
+					var stored = Effect::runSync( cell.get() );
+
+					if ( outcome.isSuccess() ) {
+						expect( [ outcome.value(), stored ] ).toBe( [ 1, 1 ], "iteration #iteration#" );
+					} else {
+						expect( outcome.cause().isInterrupted() ).toBeTrue( "iteration #iteration#" );
+						expect( [ 0, 1 ] ).toInclude( stored, "iteration #iteration#" );
+					}
+					expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse( "iteration #iteration#" );
+				}
+			} );
+
+			it( "honours an interrupt while waiting for the permit", () => {
+				var cell = Effect::runSync( SynchronizedRef::make( 1 ) );
+				var holding = Deferred::make();
+				var release = Deferred::make();
+				var waiterRan = new AtomicInteger();
+				var holder = Effect::runFork( cell.updateEffect( ( value ) => {
+					return holding.succeed( true ).flatMap( () => release.await() ).map( () => value + 10 );
+				} ) );
+				Effect::runSync( holding.await() );
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeTrue();
+				var workers = new CopyOnWriteArrayList();
+				var waiter = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => cell.updateEffect( ( value ) => {
+						waiterRan.incrementAndGet();
+						return Effect::succeed( value + 100 );
+					} ) ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
+				expect( waiter.isDone() ).toBeFalse();
+
+				waiter.interrupt();
+
+				expect( AsyncTestSupport::awaitTermination( waiter ).cause().kind() ).toBe( "Interrupt" );
+				expect( waiterRan.get() ).toBe( 0 );
+				Effect::runSync( release.succeed( true ) );
+				holder.join();
+				expect( Effect::runSync( cell.get() ) ).toBe( 11 );
+				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse();
+			} );
+
+			it( "refreshes a shared token exactly once under contention", () => {
+				var token = Effect::runSync( SynchronizedRef::make( "" ) );
+				var refreshes = new AtomicInteger();
+				var refresh = token.modifyEffect( ( current ) => {
+					if ( len( current ) ) {
+						return Effect::succeed( [ current, current ] );
+					}
+					return Effect::sleep( 5 ).map( () => {
+						refreshes.incrementAndGet();
+						return [ "fresh", "fresh" ];
+					} );
+				} );
+				var readers = [];
+				for ( var index = 1; index <= 16; index++ ) {
+					readers.append( refresh );
+				}
+
+				var results = Effect::runSync( Effect::all( readers, { concurrency : 16 } ) );
+
+				expect( refreshes.get() ).toBe( 1 );
+				expect( results.filter( ( value ) => value == "fresh" ).len() ).toBe( 16 );
+			} );
+
+		} );
+	}
+
+}

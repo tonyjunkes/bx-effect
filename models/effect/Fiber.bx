@@ -17,6 +17,7 @@ class {
 	variables.fiberId = "";
 	variables.control = null;
 	variables.terminationFuture = null;
+	variables.reportsTermination = false;
 
 	/**
 	 * Attaches a handle to runtime completion, cancellation state, and interpreter termination.
@@ -25,14 +26,17 @@ class {
 	 * @fiberId Logical Fiber identifier used in interruption and diagnostics.
 	 * @control Runtime-private cancellation state for this Fiber.
 	 * @terminationFuture Optional future resolved by interpreter finalization, independently of public cancellation.
+	 * @reportsTermination Internal: whether completion is observed only through the termination future.
 	 */
 	Fiber function init(
 		required any future,
 		required string fiberId,
 		required FiberControl control,
-		any terminationFuture = null
+		any terminationFuture = null,
+		boolean reportsTermination = false
 	) {
 		variables.future = arguments.future;
+		variables.reportsTermination = arguments.reportsTermination;
 		variables.fiberId = arguments.fiberId;
 		variables.control = arguments.control;
 		variables.terminationFuture = isNull( arguments.terminationFuture )
@@ -46,7 +50,7 @@ class {
 	 */
 	any function await() {
 		try {
-			return variables.future.get();
+			return completionSource().get();
 		} catch ( any error ) {
 			ThrowablePolicy::rethrowIfFatal( error );
 			return variables.control.isInterrupted()
@@ -83,12 +87,8 @@ class {
 	 */
 	Fiber function interrupt() {
 		variables.control.interrupt();
-		if ( !isDone() ) {
-			try {
-				variables.future.cancel( true );
-			} catch ( any ignored ) {
-				// Some executor implementations may not expose cancellation.
-			}
+		if ( !variables.future.isDone() ) {
+			variables.future.cancel( true );
 		}
 		return this;
 	}
@@ -97,7 +97,7 @@ class {
 	 * Checks public future completion, which may precede cleanup after cancellation.
 	 */
 	boolean function isDone() {
-		return variables.future.isDone();
+		return completionSource().isDone();
 	}
 
 	/**
@@ -111,7 +111,7 @@ class {
 	 * Creates a dependent view of public completion for internal concurrency operators.
 	 */
 	BoxFuture function completionFuture() {
-		return variables.future.then( ( completedExit ) => completedExit );
+		return completionSource().then( ( completedExit ) => completedExit );
 	}
 
 	/**
@@ -130,6 +130,23 @@ class {
 	}
 
 	/**
+	 * Internal: creates a handle sharing this execution whose completion and termination are both reported by another signal.
+	 * Owners use it when their own bookkeeping must finish before anyone observes the Fiber as done; interruption
+	 * still reaches the shared execution.
+	 *
+	 * @terminationSignal Future resolved with the terminal Exit once the owner's bookkeeping is done; never cancelled.
+	 */
+	Fiber function withTerminationFuture( required any terminationSignal ) {
+		return new Fiber(
+			future: variables.future,
+			fiberId: variables.fiberId,
+			control: variables.control,
+			terminationFuture: arguments.terminationSignal,
+			reportsTermination: true
+		);
+	}
+
+	/**
 	 * Checks whether this Fiber still owns a terminal cleanup failure.
 	 */
 	boolean function hasCleanupFailure() {
@@ -141,6 +158,13 @@ class {
 	 */
 	any function takeCleanupFailure() {
 		return variables.control.takeCleanupFailure();
+	}
+
+	/**
+	 * Selects the future whose completion this handle reports as public completion.
+	 */
+	private any function completionSource() {
+		return variables.reportsTermination ? variables.terminationFuture : variables.future;
 	}
 
 }

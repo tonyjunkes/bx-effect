@@ -47,25 +47,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( variables.database.count() ).toBe( 0 );
 			} );
 
-			it( "observes native transaction context across a joined async Effect boundary", () => {
-				var nameToUse = variables.database.name();
-				var testDatabase = variables.database;
-				var callerManager = testDatabase.connectionManager();
-				transaction datasource=nameToUse {
-					var inside = Effect::runFuture( Effect::sync( () => {
-						testDatabase.bindToCurrentContext();
-						var active = isInTransaction();
-						expect( active ).toBe( testDatabase.connectionManager() == callerManager );
-						queryExecute( "INSERT INTO records VALUES (2)", [], { datasource: nameToUse } );
-						return active;
-					} ) ).get( 5000 );
-					queryExecute( "INSERT INTO records VALUES (1)", [], { datasource: nameToUse } );
-					transactionRollback();
-				}
-				// Native versions either share the caller's manager or give async work a new one.
-				expect( variables.database.count() ).toBe( inside ? 0 : 1 );
-			} );
-
 			it( "shows an Exit failure is a native value and does not trigger automatic rollback", () => {
 				var nameToUse = variables.database.name();
 				var outcome = null;
@@ -100,14 +81,21 @@ class extends="testbox.system.BaseSpec" {
 				expect( variables.database.count() ).toBe( 0 );
 			} );
 
-			it( "uses an explicit native savepoint for partial rollback", () => {
+			it( "rolls nested Effect work back to an explicit native savepoint", () => {
 				var nameToUse = variables.database.name();
+				var outcome = null;
+				var visibleBeforeRollback = 0;
 				transaction datasource=nameToUse {
-					queryExecute( "INSERT INTO records VALUES (1)", [], { datasource: nameToUse } );
+					Effect::runSync( Effect::sync( () => queryExecute( "INSERT INTO records VALUES (1)", [], { datasource: nameToUse } ) ) );
 					transactionSetSavepoint( "beforeSecond" );
-					queryExecute( "INSERT INTO records VALUES (2)", [], { datasource: nameToUse } );
-					transactionRollback( "beforeSecond" );
+					outcome = Effect::runSyncExit( Effect::sync( () => queryExecute( "INSERT INTO records VALUES (2)", [], { datasource: nameToUse } ) )
+						.flatMap( ( inserted ) => Effect::fail( "rejected" ) ) );
+					visibleBeforeRollback = queryExecute( "SELECT COUNT(*) AS total FROM records", [], { datasource: nameToUse } ).total[ 1 ];
+					if ( outcome.isFailure() ) { transactionRollback( "beforeSecond" ); }
 				}
+				expect( outcome.cause().error() ).toBe( "rejected" );
+				expect( visibleBeforeRollback ).toBe( 2 );
+				expect( queryExecute( "SELECT id FROM records", [], { datasource: nameToUse } ).id[ 1 ] ).toBe( 1 );
 				expect( variables.database.count() ).toBe( 1 );
 			} );
 

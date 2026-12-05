@@ -1,7 +1,7 @@
 # Contributing
 
 BX Effect supports BoxLang 1.18.0 and later with Java 21+. The development
-baseline is BoxLang 1.19.0. Development uses stable TestBox and pinned
+baseline is BoxLang 1.20.0. Development uses stable TestBox and pinned
 Derby/ColdBox dependencies; see [box.json](box.json) for their versions.
 These development dependencies are excluded from the production package.
 
@@ -22,13 +22,16 @@ boxlang --bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json test
 boxlang --bx-home .boxlang/test --bx-config tests/boxlang.json testbox/system/runners/BoxLangRunner.bx --directory=tests.specs --stream --write-report=false --properties-summary=false --stacktrace=short
 ```
 
-`test:prepare` rebuilds the pinned ColdBox/cbproxies sources using the selected
-runtime's native compiler. Their published package contains snapshot-generated
-bytecode incompatible with stable 1.19.0. Source checksums, compilation results,
+`test:prepare` first links `.boxlang/modules/bxeffect` to the checkout, a
+junction on Windows and a symbolic link elsewhere. The test configs load the
+module only from that link, so a neighbouring folder, such as another worktree
+or project, is never loaded in its place. It then rebuilds the pinned
+ColdBox/cbproxies sources using the selected runtime's native compiler. Their published package contains snapshot-generated
+bytecode that stable runtimes may not load. Source checksums, compilation results,
 and checkout-local targets are verified before the installed development copy
 is replaced. Original dependencies and build output remain under
-`.boxlang/framework-build`. Run preparation after installing dependencies or
-switching runtime bytecode versions. The compiler home has no framework modules
+`.boxlang/framework-build`. Run preparation in every new checkout or worktree,
+after installing dependencies, and after switching runtime bytecode versions. The compiler home has no framework modules
 or CFML compatibility enabled. Applications installing BX Effect need none of
 this preparation.
 
@@ -64,8 +67,9 @@ boxlang --bx-home .boxlang/framework-runner --bx-config tests/boxlang.json tests
 ```
 
 The runner starts a loopback server, checks HTTP responses, reinitialization and
-application shutdown, then stops the process tree. Its reports and server log
-are under `.boxlang/framework-integration`. Set `MINISERVER_JAR` to a matching
+application shutdown, then stops the process tree. On failure it prints each
+failing spec with a shortened message; the full report and server log are under
+`.boxlang/framework-integration`. Set `MINISERVER_JAR` to a matching
 MiniServer JAR when the launcher is unavailable, or `BX_EFFECT_FRAMEWORK_PORT`
 to override port 8951. The normal CLI suite skips HTTP-only cases. The CLI and
 HTTP suites share `tests/boxlang.json`, which keeps CFML compatibility disabled.
@@ -79,7 +83,7 @@ stable-runtime lane checks module activation, real framework startup/shutdown,
 and an installed consumer in a path containing spaces; release publishing waits
 for it. Releases also require a `## <version>` heading in `CHANGELOG.md`, and
 `tests/ci/release-workflow-test.sh` asserts the workflow structure. See
-[the workflows](.github/workflows) and [consumer fixture](tests/consumer/Smoke.bxm).
+[the workflows](.github/workflows) and [consumer fixture](tests/consumer/smoke.bxs).
 
 The full suite includes a repeated, seeded stress package covering acquisition
 and cancellation, Layer contention, failed releases, shuffled completions and
@@ -99,6 +103,21 @@ are parsed but not executed, so placeholders such as `userId` are allowed. The
 spec also runs the checker against `tests/resources/docs/seeded-snippets.md` to
 prove it reports each failure and ignores arrows in strings, comments and other
 fence languages. Keep that fixture outside `docs/`.
+
+## Source conventions
+
+`tests/specs/conventions/SourceConventionsSpec.bx`, part of the default suite,
+checks every `.bx`, `.bxs` and `.bxm` file under `models/`, `tests/`, `examples/`
+and the top level of `benchmarks/`, plus root classes:
+
+- tabs for indentation, apart from ` * ` comment continuations, and LF line endings;
+- `finally` blocks expanded over several lines;
+- lower camelCase script and template names, PascalCase class names;
+- no `.bxm` template that is a single `<bx:script>` block (use `.bxs`);
+- no `bxeffect` exception types thrown from `examples/`.
+
+Each failure names the file and line. The spec also feeds seeded samples through
+every rule to prove each one reports.
 
 ## Changes and evidence
 

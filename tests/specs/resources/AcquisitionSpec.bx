@@ -70,6 +70,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( outcome.cause().kind() ).toBe( "Sequential" );
 				expect( outcome.cause().left().kind() ).toBe( "Interrupt" );
 				expect( outcome.cause().right().error() ).toBe( "release-failed" );
+				expect( outcome.cause().right().isCleanup() ).toBeTrue();
 			} );
 
 			it( "keeps pending async acquisition interruptible without releasing an absent resource", () => {
@@ -165,6 +166,8 @@ class extends="testbox.system.BaseSpec" {
 				expect( releases.get() ).toBe( 1 );
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
+				expect( outcome.cause().reasons().filter( ( reason ) => reason.kind() == "Fail" ).map( ( reason ) => reason.isCleanup() ) )
+					.toBe( [ true ] );
 			} );
 
 			it( "registers an outer release after a locally scoped acquisition handoff", () => {
@@ -220,8 +223,7 @@ class extends="testbox.system.BaseSpec" {
 
 				AsyncTestSupport::awaitCondition( () => started.get() );
 				fiber.interrupt();
-				var interruptedExit = fiber.await();
-				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
+				var interruptedExit = AsyncTestSupport::awaitTermination( fiber );
 
 				expect( interruptedExit.isFailure() ).toBeTrue();
 				expect( interruptedExit.cause().kind() ).toBe( "Interrupt" );

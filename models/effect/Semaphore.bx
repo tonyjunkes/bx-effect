@@ -51,8 +51,6 @@ class {
 
 	/**
 	 * Acquires one permit and releases it after the program on every outcome.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	Effect function withPermit( required Effect program ) {
 		var programToRun = arguments.program;

@@ -42,8 +42,6 @@ class {
 
 	/**
 	 * Attempts structural _tag access without requiring a struct or BoxLang class.
-	 *
-	 * @errorValue Expected error whose tag or metadata is inspected.
 	 */
 	private static any function readExplicitTag( required any errorValue ) {
 		try {
@@ -57,8 +55,6 @@ class {
 
 	/**
 	 * Attempts BoxLang class metadata access for tag fallback.
-	 *
-	 * @errorValue Expected error whose tag or metadata is inspected.
 	 */
 	private static any function readMetadata( required any errorValue ) {
 		try {

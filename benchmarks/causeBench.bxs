@@ -1,4 +1,3 @@
-<bx:script>
 import models.effect.Cause@bxeffect;
 import benchmarks.BenchmarkSupport;
 
@@ -37,4 +36,3 @@ for ( tree in [ { label: "skewed", node: skewed }, { label: "balanced", node: ba
 		"executor=#BenchmarkSupport::executor()# cause=#tree.label# leaves=#leafCount# samples=#measurement.sampleCount# minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs# "
 	);
 }
-</bx:script>

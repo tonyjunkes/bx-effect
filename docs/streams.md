@@ -49,14 +49,17 @@ pages = Stream::unfoldEffect( 1, page =>
 
 Use `Stream::acquireRelease(acquire, release, use)` when the source owns a file
 handle, cursor, or other resource. Acquisition starts only when a consumer runs.
-Early `take`, consumer failure, and Fiber interruption release exactly once.
+Completion, early `take`, consumer failure, and Fiber interruption, including
+interruption while the cursor is still opening, release exactly once, before
+following work or outer recovery runs. A release failure remains in the
+consumer's Cause.
 
 ## Transforming and consuming
 
-`map`, `filter`, `take`, `drop`, and `runFold` use synchronous callbacks;
+`map`, `filter`, `takeWhile`, `scan`, and `runFold` take synchronous callbacks;
 exceptions are defects. `mapEffect`, `tap`, and `runForEach` take callbacks that
 return Effects and run sequentially by default. `concat` and `flatMap` are also
-sequential. Explicit concurrent mapping is described below.
+sequential. Explicit concurrent mapping and merging are described below.
 
 ## Bounded concurrent mapping
 
@@ -91,27 +94,76 @@ values; share longer-lived services through an outer Context or ManagedRuntime.
 
 Mapping fails fast. A failure interrupts and awaits the admitted work, then
 closes the source before following work or outer recovery. Cleanup failures
-remain in the Cause. External side effects already completed are not rolled
-back. To continue past expected per-row failures, return `Result` values:
+remain in the Cause after the primary failure and report `isCleanup()`. External
+side effects already completed are not rolled back. To continue past expected
+per-row failures, call `result()` on each mapped Effect. It turns the row's
+expected failure into a `Result` value, so the batch continues:
 
 ```boxlang
-import models.effect.Result@bxeffect;
-
 outcomes = Stream::fromArray( userIds ).mapEffect(
-	id => loadProfile( id )
-		.map( profile => Result::success( profile ) )
-		.catchAll( error => Effect::succeed( Result::failure( error ) ) ),
+	id => loadProfile( id ).result(),
 	{ concurrency: 8, unordered: true }
 );
 ```
 
-Defects and interruption still terminate this pipeline. Early termination and
-cancellation await mapper cleanup before source release. Resources acquired during
-upstream pulls also remain available until admitted mappers and their cleanup
-finish. As with other Effect
-concurrency, non-cooperative work can delay that boundary. Use the native
-operation's own deadlines where appropriate. Concurrency one uses the existing
-sequential path and its resource lifetime.
+Each element is a `Result`: `isSuccess()` carries the profile and `isFailure()`
+carries that row's expected error. `result()` follows the
+[typed recovery rule](error-model.md#typed-recovery), so a row that defects, is
+interrupted, or holds a retained cleanup failure still stops the batch.
+
+Early termination and cancellation await mapper cleanup before source release.
+Resources acquired during upstream pulls also remain available until admitted
+mappers and their cleanup finish. As with other Effect concurrency,
+non-cooperative work can delay that boundary; use the native operation's own
+deadlines where appropriate. `concurrency: 1` is the sequential path, with its
+resource lifetime.
+
+## Merging pull-based sources
+
+`stream.merge( other )` and `Stream::mergeAll( streams, { concurrency: N } )`
+fan in independent pull-based sources. A feed endpoint can combine a paged HTTP
+API, a file reader and a JDBC cursor into one stream, and stop cleanly when the
+client takes only the first page. For example, given application functions that
+return Streams:
+
+```boxlang
+feed = Stream::mergeAll( [ apiPages( query ), fileLines( path ), auditRows( since ) ] )
+	.take( pageSize )
+	.runForEach( item => writeItem( item ) );
+
+Effect::runSync( feed );
+```
+
+Each source keeps its own order; values from different sources interleave in
+arrival order. The merged Stream ends after every source ends. `concurrency`
+limits how many sources are open at once (default: all of them); later sources
+open in declaration order as earlier ones end. It must be a positive whole number.
+
+Admission follows the same delivery-counted window as concurrent mapping, with
+`N` equal to the concurrency. Each active source has one slot, held while its
+pull runs, while its value waits for delivery, and after delivery until the next
+downstream pull. A source therefore never runs more than one value ahead, and a
+slow consumer stops all source pulls rather than building a backlog. Like
+`take(1)` after concurrent mapping, an early `take` may start up to `N` pulls but
+starts no replacement after its final value.
+
+Each source runs with the consumer's Context in its own lifetime: resources
+acquired during its pulls stay available until that source closes. The first
+source failure to complete fails the merged Stream, even past a source blocked
+earlier. A failure, an early `take`, or interruption stops admission, interrupts
+and awaits the admitted pulls, and closes every opened source before following
+work or recovery. Release failures remain in the Cause once each. Queue sources
+own no Queue, and PubSub sources own only their subscription.
+
+Each active source waits on its own Fiber between pulls. On the default
+`io-tasks` executor those waits are cheap; on a bounded executor, keep the total
+of active sources across nested merges below the pool size (see
+[Concurrency](concurrency.md)).
+
+For push-based producers, a multi-producer Queue consumed with
+`Stream::fromQueue` already fans in without merge. Use merge for pull-based
+sources, which would otherwise each need a hand-written pump Fiber and Queue
+with no bound on what is buffered.
 
 ## Sequential operators
 
@@ -135,20 +187,20 @@ progress = Stream::fromArray( [ 1, 2, 3 ] ).scan( 0, ( total, value ) => total +
 // runCollect yields [0, 1, 3, 6]
 ```
 
-Repeated `concat` builds an immutable description graph in constant work per
-append. Each consumer flattens it iteratively once, and still opens sources
-one at a time, closing the previous cursor before opening the next.
+Repeated `concat` is cheap and stack-safe: each append is constant work, and a
+consumer still opens sources one at a time, closing the previous cursor before
+opening the next.
 
-`catchAll` recovers a pure expected failure only. Use `catchCause` when recovery
-deliberately includes defects, interruption, or composite Causes. `provide`
-keeps services visible during source acquisition, every pull, and release.
+`catchAll` replaces the Stream after an expected failure, following the
+[typed recovery rule](error-model.md#typed-recovery); use `catchCause` when
+recovery deliberately includes defects, interruption, or retained cleanup.
+Either recovers at most once per consumption, so a failure of the replacement
+Stream propagates, and opens the replacement only after the failed source has
+closed; if that release fails, the original Cause propagates with the cleanup
+failure instead. `provide` keeps services visible during source acquisition,
+every pull, and release.
 
 ## Queue and PubSub bridges
-
-Every consumer closes its cursor before returning to following Effect work or
-outer error recovery, including early `take` completion. Resource acquisition
-also registers an idempotent fallback for interruption or failure during cursor
-opening. Releases run once; a release failure remains in the consumer's Cause.
 
 `Stream::fromQueue(queue)` requests one value at a time and does not own the
 Queue. After shutdown, buffered values drain and `QueueShutdown` becomes normal
@@ -159,6 +211,3 @@ unsubscribes it on every exit. Hub or subscription shutdown is normal stream
 completion. The Stream never shuts down the PubSub itself. Because pulls are
 demand-driven, a bounded PubSub naturally backpressures publishers at the
 slowest active Stream consumer.
-
-The module provides no Channel, Sink, Chunk, replay, merge, concurrent flatMap,
-dropping/sliding buffer, or Java Stream wrapper.

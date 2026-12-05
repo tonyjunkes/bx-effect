@@ -8,21 +8,26 @@ import bxModules.bxEffect.models.effect.context.ServiceTag;
  * `scoped()` is a semantic alias for a resource-producing Layer. The supplied
  * Effect registers its release action with the enclosing runtime Scope.
  * Recipes are ordered builder closures, not a declared dependency graph.
- * Runtime provisioning shares builds by Layer instance identity within a Scope
- * lifetime; direct build calls invoke the recipe without that memo boundary.
+ * Runtime provisioning shares builds by Layer instance identity: each provide
+ * reuses builds owned by enclosing provides, local Scopes, or the runtime, and
+ * releases its own builds when the provided program exits. Direct build calls
+ * invoke the recipe without that memo boundary.
  */
 class {
 
 	variables.builder = null;
 	variables.layerId = "";
+	variables.fresh = false;
 
 	/**
 	 * Stores a service-building recipe and assigns its runtime-local memoization identity.
 	 *
 	 * @builder Callback receiving a base Context and returning an Effect that produces a Context.
+	 * @fresh Whether runtime provisioning always rebuilds this recipe and its subtree instead of reusing builds.
 	 */
-	Layer function init( required function builder ) {
+	Layer function init( required function builder, boolean fresh = false ) {
 		variables.builder = arguments.builder;
+		variables.fresh = arguments.fresh;
 		variables.layerId = createUUID();
 		return this;
 	}
@@ -30,7 +35,6 @@ class {
 	/**
 	 * Describes a binding for an already available service.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 * @service Service implementation stored by reference.
 	 */
 	static Layer function succeed( required ServiceTag tag, any service ) {
@@ -44,7 +48,6 @@ class {
 	/**
 	 * Describes a service built by an Effect using the input Context.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 * @effectProducingService Effect yielding the service; resource Effects register release with the runtime Scope.
 	 */
 	static Layer function effect( required ServiceTag tag, required Effect effectProducingService ) {
@@ -59,7 +62,6 @@ class {
 	/**
 	 * Aliases effect for a resource-producing Effect; acquisition must register its own release.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 * @effectProducingService Effect yielding the service; resource Effects register release with the runtime Scope.
 	 */
 	static Layer function scoped( required ServiceTag tag, required Effect effectProducingService ) {
@@ -80,6 +82,16 @@ class {
 	}
 
 	/**
+	 * Wraps a Layer so runtime provisioning always rebuilds it and its subtree, bypassing every memo.
+	 *
+	 * @layer Layer recipe to rebuild on every provision.
+	 */
+	static Layer function fresh( required Layer layer ) {
+		var sourceLayer = arguments.layer;
+		return new Layer( ( baseContext ) => sourceLayer.build( baseContext ), true );
+	}
+
+	/**
 	 * Invokes the stored builder with the supplied Context; runtime provisioning supplies memoization.
 	 *
 	 * @baseContext Input service bindings available to the Layer build.
@@ -89,12 +101,12 @@ class {
 	}
 
 	/**
-	 * Builds this Layer during program execution and restores outer bindings afterward.
+	 * Builds this Layer during program execution, releases its own builds when the program exits, and restores outer bindings.
 	 *
-	 * @program Effect to execute within this operation's boundary.
+	 * @options local: true builds the whole subtree without reusing enclosing builds.
 	 */
-	Effect function provide( required Effect program ) {
-		return Effect::provideLayerInstruction( arguments.program, this );
+	Effect function provide( required Effect program, struct options = {} ) {
+		return Effect::provideLayerInstruction( arguments.program, this, arguments.options );
 	}
 
 	/**
@@ -102,6 +114,13 @@ class {
 	 */
 	string function identity() {
 		return variables.layerId;
+	}
+
+	/**
+	 * Reports whether runtime provisioning bypasses memoization for this recipe.
+	 */
+	boolean function isFresh() {
+		return variables.fresh;
 	}
 
 	/**

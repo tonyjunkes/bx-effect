@@ -6,6 +6,7 @@
  * BoxFuture currently awaited by the iterative interpreter.
  */
 import bxModules.bxEffect.models.effect.Cause;
+import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 import java.util.ArrayDeque;
 
 class {
@@ -14,14 +15,12 @@ class {
 	variables.activeThread = new java.util.concurrent.atomic.AtomicReference();
 	variables.threadLock = new java.util.concurrent.locks.ReentrantLock();
 	variables.deliveredInterrupt = false;
-	variables.cleanupNodes = new java.util.IdentityHashMap();
+	variables.cleanupTokens = new java.util.IdentityHashMap();
 	variables.terminalCleanup = new java.util.concurrent.atomic.AtomicReference();
 	variables.fiberId = "";
 	variables.interrupted = new java.util.concurrent.atomic.AtomicBoolean( false );
 
 	/**
-	 * Stores the identity for runtime-private cancellation state.
-	 *
 	 * @fiberId Logical Fiber identifier used in interruption and diagnostics.
 	 */
 	FiberControl function init( required string fiberId ) {
@@ -128,8 +127,8 @@ class {
 
 		try {
 			currentFuture.cancel( true );
-		} catch ( any ignored ) {
-			// A BoxFuture implementation may not support cancellation.
+		} catch ( any error ) {
+			ThrowablePolicy::rethrowIfFatal( error );
 		}
 	}
 
@@ -150,7 +149,8 @@ class {
 	}
 
 	/**
-	 * Records cleanup provenance on the interpreter thread without changing Cause values.
+	 * Records the cleanup provenance of every marked leaf on the interpreter thread without changing Cause values.
+	 * Provenance travels with rebuilt leaves, so mapped cleanup failures remain recognisable.
 	 *
 	 * @failureCause Cleanup failure tree to track until terminal recovery is known.
 	 */
@@ -159,36 +159,66 @@ class {
 		pending.addLast( arguments.failureCause );
 		while ( !pending.isEmpty() ) {
 			var node = pending.removeLast();
-			variables.cleanupNodes.put( node, true );
 			if ( node.kind() == "Sequential" || node.kind() == "Parallel" ) {
 				pending.addLast( node.right() );
 				pending.addLast( node.left() );
+			} else if ( node.isCleanup() ) {
+				variables.cleanupTokens.put( node.cleanupToken(), true );
 			}
 		}
 	}
 
 	/**
-	 * Retains only cleanup subtrees still present at the terminal boundary after recovery.
+	 * Retains the largest subtrees made only of recorded cleanup leaves still present at the terminal boundary.
 	 *
 	 * @completedExit Terminal outcome after all local finalizers have run.
 	 */
 	void function completeCleanup( required any completedExit ) {
 		var retained = null;
-		var pending = new ArrayDeque();
-		if ( arguments.completedExit.isFailure() && !variables.cleanupNodes.isEmpty() ) {
-			pending.addLast( arguments.completedExit.cause() );
-		}
-		while ( !pending.isEmpty() ) {
-			var node = pending.removeLast();
-			if ( variables.cleanupNodes.containsKey( node ) ) {
-				retained = isNull( retained ) ? node : Cause::sequential( retained, node );
-			} else if ( node.kind() == "Sequential" || node.kind() == "Parallel" ) {
-				pending.addLast( node.right() );
-				pending.addLast( node.left() );
+		if ( arguments.completedExit.isFailure() && !variables.cleanupTokens.isEmpty() ) {
+			var terminalCause = arguments.completedExit.cause();
+			var ownedNodes = ownedCleanupNodes( terminalCause );
+			var pending = new ArrayDeque();
+			pending.addLast( terminalCause );
+			while ( !pending.isEmpty() ) {
+				var node = pending.removeLast();
+				if ( ownedNodes.containsKey( node ) ) {
+					retained = isNull( retained ) ? node : Cause::sequential( retained, node );
+				} else if ( node.kind() == "Sequential" || node.kind() == "Parallel" ) {
+					pending.addLast( node.right() );
+					pending.addLast( node.left() );
+				}
 			}
 		}
-		variables.cleanupNodes.clear();
+		variables.cleanupTokens.clear();
 		variables.terminalCleanup.set( retained );
+	}
+
+	/**
+	 * Finds, iteratively and bottom-up, every node whose leaves all carry recorded cleanup provenance.
+	 */
+	private any function ownedCleanupNodes( required Cause terminalCause ) {
+		var owned = new java.util.IdentityHashMap();
+		var pending = new ArrayDeque();
+		pending.addLast( { node: arguments.terminalCause, visited: false } );
+		while ( !pending.isEmpty() ) {
+			var frame = pending.removeLast();
+			var node = frame.node;
+			if ( node.kind() == "Sequential" || node.kind() == "Parallel" ) {
+				if ( frame.visited ) {
+					if ( owned.containsKey( node.left() ) && owned.containsKey( node.right() ) ) {
+						owned.put( node, true );
+					}
+				} else {
+					pending.addLast( { node: node, visited: true } );
+					pending.addLast( { node: node.right(), visited: false } );
+					pending.addLast( { node: node.left(), visited: false } );
+				}
+			} else if ( node.isCleanup() && variables.cleanupTokens.containsKey( node.cleanupToken() ) ) {
+				owned.put( node, true );
+			}
+		}
+		return owned;
 	}
 
 	/**

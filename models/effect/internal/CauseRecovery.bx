@@ -1,0 +1,70 @@
+/**
+ * Shared Cause queries behind typed recovery.
+ *
+ * Recovery operators decide from these whether a Cause holds a defect, which
+ * primary expected failure a handler would receive, and whether the Cause holds
+ * a failure retained from cleanup that recovery must never discard.
+ */
+class {
+
+	/**
+	 * Finds the first Fail leaf, in left-to-right order, that was not retained from cleanup.
+	 *
+	 * @failureCause Cause to inspect; the result Attempt contains the Fail leaf, so a null error stays present.
+	 */
+	static any function firstPrimaryFailure( required any failureCause ) {
+		for ( var reason in arguments.failureCause.reasons() ) {
+			if ( reason.kind() == "Fail" && !reason.isCleanup() ) {
+				return attempt( reason );
+			}
+		}
+		return attempt();
+	}
+
+	/**
+	 * Selects the Fail leaf typed recovery may handle: the first primary Fail of a Cause holding no defect and no retained cleanup failure.
+	 *
+	 * @failureCause Cause to inspect; the result Attempt is empty when typed recovery must let the Cause propagate unchanged.
+	 */
+	static any function recoverableFailure( required any failureCause ) {
+		if ( arguments.failureCause.isDefect() || arguments.failureCause.hasCleanup() ) {
+			return attempt();
+		}
+		return firstPrimaryFailure( arguments.failureCause );
+	}
+
+	/**
+	 * Selects the Die leaf catchDefect may handle: the first defect, in left-to-right order, of a Cause that holds no retained cleanup failure.
+	 *
+	 * @failureCause Cause to inspect; the result Attempt is empty when the Cause holds no defect or holds a retained cleanup failure, which must propagate unchanged.
+	 */
+	static any function recoverableDefect( required any failureCause ) {
+		if ( arguments.failureCause.hasCleanup() ) {
+			return attempt();
+		}
+		for ( var reason in arguments.failureCause.reasons() ) {
+			if ( reason.kind() == "Die" ) {
+				return attempt( reason );
+			}
+		}
+		return attempt();
+	}
+
+	/**
+	 * Reports whether the Cause holds an interruption leaf naming the given Fiber.
+	 *
+	 * @fiberId Logical identifier of the running Fiber.
+	 */
+	static boolean function interruptsFiber( required any failureCause, required string fiberId ) {
+		if ( !arguments.failureCause.isInterrupted() ) {
+			return false;
+		}
+		for ( var reason in arguments.failureCause.reasons() ) {
+			if ( reason.kind() == "Interrupt" && reason.fiberId() == arguments.fiberId ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+}

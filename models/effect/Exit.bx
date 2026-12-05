@@ -42,16 +42,10 @@ class {
 		return new Exit( exitKind: "Failure", exitValue: arguments.failureCause );
 	}
 
-	/**
-	 * Tests the outcome branch.
-	 */
 	boolean function isSuccess() {
 		return variables.exitKind == "Success";
 	}
 
-	/**
-	 * Tests the outcome branch.
-	 */
 	boolean function isFailure() {
 		return variables.exitKind == "Failure";
 	}

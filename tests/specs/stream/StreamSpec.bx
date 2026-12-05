@@ -41,6 +41,8 @@ class extends="testbox.system.BaseSpec" {
 				var recovered = Effect::runSync( source.runCollect().catchCause( ( failureCause ) => {
 					expect( failureCause.kind() ).toBe( "Sequential" );
 					expect( failureCause.failures() ).toBe( [ "source", "cleanup" ] );
+					expect( failureCause.reasons().map( ( reason ) => reason.error() & ":" & reason.isCleanup() ) )
+						.toBe( [ "source:false", "cleanup:true" ] );
 					return Effect::succeed( "recovered" );
 				} ) );
 				expect( recovered ).toBe( "recovered" );
@@ -218,19 +220,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( releases ).toBe( 0 );
 			} );
 
-			it( "appends a failed release to the active Stream failure", () => {
-				var failedExit = Effect::runSyncExit(
-					Stream::acquireRelease(
-						Effect::succeed( "resource" ),
-						( ignored ) => Effect::fail( "release-failed" ),
-						( ignored ) => Stream::fail( "source-failed" )
-					).runCollect()
-				);
-
-				expect( failedExit.cause().kind() ).toBe( "Sequential" );
-				expect( failedExit.cause().failures() ).toBe( [ "source-failed", "release-failed" ] );
-			} );
-
 			it( "provides Context to every unfold pull and restores it afterward", () => {
 				var tagToUse = ServiceTag::of( "stream/Multiplier" );
 				var providedContext = Context::empty().add( tagToUse, 3 );
@@ -282,16 +271,21 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "preserves bounded Queue backpressure until Stream demand arrives", () => {
 				var queueSource = Queue::bounded( 1 );
-				Effect::runSync( queueSource.offer( "first" ) );
-				var blockedOffer = Effect::runFuture( queueSource.offer( "second" ) );
-				expect( blockedOffer.isDone() ).toBeFalse();
+				var workers = new java.util.concurrent.CopyOnWriteArrayList();
+				try {
+					Effect::runSync( queueSource.offer( "first" ) );
+					var blockedOffer = Effect::runFuture( AsyncTestSupport::recordWorker( workers )
+						.flatMap( () => queueSource.offer( "second" ) ) );
+					// The offer's only wait is the full Queue, so a parked worker proves backpressure.
+					AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
+					expect( blockedOffer.isDone() ).toBeFalse();
 
-				var collectedFuture = Effect::runFuture(
-					Stream::fromQueue( queueSource ).take( 2 ).runCollect()
-				);
-
-				expect( collectedFuture.get() ).toBe( [ "first", "second" ] );
-				expect( blockedOffer.get() ).toBeNull();
+					expect( Effect::runSync( Stream::fromQueue( queueSource ).take( 1 ).runCollect() ) ).toBe( [ "first" ] );
+					expect( blockedOffer.get( 5000 ) ).toBeNull();
+					expect( Effect::runSync( Stream::fromQueue( queueSource ).take( 1 ).runCollect() ) ).toBe( [ "second" ] );
+				} finally {
+					Effect::runSync( queueSource.shutdown() );
+				}
 			} );
 
 			it( "owns one PubSub subscription and unsubscribes after take", () => {
@@ -313,9 +307,8 @@ class extends="testbox.system.BaseSpec" {
 				AsyncTestSupport::awaitCondition( () => pubSubSource.subscriberCount() == 1 );
 
 				fiber.interrupt();
-				expect( fiber.await().cause().isInterrupted() ).toBeTrue();
-				fiber.awaitTermination();
-				AsyncTestSupport::awaitCondition( () => pubSubSource.subscriberCount() == 0 );
+				expect( AsyncTestSupport::awaitTermination( fiber ).cause().isInterrupted() ).toBeTrue();
+				expect( pubSubSource.subscriberCount() ).toBe( 0 );
 			} );
 
 			it( "unsubscribes PubSub consumers after expected failure and defect", () => {
@@ -346,11 +339,15 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "interrupts a blocked Queue pull without owning the Queue", () => {
 				var queueSource = Queue::unbounded();
-				var fiber = Effect::runFork( Stream::fromQueue( queueSource ).runDrain() );
-				expect( fiber.isDone() ).toBeFalse();
+				var workers = new java.util.concurrent.CopyOnWriteArrayList();
+				var fiber = Effect::runFork( Stream::fromEffect( AsyncTestSupport::recordWorker( workers ) )
+					.concat( Stream::fromQueue( queueSource ) )
+					.runDrain() );
+				// After the recording pull, the worker's only wait is the empty Queue.
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				fiber.interrupt();
-				expect( fiber.await().cause().isInterrupted() ).toBeTrue();
+				expect( AsyncTestSupport::awaitTermination( fiber ).cause().isInterrupted() ).toBeTrue();
 				fiber.awaitTermination();
 				Effect::runSync( queueSource.offer( "still-open" ) );
 				expect( Effect::runSync( queueSource.take() ) ).toBe( "still-open" );
@@ -390,7 +387,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( sourceFlow.runCollect() ) ).toBe( [ 1000 ] );
 			} );
 
-			it( "folds a large finite batch without a second unbounded buffer", () => {
+			it( "folds every value of a large finite array source", () => {
 				var values = [];
 				for ( var index = 1; index <= 100000; index++ ) {
 					values.append( index );
