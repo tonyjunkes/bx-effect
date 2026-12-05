@@ -189,25 +189,22 @@ class {
 		var terminationFuture = futureNew();
 		// Public cancellation may resolve runtimeFuture before its worker exits.
 		// Owners wait on this separate signal before releasing shared resources.
-		var runtimeFuture = futureNew(
-			() => {
-				try {
-					var completedExit = runSyncExitWithContext(
-						programToRun,
-						contextToUse,
-						controlState,
-						scopeToUse,
-						layerMemoToUse
-					);
-					terminationFuture.complete( completedExit );
-					return completedExit;
-				} catch ( any error ) {
-					terminationFuture.complete( Exit::failure( Cause::die( error ) ) );
-					throw( object: error );
-				}
-			},
-			executor()
-		);
+		var runtimeFuture = futureNew(() => {
+			try {
+				var completedExit = runSyncExitWithContext(
+					programToRun,
+					contextToUse,
+					controlState,
+					scopeToUse,
+					layerMemoToUse
+				);
+				terminationFuture.complete( completedExit );
+				return completedExit;
+			} catch ( any error ) {
+				terminationFuture.complete( Exit::failure( Cause::die( error ) ) );
+				throw( object: error );
+			}
+		}, executor());
 		return new Fiber(
 			future: runtimeFuture,
 			fiberId: fiberId,
@@ -1941,8 +1938,13 @@ class {
 		required LayerMemo sharedLayerMemo,
 		required struct completionState
 	) {
-		var admitted = startIndexedChild( arguments.program, arguments.index,
-			arguments.inheritedContext, arguments.parentScope, arguments.sharedLayerMemo );
+		var admitted = startIndexedChild(
+			arguments.program,
+			arguments.index,
+			arguments.inheritedContext,
+			arguments.parentScope,
+			arguments.sharedLayerMemo
+		);
 		var notifications = arguments.completionState;
 		var childIndex = arguments.index;
 		// Native handle() retains throwable identity before asyncAny's diagnostic conversion.
