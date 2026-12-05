@@ -61,7 +61,6 @@ class {
 
 	/**
 	 * Sequences a step after a program; a helper so each loop iteration captures its own step.
-	 * @program First Effect.
 	 * @next Effect run after the first succeeds.
 	 */
 	private Effect function andThen( required Effect program, required Effect next ) {

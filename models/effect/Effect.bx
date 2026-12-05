@@ -45,8 +45,6 @@ class {
 
 	/**
 	 * Describes an expected failure, recoverable with catchAll.
-	 *
-	 * @error Expected application error value.
 	 */
 	static Effect function fail( required any error ) {
 		return new Effect( {
@@ -110,8 +108,6 @@ class {
 
 	/**
 	 * Lifts a Result into success or expected failure without executing work.
-	 *
-	 * @outcome Result whose success or expected error is lifted.
 	 */
 	static Effect function fromResult( required Result outcome ) {
 		return arguments.outcome.isSuccess()
@@ -132,8 +128,6 @@ class {
 
 	/**
 	 * Describes an existing complete Cause, preserving its identity and structure.
-	 *
-	 * @failureCause Complete failure tree to re-emit.
 	 */
 	static Effect function failCause( required Cause failureCause ) {
 		return Effect::haltInstruction( arguments.failureCause );
@@ -141,8 +135,6 @@ class {
 
 	/**
 	 * Describes an explicit defect; catchAll does not recover this channel.
-	 *
-	 * @defect Unexpected failure value.
 	 */
 	static Effect function die( required any defect ) {
 		return Effect::failCause( Cause::die( arguments.defect ) );
@@ -150,8 +142,6 @@ class {
 
 	/**
 	 * Looks up a service at execution time; a missing binding is a wiring defect.
-	 *
-	 * @tag ServiceTag identifying the binding.
 	 */
 	static Effect function service( required ServiceTag tag ) {
 		return new Effect( {
@@ -164,8 +154,6 @@ class {
 	 * Looks up a service at execution time and succeeds with a native Attempt: present when the tag is
 	 * bound in the current Context, empty otherwise. A missing binding is never a defect, and a service
 	 * bound to null reads as absent.
-	 *
-	 * @tag ServiceTag identifying the binding.
 	 */
 	static Effect function serviceOption( required ServiceTag tag ) {
 		return new Effect( {
@@ -372,7 +360,6 @@ class {
 	/**
 	 * Builds runtime-private Layer provisioning that forks the memo, releases its own builds on exit, and restores Context.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @layer Layer recipe participating in runtime-local build sharing.
 	 * @options Provide options; local: true ignores enclosing builds and starts from an empty memo.
 	 */
@@ -392,7 +379,6 @@ class {
 	/**
 	 * Runs a program with a runtime-private Layer memo and restores the previous memo afterward.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @layerMemo Internal memo whose builds the program's provides may reuse.
 	 */
 	static Effect function useLayerMemoInstruction( required Effect program, required any layerMemo ) {
@@ -593,7 +579,6 @@ class {
 	 * Describes an interruptible delay using the runtime Clock.
 	 *
 	 * @duration Non-negative delay or elapsed amount in the supplied unit.
-	 * @unit Time unit; defaults to milliseconds when omitted.
 	 */
 	static Effect function sleep( required numeric duration, string unit = "milliseconds" ) {
 		if ( arguments.duration < 0 ) {
@@ -728,8 +713,6 @@ class {
 
 	/**
 	 * Sequences another Effect and pairs the success values.
-	 *
-	 * @other Value to compose or compare with this instance.
 	 */
 	Effect function zip( required Effect other ) {
 		return zipWith( arguments.other, ( left, right ) => [ left, right ] );
@@ -738,7 +721,6 @@ class {
 	/**
 	 * Sequences another Effect and combines both success values.
 	 *
-	 * @other Value to compose or compare with this instance.
 	 * @combiner Callback receiving left and right success values and returning their combination.
 	 */
 	Effect function zipWith( required Effect other, required function combiner ) {
@@ -942,8 +924,6 @@ class {
 
 	/**
 	 * Runs cleanup after every outcome and appends cleanup failures sequentially to an existing Cause.
-	 *
-	 * @finalizer Effect to execute as cleanup on every outcome.
 	 */
 	Effect function ensuring( required Effect finalizer ) {
 		var finalizerEffect = arguments.finalizer;
@@ -966,8 +946,6 @@ class {
 	/**
 	 * Runs a cleanup Effect only when the Exit's Cause contains an interruption, with onExit ordering and
 	 * cleanup-failure retention. Success, expected failure and defect outcomes skip the cleanup.
-	 *
-	 * @cleanup Effect to execute when this program is interrupted.
 	 */
 	Effect function onInterrupt( required Effect cleanup ) {
 		var cleanupEffect = arguments.cleanup;
@@ -1048,7 +1026,6 @@ class {
 	 * User code that ignores interruption can extend execution beyond the configured duration.
 	 *
 	 * @duration Non-negative delay or elapsed amount in the supplied unit.
-	 * @unit Time unit; defaults to milliseconds when omitted.
 	 */
 	Effect function timeout( required numeric duration, string unit = "milliseconds" ) {
 		var sourceProgram = this;
@@ -1072,7 +1049,6 @@ class {
 	 * yields an empty Attempt because null denotes absence.
 	 *
 	 * @duration Non-negative delay or elapsed amount in the supplied unit.
-	 * @unit Time unit; defaults to milliseconds when omitted.
 	 */
 	Effect function timeoutOption( required numeric duration, string unit = "milliseconds" ) {
 		var sourceProgram = this;
@@ -1126,7 +1102,6 @@ class {
 	/**
 	 * Adds or overrides one service for this program only.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 * @service Service implementation stored by reference.
 	 */
 	Effect function provideService( required ServiceTag tag, any service ) {
@@ -1161,8 +1136,6 @@ class {
 
 	/**
 	 * Validates provide options and reads whether the Layer build is local.
-	 *
-	 * @options Caller-supplied provide options.
 	 */
 	private static boolean function normalizeProvideOptions( required struct options ) {
 		for ( var optionName in arguments.options ) {
@@ -1254,8 +1227,6 @@ class {
 
 	/**
 	 * Checks the internal structural contract used to recognize Context provisioning.
-	 *
-	 * @candidate Object checked against the internal structural contract.
 	 */
 	private static boolean function isContext( required any candidate ) {
 		return isObject( arguments.candidate )
@@ -1266,8 +1237,6 @@ class {
 
 	/**
 	 * Checks the internal structural contract used to recognize Layer provisioning.
-	 *
-	 * @candidate Object checked against the internal structural contract.
 	 */
 	private static boolean function isLayer( required any candidate ) {
 		return isObject( arguments.candidate )
@@ -1284,8 +1253,6 @@ class {
 
 	/**
 	 * Executes immediately with a new runtime and waits for root cleanup.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static any function runSyncExit( required Effect effect ) {
 		return new EffectRuntime().runSyncExit( arguments.effect );
@@ -1293,8 +1260,6 @@ class {
 
 	/**
 	 * Starts execution on a new runtime without blocking the caller.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static BoxFuture function runFuture( required Effect effect ) {
 		return new EffectRuntime().runFuture( arguments.effect );
@@ -1302,8 +1267,6 @@ class {
 
 	/**
 	 * Starts execution on a new runtime without blocking the caller.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static BoxFuture function runFutureExit( required Effect effect ) {
 		return new EffectRuntime().runFutureExit( arguments.effect );
@@ -1311,8 +1274,6 @@ class {
 
 	/**
 	 * Starts an owned root execution on a new runtime.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static Fiber function runFork( required Effect effect ) {
 		return new EffectRuntime().runFork( arguments.effect );
@@ -1320,8 +1281,6 @@ class {
 
 	/**
 	 * Executes immediately and unwraps success; a failed Exit throws EffectFailureException.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static any function runSync( required Effect effect ) {
 		return new EffectRuntime().runSync( arguments.effect );

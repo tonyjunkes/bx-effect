@@ -88,11 +88,7 @@ class {
 	Fiber function interrupt() {
 		variables.control.interrupt();
 		if ( !variables.future.isDone() ) {
-			try {
-				variables.future.cancel( true );
-			} catch ( any ignored ) {
-				// Some executor implementations may not expose cancellation.
-			}
+			variables.future.cancel( true );
 		}
 		return this;
 	}

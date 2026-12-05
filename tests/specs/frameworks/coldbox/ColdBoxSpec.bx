@@ -151,7 +151,6 @@ class extends="testbox.system.BaseSpec" {
 	/**
 	 * Shortens a non-JSON response for a failure message. A BoxLang error page leads with its
 	 * message in an HTML comment, so that comment is used when present.
-	 * @text Response body.
 	 */
 	private string function responseExcerpt( required string text ) {
 		var comment = reFind( "<!--([\s\S]*?)-->", arguments.text, 1, true );

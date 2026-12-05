@@ -11,8 +11,6 @@ class {
 	 * `runs` counts every invocation, so side-effect checks derive from the configured counts.
 	 *
 	 * @operation Zero-argument function to measure.
-	 * @warmups Untimed invocations before sampling.
-	 * @sampleCount Timed invocations.
 	 */
 	static struct function measure(
 		required function operation,
@@ -54,7 +52,6 @@ class {
 	 * Builds the Stream mapping scenario shared by the concurrent Stream benchmarks.
 	 *
 	 * @scenario One of sequential, batched, ordered, unordered or merged.
-	 * @rows Input values.
 	 * @mapper Function from one value to an Effect.
 	 * @concurrency Admission width for the batched, ordered, unordered and merged scenarios.
 	 */

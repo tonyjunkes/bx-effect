@@ -41,8 +41,6 @@ class {
 
 	/**
 	 * Creates a Queue whose offers wait when its positive capacity is reached.
-	 *
-	 * @capacity Positive whole maximum number of buffered values per consumer.
 	 */
 	static Queue function bounded( required numeric capacity ) {
 		if ( arguments.capacity <= 0 || int( arguments.capacity ) != arguments.capacity ) {

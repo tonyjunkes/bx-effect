@@ -6,6 +6,7 @@
  * BoxFuture currently awaited by the iterative interpreter.
  */
 import bxModules.bxEffect.models.effect.Cause;
+import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 import java.util.ArrayDeque;
 
 class {
@@ -20,8 +21,6 @@ class {
 	variables.interrupted = new java.util.concurrent.atomic.AtomicBoolean( false );
 
 	/**
-	 * Stores the identity for runtime-private cancellation state.
-	 *
 	 * @fiberId Logical Fiber identifier used in interruption and diagnostics.
 	 */
 	FiberControl function init( required string fiberId ) {
@@ -128,8 +127,8 @@ class {
 
 		try {
 			currentFuture.cancel( true );
-		} catch ( any ignored ) {
-			// A BoxFuture implementation may not support cancellation.
+		} catch ( any error ) {
+			ThrowablePolicy::rethrowIfFatal( error );
 		}
 	}
 
@@ -197,8 +196,6 @@ class {
 
 	/**
 	 * Finds, iteratively and bottom-up, every node whose leaves all carry recorded cleanup provenance.
-	 *
-	 * @terminalCause Terminal failure tree to inspect.
 	 */
 	private any function ownedCleanupNodes( required Cause terminalCause ) {
 		var owned = new java.util.IdentityHashMap();

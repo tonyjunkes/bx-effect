@@ -68,7 +68,6 @@ class {
 	 * A caller that loses the claim starts only an empty child; a rejected fork claims nothing.
 	 *
 	 * @runRoot Root Scope identifying the run.
-	 * @entry Memo entry for that run.
 	 */
 	private Effect function elect( required any runRoot, required struct entry ) {
 		var memoRun = arguments.runRoot;
@@ -114,8 +113,6 @@ class {
 	 * Completes an entry once; an unmemoized outcome also removes the entry so later callers execute again.
 	 *
 	 * @runRoot Root Scope identifying the run.
-	 * @entry Memo entry to complete.
-	 * @outcome Exit to publish.
 	 * @memoized Whether the Exit is the source's outcome, replayed to every later caller in the run.
 	 */
 	private void function publish( required any runRoot, required struct entry, required any outcome, required boolean memoized ) {
@@ -166,7 +163,6 @@ class {
 	 * Removes one entry if it is still the run's current entry.
 	 *
 	 * @runRoot Root Scope identifying the run.
-	 * @entry Entry to remove.
 	 */
 	private void function forget( required any runRoot, required struct entry ) {
 		variables.lock.lock();

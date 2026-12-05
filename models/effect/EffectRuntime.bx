@@ -51,8 +51,6 @@ class {
 
 	/**
 	 * Runs immediately, waits for root cleanup, and throws EffectFailureException for a failed Exit.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	any function runSync( required Effect program ) {
 		var effectExit = runSyncExit( arguments.program );
@@ -69,8 +67,6 @@ class {
 
 	/**
 	 * Runs immediately with an empty Context and a fresh root Scope.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	any function runSyncExit( required Effect program ) {
 		return runSyncExitWithContext( arguments.program, Context::empty() );
@@ -78,8 +74,6 @@ class {
 
 	/**
 	 * Starts execution on the configured executor without blocking the caller.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	BoxFuture function runFuture( required Effect program ) {
 		var programToRun = arguments.program;
@@ -88,8 +82,6 @@ class {
 
 	/**
 	 * Starts execution asynchronously with an empty Context and a fresh root Scope.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	BoxFuture function runFutureExit( required Effect program ) {
 		return runFutureExitWithContext( arguments.program, Context::empty() );
@@ -97,8 +89,6 @@ class {
 
 	/**
 	 * Starts a root Fiber with an empty Context and a fresh Scope.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	Fiber function runFork( required Effect program ) {
 		return runForkWithContext( arguments.program, Context::empty() );
@@ -107,7 +97,6 @@ class {
 	/**
 	 * Starts internal interpretation with explicit Context and optional shared ownership.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @initialContext Service bindings at the start of interpretation.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 * @sharedScope Optional externally owned Scope; null creates a fresh owned root Scope.
@@ -167,30 +156,19 @@ class {
 	}
 
 	/**
-	 * Resolves the activated module's default executor with a defensive fallback.
+	 * Resolves the activated module's default executor, or io-tasks when the module is not registered.
 	 */
 	private string function resolveDefaultExecutor() {
-		var fallbackExecutor = "io-tasks";
-		try {
-			var moduleService = getBoxRuntime().getModuleService();
-			if ( !moduleService.hasModule( "bxEffect" ) ) {
-				return fallbackExecutor;
-			}
-
-			var moduleSettings = moduleService.getModuleSettings( "bxEffect" );
-			return structKeyExists( moduleSettings, "defaultExecutor" )
-				? moduleSettings.defaultExecutor
-				: fallbackExecutor;
-		} catch ( any error ) {
-			ThrowablePolicy::rethrowIfFatal( error );
-			return fallbackExecutor;
+		var moduleService = getBoxRuntime().getModuleService();
+		if ( !moduleService.hasModule( "bxEffect" ) ) {
+			return "io-tasks";
 		}
+		return moduleService.getModuleSettings( "bxEffect" ).defaultExecutor ?: "io-tasks";
 	}
 
 	/**
 	 * Starts a Fiber with separate public completion and actual termination futures.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @initialContext Service bindings at the start of interpretation.
 	 * @sharedScope Optional externally owned Scope; null creates a fresh owned root Scope.
 	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
@@ -242,7 +220,6 @@ class {
 	 * Interprets instruction nodes with an explicit continuation stack,
 	 * restoring Context and unwinding cleanup on every outcome.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @initialContext Service bindings at the start of interpretation.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 * @sharedScope Optional externally owned Scope; null creates a fresh owned root Scope.
@@ -1227,8 +1204,6 @@ class {
 
 	/**
 	 * Recognizes rejected child admission from a closing or closed Scope.
-	 *
-	 * @throwableValue Thrown value to inspect.
 	 */
 	private boolean function isScopeClosedError( required any throwableValue ) {
 		return isStruct( arguments.throwableValue )
@@ -1363,8 +1338,6 @@ class {
 
 	/**
 	 * Constructs the expected error for a closed Queue operation.
-	 *
-	 * @operation Operation name used in validation or shutdown diagnostics.
 	 */
 	private struct function queueShutdownError( required string operation ) {
 		return {
@@ -1376,8 +1349,6 @@ class {
 
 	/**
 	 * Constructs the expected error for a closed hub operation.
-	 *
-	 * @operation Operation name used in validation or shutdown diagnostics.
 	 */
 	private struct function pubSubShutdownError( required string operation ) {
 		return {
@@ -1389,8 +1360,6 @@ class {
 
 	/**
 	 * Constructs the expected error for an unsubscribed consumer operation.
-	 *
-	 * @operation Operation name used in validation or shutdown diagnostics.
 	 */
 	private struct function subscriptionShutdownError( required string operation ) {
 		return {
@@ -1532,7 +1501,6 @@ class {
 	/**
 	 * Dispatches diagnostics without letting nonfatal observer errors alter program outcomes.
 	 *
-	 * @eventName Runtime diagnostic event name.
 	 * @details Event-specific diagnostic fields; defaults to an empty struct.
 	 */
 	private void function notifyObserver( required string eventName, struct details = {} ) {
@@ -1555,7 +1523,6 @@ class {
 	 * Calls an exit handler in its captured Context through finalizer execution.
 	 *
 	 * @handler Callback receiving the completed Exit and returning the cleanup Effect.
-	 * @completedExit Execution outcome to publish, unwrap, or combine with cleanup.
 	 * @finalizerContext Context captured at the cleanup boundary or registration site.
 	 */
 	private any function executeFrameFinalizer(
@@ -1676,8 +1643,6 @@ class {
 	 *
 	 * @programs Child Effects in input order.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 * @options Validated concurrency and mode settings controlling child admission and failure collection.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 */
@@ -1761,7 +1726,6 @@ class {
 	 *
 	 * @count Number of input programs.
 	 * @outcomes Indexed completed Exits, omitting successful entries when discarding.
-	 * @discard Whether successful output should be discarded.
 	 */
 	private struct function collectAllOutcomes( required numeric count, required struct outcomes, required boolean discard ) {
 		var combinedCause = null;
@@ -1849,8 +1813,6 @@ class {
 	 *
 	 * @programs Child Effects in input order.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 */
 	private any function awaitAny(
@@ -1877,8 +1839,6 @@ class {
 	 *
 	 * @programs Child Effects in input order.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 */
 	private any function awaitFirstSuccess(
@@ -1931,11 +1891,8 @@ class {
 	/**
 	 * Atomically admits a child to the parent Scope and attaches input-order metadata.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @index One-based input position retained across asynchronous completion.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 */
 	private struct function startIndexedChild(
 		required Effect program,
@@ -1971,9 +1928,7 @@ class {
 	/**
 	 * Attaches operation-local success and rejection notifications to an admitted child.
 	 *
-	 * @program Child Effect to execute.
 	 * @index Input position retained for ordered outcomes.
-	 * @inheritedContext Context inherited by the child.
 	 * @parentScope Scope owning the child lifetime.
 	 * @sharedLayerMemo Runtime-local Layer build memo shared with the child.
 	 * @completionState Queue and wakeup state owned by this collection.
@@ -2002,7 +1957,6 @@ class {
 	 * Removes a completed child from the local waiting set without mutating the supplied array.
 	 *
 	 * @indexedFibers Child records containing their input index, Fiber, and completion future.
-	 * @fiberId Logical Fiber identifier used in interruption and diagnostics.
 	 */
 	private array function removeIndexedFiber( required array indexedFibers, required string fiberId ) {
 		var remaining = [];
@@ -2029,8 +1983,6 @@ class {
 
 	/**
 	 * Requests interruption for all pending children before waiting for each to terminate.
-	 *
-	 * @childFibers Child Fiber handles participating in this operation.
 	 */
 	private any function interruptFibers( required array childFibers ) {
 		for ( var childFiber in arguments.childFibers ) {
@@ -2050,12 +2002,10 @@ class {
 	}
 
 	/**
-	 * Starts children with inherited Context and shared root ownership.
+	 * Starts children with inherited Context, admitted to and owned by the given Scope.
 	 *
 	 * @programs Child Effects in input order.
 	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @parentScope Root Scope that atomically admits and owns the children.
-	 * @sharedLayerMemo Runtime-private build memo shared with child Fibers; null creates one when optional.
 	 */
 	private array function forkChildren(
 		required array programs,
@@ -2082,8 +2032,6 @@ class {
 
 	/**
 	 * Builds completion views carrying each child's identity.
-	 *
-	 * @childFibers Child Fiber handles participating in this operation.
 	 */
 	private array function awaitFactories( required array childFibers ) {
 		var factories = [];
@@ -2095,8 +2043,6 @@ class {
 
 	/**
 	 * Attaches logical identity to a dependent completion view.
-	 *
-	 * @childFiber Child whose completion is being observed.
 	 */
 	private BoxFuture function completionForFiber( required Fiber childFiber ) {
 		var fiberToAwait = arguments.childFiber;
@@ -2154,7 +2100,6 @@ class {
 	 * Associates a cleanup Cause with this runtime's Fiber when one exists.
 	 *
 	 * @failureCause Cleanup failure tree to retain through the terminal boundary.
-	 * @controlState Optional Fiber control for this run.
 	 */
 	private void function recordCleanup( required Cause failureCause, any controlState = null ) {
 		if ( !isNull( arguments.controlState ) ) {
@@ -2166,7 +2111,6 @@ class {
 	 * Marks a cleanup failure as cleanup-origin and records its provenance before it joins an outcome.
 	 *
 	 * @failureCause Failed finalizer, release, or child cleanup tree.
-	 * @controlState Optional Fiber control for this run.
 	 */
 	private Cause function retainCleanup( required Cause failureCause, any controlState = null ) {
 		var markedCause = arguments.failureCause.asCleanup();
@@ -2192,7 +2136,6 @@ class {
 	 * Appends failed cleanup after the primary outcome while recording its provenance.
 	 *
 	 * @completedExit Outcome before the newly observed cleanup failure.
-	 * @cleanupCause Optional cleanup failure to add.
 	 * @controlState Optional Fiber control for terminal recovery tracking.
 	 */
 	private any function appendCleanup( required any completedExit, any cleanupCause = null, any controlState = null ) {

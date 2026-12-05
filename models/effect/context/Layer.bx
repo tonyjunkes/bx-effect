@@ -35,7 +35,6 @@ class {
 	/**
 	 * Describes a binding for an already available service.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 * @service Service implementation stored by reference.
 	 */
 	static Layer function succeed( required ServiceTag tag, any service ) {
@@ -49,7 +48,6 @@ class {
 	/**
 	 * Describes a service built by an Effect using the input Context.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 * @effectProducingService Effect yielding the service; resource Effects register release with the runtime Scope.
 	 */
 	static Layer function effect( required ServiceTag tag, required Effect effectProducingService ) {
@@ -64,7 +62,6 @@ class {
 	/**
 	 * Aliases effect for a resource-producing Effect; acquisition must register its own release.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 * @effectProducingService Effect yielding the service; resource Effects register release with the runtime Scope.
 	 */
 	static Layer function scoped( required ServiceTag tag, required Effect effectProducingService ) {
@@ -106,7 +103,6 @@ class {
 	/**
 	 * Builds this Layer during program execution, releases its own builds when the program exits, and restores outer bindings.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @options local: true builds the whole subtree without reusing enclosing builds.
 	 */
 	Effect function provide( required Effect program, struct options = {} ) {

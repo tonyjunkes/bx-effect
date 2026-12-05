@@ -55,16 +55,10 @@ class {
 			: Result::failure( arguments.onEmpty() );
 	}
 
-	/**
-	 * Tests the Result branch.
-	 */
 	boolean function isSuccess() {
 		return variables.resultKind == "Success";
 	}
 
-	/**
-	 * Tests the Result branch.
-	 */
 	boolean function isFailure() {
 		return variables.resultKind == "Failure";
 	}

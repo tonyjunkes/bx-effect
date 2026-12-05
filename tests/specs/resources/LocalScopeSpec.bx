@@ -305,7 +305,6 @@ class extends="testbox.system.BaseSpec" {
 	/**
 	 * Records a lazy acquisition and its release for ownership-order assertions.
 	 * @events Mutable log owned by one specification.
-	 * @label Name of the acquired resource.
 	 */
 	private function resource( required array events, required string label ) {
 		var recorded = arguments.events;

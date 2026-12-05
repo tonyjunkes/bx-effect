@@ -26,7 +26,6 @@ class {
 
 	/**
 	 * Counts terminal Fiber events as completed, failed, or interrupted; recorder failures are contained.
-	 * @eventName Runtime diagnostic event name.
 	 * @details Event-specific diagnostic fields; defaults to an empty struct.
 	 */
 	void function onEvent( required string eventName, struct details = {} ) {

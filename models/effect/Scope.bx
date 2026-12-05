@@ -70,8 +70,6 @@ class {
 
 	/**
 	 * Admits an existing Fiber while child admission remains open.
-	 *
-	 * @fiber Existing child Fiber to admit into the Scope.
 	 */
 	Scope function addChild( required any fiber ) {
 		var childToAdd = arguments.fiber;

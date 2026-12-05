@@ -88,8 +88,6 @@ class {
 
 	/**
 	 * Executes an Effect on the first pull of each consumption and emits its success once.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	static Stream function fromEffect( required Effect program ) {
 		var sourceProgram = arguments.program;
@@ -485,8 +483,6 @@ class {
 
 	/**
 	 * Consumes Streams in order, closing each cursor before opening the next.
-	 *
-	 * @other Value to compose or compare with this instance.
 	 */
 	Stream function concat( required Stream other ) {
 		var parts = [ this, arguments.other ];
@@ -1061,10 +1057,9 @@ class {
 	}
 
 	/**
-	 * Rejects negative or fractional take/drop counts.
+	 * Rejects negative or fractional element counts.
 	 *
 	 * @count Non-negative whole number of elements.
-	 * @operation Operation name used in validation or shutdown diagnostics.
 	 */
 	private static void function validateCount( required numeric count, required string operation ) {
 		if ( arguments.count < 0 || arguments.count != int( arguments.count ) ) {

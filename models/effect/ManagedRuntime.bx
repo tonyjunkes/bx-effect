@@ -68,8 +68,6 @@ class {
 
 	/**
 	 * Runs with managed services and unwraps success; failure throws EffectFailureException.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	any function runSync( required Effect program ) {
 		return unwrap( runSyncExit( arguments.program ) );
@@ -77,8 +75,6 @@ class {
 
 	/**
 	 * Starts a managed run and blocks on its public Fiber completion.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	any function runSyncExit( required Effect program ) {
 		return runFork( arguments.program ).await();
@@ -86,8 +82,6 @@ class {
 
 	/**
 	 * Starts a managed run without blocking the caller.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	BoxFuture function runFuture( required Effect program ) {
 		return runFutureExit( arguments.program ).then( ( completedExit ) => unwrap( completedExit ) );
@@ -95,8 +89,6 @@ class {
 
 	/**
 	 * Starts a managed run with its own root Scope and shared application services.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	BoxFuture function runFutureExit( required Effect program ) {
 		return runFork( arguments.program ).completionFuture();
@@ -105,8 +97,6 @@ class {
 	/**
 	 * Atomically admits a run while open; closing or closed runtimes produce ManagedRuntimeClosed
 	 * failure.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	Fiber function runFork( required Effect program ) {
 		variables.lock.lock();
@@ -235,8 +225,6 @@ class {
 
 	/**
 	 * Lazily obtains shared services through a cancellation-isolated build waiter.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	private Effect function withManagedContext( required Effect program ) {
 		var programToRun = arguments.program;

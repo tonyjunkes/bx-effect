@@ -103,7 +103,6 @@ class {
 
 	/**
 	 * Fetches one immutable source artifact with bounded network waits and a pinned hash.
-	 * @url Official artifact URL.
 	 * @path Workspace-local destination file.
 	 * @checksum Expected SHA-256 digest.
 	 */

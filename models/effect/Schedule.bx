@@ -60,7 +60,6 @@ class {
 	 * Delays each recurrence from completion of the previous run.
 	 *
 	 * @duration Non-negative delay or elapsed amount in the supplied unit.
-	 * @unit Time unit; defaults to milliseconds when omitted.
 	 */
 	static Schedule function spaced( required numeric duration, string unit = "milliseconds" ) {
 		return delayed( "Spaced", arguments.duration, arguments.unit );
@@ -70,7 +69,6 @@ class {
 	 * Targets recurrence start times; overruns restart immediately without replaying missed intervals.
 	 *
 	 * @duration Non-negative delay or elapsed amount in the supplied unit.
-	 * @unit Time unit; defaults to milliseconds when omitted.
 	 */
 	static Schedule function fixed( required numeric duration, string unit = "milliseconds" ) {
 		return delayed( "Fixed", arguments.duration, arguments.unit );
@@ -80,7 +78,6 @@ class {
 	 * Doubles the base delay for each successive recurrence.
 	 *
 	 * @baseDuration Non-negative initial delay, doubled for each recurrence.
-	 * @unit Time unit; defaults to milliseconds when omitted.
 	 */
 	static Schedule function exponential( required numeric baseDuration, string unit = "milliseconds" ) {
 		return delayed( "Exponential", arguments.baseDuration, arguments.unit );
@@ -392,7 +389,6 @@ class {
 	 *
 	 * @scheduleKind Internal Recurs, Spaced, Fixed, Exponential, or Custom discriminator.
 	 * @duration Non-negative delay or elapsed amount in the supplied unit.
-	 * @unit Required time unit for the stored delay.
 	 */
 	private static Schedule function delayed(
 		required string scheduleKind,
@@ -421,9 +417,6 @@ class {
 
 	/**
 	 * Preserves the left non-null timing anchor, falling back to the right anchor.
-	 *
-	 * @leftDecision Decision from the left composed Schedule.
-	 * @rightDecision Decision from the right composed Schedule.
 	 */
 	private static any function firstScheduledAt( required struct leftDecision, required struct rightDecision ) {
 		return structKeyExists( arguments.leftDecision, "nextScheduledAt" )
@@ -440,7 +433,6 @@ class {
 	 * Converts supported singular/plural/short time units into milliseconds.
 	 *
 	 * @duration Non-negative delay or elapsed amount in the supplied unit.
-	 * @unit Required time unit to convert to milliseconds.
 	 */
 	private static numeric function toMillis( required numeric duration, required string unit ) {
 		switch ( lCase( arguments.unit ) ) {

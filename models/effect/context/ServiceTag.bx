@@ -41,8 +41,6 @@ class {
 
 	/**
 	 * Compares another tag-like object's key using native BoxLang key identity.
-	 *
-	 * @other Value to compose or compare with this instance.
 	 */
 	boolean function equals( required any other ) {
 		return isObject( arguments.other )

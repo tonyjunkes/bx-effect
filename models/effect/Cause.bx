@@ -364,9 +364,6 @@ class {
 		);
 	}
 
-	/**
-	 * Reads whether this node is a Sequential or Parallel composite.
-	 */
 	private boolean function isComposite() {
 		return variables.causeKind == "Sequential" || variables.causeKind == "Parallel";
 	}
@@ -394,8 +391,6 @@ class {
 
 	/**
 	 * Prefers an error message, then string conversion, then JSON serialization.
-	 *
-	 * @value Value carried by this operation; may be null.
 	 */
 	private string function renderValue( required any value ) {
 		if ( isStruct( arguments.value ) && structKeyExists( arguments.value, "message" ) ) {

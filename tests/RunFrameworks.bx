@@ -89,7 +89,6 @@ class {
 
 	/**
 	 * Collects failed or errored specs from nested suites.
-	 * @suites TestBox suite stats.
 	 * @trail Bundle and suite names leading to these suites.
 	 */
 	private array function suiteFailures( required array suites, required string trail ) {
@@ -108,7 +107,6 @@ class {
 
 	/**
 	 * Collapses whitespace and caps a failure message at 300 characters.
-	 * @message Failure message.
 	 */
 	private string function boundedMessage( required string message ) {
 		var text = trim( reReplace( arguments.message, "\s+", " ", "all" ) );
