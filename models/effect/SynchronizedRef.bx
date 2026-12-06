@@ -1,0 +1,193 @@
+import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Ref;
+import bxModules.bxEffect.models.effect.Semaphore;
+
+/**
+ * A Ref whose writes are serialised by one interruptible Semaphore permit.
+ *
+ * Every write, plain or Effect-returning, runs its update once inside the
+ * permit. A failed, defective, or interrupted update leaves the value
+ * unchanged and releases the permit; a successful one never reports
+ * interruption. Reads do not wait.
+ */
+class {
+
+	variables.ref = null;
+	variables.writeLock = null;
+
+	/**
+	 * Allocates the backing Ref and its one-permit Semaphore.
+	 *
+	 * @initial Initial stored value; may be null.
+	 */
+	SynchronizedRef function init( any initial ) {
+		variables.ref = new Ref( isNull( arguments.initial ) ? null : arguments.initial );
+		variables.writeLock = Semaphore::make( 1 );
+		return this;
+	}
+
+	/**
+	 * Describes allocating a new SynchronizedRef; each execution creates an independent cell.
+	 *
+	 * @initial Initial stored value; may be null.
+	 */
+	static Effect function make( any initial ) {
+		var initialValue = isNull( arguments.initial ) ? null : arguments.initial;
+		return Effect::sync( () => new SynchronizedRef( initialValue ) );
+	}
+
+	/**
+	 * Describes reading the current value without waiting for writers.
+	 */
+	Effect function get() {
+		return variables.ref.get();
+	}
+
+	/**
+	 * Describes replacing the value once the write permit is held.
+	 *
+	 * @value Replacement value; may be null.
+	 */
+	Effect function set( any value ) {
+		var replacement = isNull( arguments.value ) ? null : arguments.value;
+		return transition( ( current ) => Effect::succeed( null ), ( current, ignored ) => [ null, replacement ] );
+	}
+
+	/**
+	 * Describes replacing the value and returning the previous one.
+	 *
+	 * @value Replacement value; may be null.
+	 */
+	Effect function getAndSet( any value ) {
+		var replacement = isNull( arguments.value ) ? null : arguments.value;
+		return transition( ( current ) => Effect::succeed( null ), ( current, ignored ) => [ current, replacement ] );
+	}
+
+	/**
+	 * Describes updating the value with a pure function once the write permit is held.
+	 *
+	 * @updater Pure function receiving the current value and returning the next one.
+	 */
+	Effect function update( required function updater ) {
+		return transition( pureStep( arguments.updater ), ( current, next ) => [ null, next ] );
+	}
+
+	/**
+	 * Describes updating the value and returning the previous one.
+	 *
+	 * @updater Pure function receiving the current value and returning the next one.
+	 */
+	Effect function getAndUpdate( required function updater ) {
+		return transition( pureStep( arguments.updater ), ( current, next ) => [ current, next ] );
+	}
+
+	/**
+	 * Describes updating the value and returning the next one.
+	 *
+	 * @updater Pure function receiving the current value and returning the next one.
+	 */
+	Effect function updateAndGet( required function updater ) {
+		return transition( pureStep( arguments.updater ), ( current, next ) => [ next, next ] );
+	}
+
+	/**
+	 * Describes computing a result and the next value from the current one.
+	 *
+	 * @modifier Pure function receiving the current value and returning [ result, next ].
+	 */
+	Effect function modify( required function modifier ) {
+		return transition( pureStep( arguments.modifier ), ( current, outcome ) => validModification( outcome ) );
+	}
+
+	/**
+	 * Describes replacing the value with the outcome of an Effect run inside the write permit.
+	 *
+	 * @updater Function receiving the current value and returning an Effect of the next value.
+	 */
+	Effect function updateEffect( required function updater ) {
+		return transition( arguments.updater, ( current, next ) => [ null, next ] );
+	}
+
+	/**
+	 * Describes an Effect-based update that returns the previous value.
+	 *
+	 * @updater Function receiving the current value and returning an Effect of the next value.
+	 */
+	Effect function getAndUpdateEffect( required function updater ) {
+		return transition( arguments.updater, ( current, next ) => [ current, next ] );
+	}
+
+	/**
+	 * Describes an Effect-based update that returns the next value.
+	 *
+	 * @updater Function receiving the current value and returning an Effect of the next value.
+	 */
+	Effect function updateAndGetEffect( required function updater ) {
+		return transition( arguments.updater, ( current, next ) => [ next, next ] );
+	}
+
+	/**
+	 * Describes computing [ result, next ] with an Effect run inside the write permit.
+	 *
+	 * @modifier Function receiving the current value and returning an Effect of [ result, next ].
+	 */
+	Effect function modifyEffect( required function modifier ) {
+		return transition( arguments.modifier, ( current, outcome ) => validModification( outcome ) );
+	}
+
+	/**
+	 * Runs a step inside the write permit, then commits its next value and returns the permit in one release.
+	 * The release starts only once the update's outcome is fixed and cannot be interrupted, so a write is
+	 * stored exactly when the update succeeds.
+	 *
+	 * @step Function receiving the current value and returning an Effect.
+	 * @shape Function mapping the current value and step outcome to [ result, next ].
+	 */
+	private Effect function transition( required function step, required function shape ) {
+		var backingRef = variables.ref;
+		var writeLock = variables.writeLock;
+		var stepFunction = arguments.step;
+		var shapeFunction = arguments.shape;
+		return Effect::suspend( () => {
+			var pending = { next: null };
+			return Effect::acquireUseRelease(
+				writeLock.acquire(),
+				( ignored ) => backingRef.get().flatMap( ( current ) => stepFunction( current ).map( ( outcome ) => {
+					var shaped = shapeFunction( current, isNull( outcome ) ? null : outcome );
+					pending.next = shaped[ 2 ];
+					return shaped[ 1 ];
+				} ) ),
+				( ignored, useExit ) => ( useExit.isSuccess()
+					? backingRef.set( isNull( pending.next ) ? null : pending.next )
+					: Effect::succeed( null )
+				).flatMap( () => writeLock.release() )
+			);
+		} );
+	}
+
+	/**
+	 * Lifts a pure update function into a step; a throwing function becomes a defect.
+	 *
+	 * @updater Pure function receiving the current value.
+	 */
+	private function function pureStep( required function updater ) {
+		var updateFunction = arguments.updater;
+		return ( current ) => Effect::sync( () => updateFunction( isNull( current ) ? null : current ) );
+	}
+
+	/**
+	 * Requires a modification outcome shaped [ result, next ].
+	 *
+	 * @outcome Value returned by a modify function or its Effect.
+	 */
+	private array function validModification( any outcome ) {
+		if ( isNull( arguments.outcome ) || !isArray( arguments.outcome ) || arguments.outcome.len() != 2 ) {
+			throw(
+				type: "bxeffect.InvalidRefModificationException",
+				message: "Ref modify functions must return [ result, next ]"
+			);
+		}
+		return arguments.outcome;
+	}
+
+}

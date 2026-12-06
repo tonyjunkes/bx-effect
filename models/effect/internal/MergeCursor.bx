@@ -1,0 +1,215 @@
+import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Queue;
+import bxModules.bxEffect.models.effect.Semaphore;
+import bxModules.bxEffect.models.effect.Scope;
+import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
+
+/**
+ * One consumer's bounded fan-in over several Streams. Each active source runs in
+ * one scoped pump Fiber that owns its cursor; a source's single admission slot
+ * stays held while its pull runs and until the downstream asks again after
+ * receiving that source's value, so at most `concurrency` slots are ever in use.
+ */
+class {
+
+	variables.sources = [];
+	variables.limit = 0;
+	variables.events = null;
+	variables.pumpScope = null;
+	variables.gates = {};
+	variables.ready = new java.util.ArrayDeque();
+	variables.pendingRefills = [];
+	variables.nextSource = 1;
+	variables.active = 0;
+	variables.started = false;
+	variables.closed = new java.util.concurrent.atomic.AtomicBoolean( false );
+
+	/**
+	 * Allocates private coordination without opening any source.
+	 * @sources Stream descriptions to open lazily, one per pump.
+	 * @concurrency Maximum simultaneously active sources and admission slots.
+	 * @runRoot Root Scope of the consuming run, so pumps belong to that run; null starts a separate run.
+	 */
+	MergeCursor function init( required array sources, required numeric concurrency, any runRoot = null ) {
+		variables.pumpScope = new Scope( isNull( arguments.runRoot ) ? null : arguments.runRoot );
+		variables.sources = arguments.sources;
+		variables.limit = arguments.concurrency;
+		// Admission bounds these messages to one value per active source plus one completion per source.
+		variables.events = Queue::unbounded();
+		return this;
+	}
+
+	/**
+	 * Refills the slots of sources whose values were delivered, then emits arrived values up to demand.
+	 * @demand Maximum downstream demand; a pull waits only when no value has arrived.
+	 */
+	Effect function pull( numeric demand = 2147483647 ) {
+		var requested = arguments.demand;
+		return Effect::suspend( () => {
+			if ( variables.closed.get() || requested <= 0 ) { return Effect::succeed( attempt() ); }
+			// Refill only on the next demand: take(1) must not start a replacement pull.
+			var admission = variables.started ? Effect::succeed( null ) : startPumps();
+			variables.started = true;
+			// An owing pump waits on its gate, so its gate is still registered.
+			for ( var index in variables.pendingRefills ) {
+				admission = andThen( admission, variables.gates[ index ].release() );
+			}
+			variables.pendingRefills = [];
+			return admission.flatMap( () => nextValue( requested ) );
+		} );
+	}
+
+	/**
+	 * Sequences a step after a program; a helper so each loop iteration captures its own step.
+	 * @next Effect run after the first succeeds.
+	 */
+	private Effect function andThen( required Effect program, required Effect next ) {
+		var following = arguments.next;
+		return arguments.program.flatMap( () => following );
+	}
+
+	/** Activates sources in declaration order while the concurrency limit allows. */
+	private Effect function startPumps() {
+		return Effect::suspend( () => {
+			if ( variables.active >= variables.limit || variables.nextSource > variables.sources.len() ) {
+				return Effect::succeed( null );
+			}
+			var index = variables.nextSource++;
+			variables.active++;
+			var gate = Semaphore::make( 1 );
+			variables.gates[ index ] = gate;
+			// The pump Scope owns every pump, so close can stop one even before its handle is observed here.
+			return Effect::forkInScopeInstruction( pumpProgram( index, gate ), variables.pumpScope ).flatMap( fiber => {
+				publishOnCompletion( fiber, index );
+				return startPumps();
+			} );
+		} );
+	}
+
+	/**
+	 * Opens one source in the pump's own lifetime and closes it before that lifetime ends.
+	 * @index Source position, used to route values and refills.
+	 * @gate Single-permit admission slot for this source.
+	 */
+	private Effect function pumpProgram( required numeric index, required any gate ) {
+		var sourceIndex = arguments.index;
+		var sourceGate = arguments.gate;
+		var sourceStream = variables.sources[ sourceIndex ];
+		// Pulls may acquire resources in this Scope; they stay alive until the source cursor closes.
+		return Effect::scoped( Effect::acquireUseRelease(
+			sourceStream.openCursor(),
+			sourceCursor => pumpPulls( sourceIndex, sourceCursor, sourceGate ),
+			sourceCursor => sourceCursor.close()
+		) );
+	}
+
+	/**
+	 * Pulls one value per admitted slot and offers it for delivery; completion ends the pump.
+	 * @index Source position carried with each value.
+	 * @sourceCursor Fresh cursor owned by this pump.
+	 * @gate Single-permit admission slot for this source.
+	 */
+	private Effect function pumpPulls( required numeric index, required any sourceCursor, required any gate ) {
+		var sourceIndex = arguments.index;
+		var cursorToPull = arguments.sourceCursor;
+		var sourceGate = arguments.gate;
+		var notifications = variables.events;
+		return sourceGate.acquire().flatMap( () => pumpPull( sourceIndex, cursorToPull, sourceGate, notifications ) );
+	}
+
+	/**
+	 * Performs one admitted pull, retrying empty batches without taking another slot.
+	 * @index Source position carried with each value.
+	 * @sourceCursor Fresh cursor owned by this pump.
+	 * @gate Single-permit admission slot for this source.
+	 * @notifications Event Queue read by the consumer.
+	 */
+	private Effect function pumpPull( required numeric index, required any sourceCursor, required any gate, required any notifications ) {
+		var sourceIndex = arguments.index;
+		var cursorToPull = arguments.sourceCursor;
+		var sourceGate = arguments.gate;
+		var eventQueue = arguments.notifications;
+		return cursorToPull.pull( 1 ).flatMap( batch => {
+			if ( !batch.isPresent() ) { return Effect::succeed( null ); }
+			if ( batch.get().len() == 0 ) {
+				return Effect::suspend( () => pumpPull( sourceIndex, cursorToPull, sourceGate, eventQueue ) );
+			}
+			return eventQueue.offer( { kind: "value", index: sourceIndex, values: batch.get() } )
+				.flatMap( () => Effect::suspend( () => pumpPulls( sourceIndex, cursorToPull, sourceGate ) ) );
+		} );
+	}
+
+	/**
+	 * Publishes a pump's native outcome without creating another task or replacing throwable identity.
+	 * @fiber Pump whose public completion includes its source cleanup.
+	 * @index Source position.
+	 */
+	private void function publishOnCompletion( required any fiber, required numeric index ) {
+		var owner = arguments.fiber;
+		var sourceIndex = arguments.index;
+		var notifications = variables.events;
+		owner.completionFuture().handle( ( outcome, error ) => {
+			notifications.offerNative( { kind: "pump", index: sourceIndex, fiber: owner, outcome: outcome, error: error } );
+			return null;
+		} );
+	}
+
+	/**
+	 * Drains observed outcomes before delivering arrived values or awaiting another event.
+	 * @demand Maximum values to deliver; every delivered source owes its slot until the next pull.
+	 */
+	private Effect function nextValue( required numeric demand ) {
+		var requested = arguments.demand;
+		return Effect::suspend( () => {
+			var notification = variables.events.poll();
+			if ( notification.isPresent() ) {
+				return acceptEvent( notification.get() ).flatMap( () => nextValue( requested ) );
+			}
+			if ( !variables.ready.isEmpty() ) {
+				var delivered = [];
+				while ( !variables.ready.isEmpty() && delivered.len() < requested ) {
+					var arrived = variables.ready.removeFirst();
+					variables.pendingRefills.append( arrived.index );
+					delivered.append( arrived.values, true );
+				}
+				return Effect::succeed( attempt( delivered ) );
+			}
+			return variables.active == 0 && variables.nextSource > variables.sources.len()
+				? Effect::succeed( attempt() )
+				: variables.events.take().flatMap( event => acceptEvent( event ) ).flatMap( () => nextValue( requested ) );
+		} );
+	}
+
+	/**
+	 * Queues arrived values, or adopts a finished pump's cleanup provenance before propagating its outcome.
+	 * @event Value notification or native pump outcome.
+	 */
+	private Effect function acceptEvent( required struct event ) {
+		var notification = arguments.event;
+		if ( notification.kind == "value" ) {
+			variables.ready.addLast( notification );
+			return Effect::succeed( null );
+		}
+		if ( !isNull( notification.error ) ) {
+			// Canceled public completion has no Exit; close collects terminal cleanup.
+			if ( ThrowablePolicy::isCancellation( notification.error ) ) { return Effect::succeed( null ); }
+			return Effect::sync( () => throw( object: notification.error ) );
+		}
+		return Effect::adoptFiberExitInstruction( notification.fiber, notification.outcome ).flatMap( () => {
+			// An ended source frees its slot for the next declared source.
+			variables.active--;
+			structDelete( variables.gates, notification.index );
+			return startPumps();
+		} );
+	}
+
+	/** Stops admission, interrupts and awaits every pump, which closes its source, then shuts events down. */
+	Effect function close() {
+		return Effect::suspend( () => {
+			if ( !variables.closed.compareAndSet( false, true ) ) { return Effect::succeed( null ); }
+			return Effect::sync( () => variables.pumpScope.shutdownChildren() ).flatMap( failureCause =>
+				isNull( failureCause ) ? Effect::succeed( null ) : Effect::failCause( failureCause ) )
+				.ensuring( variables.events.shutdown() );
+		} );
+	}
+}

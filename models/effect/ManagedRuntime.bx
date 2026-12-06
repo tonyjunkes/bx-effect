@@ -14,8 +14,11 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
  *
  * Managed services remain private and live through active run finalization;
  * close releases them only after those runs terminate. Every run receives its
- * own root Scope for local resources and child Fibers. Failed initial builds
- * clean partial resources before a later run may retry.
+ * own root Scope for local resources and child Fibers. Each run forks the
+ * private application memo, so its Layer provides reuse application builds
+ * and release only their own. Failed initial builds clean partial resources
+ * before a later run may retry. Fibers started with `forkDetach` register as
+ * active runs, so close interrupts and awaits them before releasing services.
  */
 class {
 
@@ -24,6 +27,7 @@ class {
 	variables.state = "Open";
 	variables.lock = new java.util.concurrent.locks.ReentrantLock();
 	variables.managedScope = null;
+	variables.managedMemo = null;
 	variables.buildFiber = null;
 	variables.buildOutcomeFuture = null;
 	variables.activeRuns = new java.util.concurrent.ConcurrentHashMap();
@@ -48,7 +52,7 @@ class {
 			);
 		}
 		variables.applicationLayer = arguments.applicationLayer;
-		variables.runtime = new EffectRuntime( arguments.options );
+		variables.runtime = new EffectRuntime( arguments.options ).ownDetachedFibers( this );
 		return this;
 	}
 
@@ -64,8 +68,6 @@ class {
 
 	/**
 	 * Runs with managed services and unwraps success; failure throws EffectFailureException.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	any function runSync( required Effect program ) {
 		return unwrap( runSyncExit( arguments.program ) );
@@ -73,8 +75,6 @@ class {
 
 	/**
 	 * Starts a managed run and blocks on its public Fiber completion.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	any function runSyncExit( required Effect program ) {
 		return runFork( arguments.program ).await();
@@ -82,8 +82,6 @@ class {
 
 	/**
 	 * Starts a managed run without blocking the caller.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	BoxFuture function runFuture( required Effect program ) {
 		return runFutureExit( arguments.program ).then( ( completedExit ) => unwrap( completedExit ) );
@@ -91,8 +89,6 @@ class {
 
 	/**
 	 * Starts a managed run with its own root Scope and shared application services.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	BoxFuture function runFutureExit( required Effect program ) {
 		return runFork( arguments.program ).completionFuture();
@@ -101,29 +97,39 @@ class {
 	/**
 	 * Atomically admits a run while open; closing or closed runtimes produce ManagedRuntimeClosed
 	 * failure.
-	 *
-	 * @program Effect to execute within this operation's boundary.
 	 */
 	Fiber function runFork( required Effect program ) {
 		variables.lock.lock();
 		try {
-			var accepted = variables.state == "Open";
-			var programToRun = accepted
-				? withManagedContext( arguments.program )
-				: Effect::fail( closedError() );
-			var runFiber = variables.runtime.runForkWithContext(
-				programToRun,
-				Context::empty()
-			);
-			if ( accepted ) {
-				variables.activeRuns.put( runFiber.id(), runFiber );
-				var runId = runFiber.id();
-				runFiber.terminationFuture().then( ( ignored ) => {
-					variables.activeRuns.remove( runId );
-					return null;
-				} );
+			if ( variables.state != "Open" ) {
+				return variables.runtime.runForkWithContext( Effect::fail( closedError() ), Context::empty() );
 			}
-			return runFiber;
+			return admitActiveRun( withManagedContext( arguments.program ), Context::empty() );
+		} finally {
+			variables.lock.unlock();
+		}
+	}
+
+	/**
+	 * Internal: admits a Fiber started by `forkDetach` as an active run while open, so `close`
+	 * interrupts and awaits it before releasing managed services. Returns null when closing or
+	 * closed. The Fiber reuses application builds through its own memo fork, never a build
+	 * owned by the run or provide that forked it.
+	 *
+	 * @program Detached Effect to start.
+	 * @inheritedContext Context of the forking Fiber, including application services.
+	 */
+	any function admitDetached( required Effect program, required Context inheritedContext ) {
+		variables.lock.lock();
+		try {
+			if ( variables.state != "Open" ) {
+				return null;
+			}
+			return admitActiveRun(
+				arguments.program,
+				arguments.inheritedContext,
+				isNull( variables.managedMemo ) ? null : variables.managedMemo.fork()
+			);
 		} finally {
 			variables.lock.unlock();
 		}
@@ -190,9 +196,35 @@ class {
 	}
 
 	/**
-	 * Lazily obtains shared services through a cancellation-isolated build waiter.
+	 * Starts and registers one active run; the caller holds the lock and has checked the runtime is open.
+	 * Runs from `runFork` and Fibers from `forkDetach` share this registry and close path.
 	 *
-	 * @program Effect to execute within this operation's boundary.
+	 * @programToRun Effect to start with its own root Scope.
+	 * @initialContext Service bindings at the start of interpretation.
+	 * @runMemo Optional memo fork the run starts with; null creates a fresh one.
+	 */
+	private Fiber function admitActiveRun(
+		required Effect programToRun,
+		required Context initialContext,
+		any runMemo = null
+	) {
+		var runFiber = variables.runtime.runForkWithContext(
+			arguments.programToRun,
+			arguments.initialContext,
+			null,
+			arguments.runMemo
+		);
+		variables.activeRuns.put( runFiber.id(), runFiber );
+		var runId = runFiber.id();
+		runFiber.terminationFuture().then( ( ignored ) => {
+			variables.activeRuns.remove( runId );
+			return null;
+		} );
+		return runFiber;
+	}
+
+	/**
+	 * Lazily obtains shared services through a cancellation-isolated build waiter.
 	 */
 	private Effect function withManagedContext( required Effect program ) {
 		var programToRun = arguments.program;
@@ -205,9 +237,11 @@ class {
 			var dependentBuild = buildAccess.outcomeFuture.then(
 				( buildExit ) => buildExit
 			);
+			// A per-run fork reuses application builds without publishing run-owned builds.
+			var runMemo = buildAccess.layerMemo.fork();
 			return Effect::fromBoxFuture( () => dependentBuild ).flatMap(
 				( buildExit ) => buildExit.isSuccess()
-					? programToRun.provide( buildExit.value() )
+					? Effect::useLayerMemoInstruction( programToRun.provide( buildExit.value() ), runMemo )
 					: Effect::haltInstruction( buildExit.cause() )
 			);
 		} );
@@ -223,7 +257,7 @@ class {
 				return { closed: true };
 			}
 			if ( !isNull( variables.buildOutcomeFuture ) ) {
-				return { closed: false, outcomeFuture: variables.buildOutcomeFuture };
+				return { closed: false, outcomeFuture: variables.buildOutcomeFuture, layerMemo: variables.managedMemo };
 			}
 
 			var buildScope = new Scope();
@@ -237,6 +271,7 @@ class {
 			);
 			var buildOutcome = futureNew();
 			variables.managedScope = buildScope;
+			variables.managedMemo = buildMemo;
 			variables.buildFiber = buildFiber;
 			variables.buildOutcomeFuture = buildOutcome;
 			// Publish the attempt before attaching a callback that may run inline.
@@ -250,7 +285,7 @@ class {
 				}
 				return null;
 			} );
-			return { closed: false, outcomeFuture: buildOutcome };
+			return { closed: false, outcomeFuture: buildOutcome, layerMemo: buildMemo };
 		} finally {
 			variables.lock.unlock();
 		}
@@ -274,7 +309,7 @@ class {
 			// release of resources from the failed attempt.
 			var cleanupExit = variables.runtime.closeScopeWithExit( Exit::success( null ), arguments.buildScope );
 			if ( cleanupExit.isFailure() ) {
-				buildCleanup = cleanupExit.cause();
+				buildCleanup = cleanupExit.cause().asCleanup();
 				buildExit = Exit::failure( Cause::sequential( buildExit.cause(), buildCleanup ) );
 			}
 		}
@@ -286,6 +321,7 @@ class {
 			}
 			if ( buildExit.isFailure() ) {
 				variables.managedScope = null;
+				variables.managedMemo = null;
 				variables.buildFiber = null;
 				variables.buildOutcomeFuture = null;
 			}
@@ -331,6 +367,7 @@ class {
 			variables.lock.lock();
 			try {
 				var scopeToClose = variables.managedScope;
+				var memoToClose = variables.managedMemo;
 				if ( !isNull( variables.failedBuildCleanup ) ) {
 					runCleanup = isNull( runCleanup ) ? variables.failedBuildCleanup : Cause::sequential( runCleanup, variables.failedBuildCleanup );
 				}
@@ -338,6 +375,9 @@ class {
 				variables.lock.unlock();
 			}
 			var closeExit = isNull( runCleanup ) ? Exit::success( null ) : Exit::failure( runCleanup );
+			if ( !isNull( memoToClose ) ) {
+				memoToClose.close();
+			}
 			if ( !isNull( scopeToClose ) ) {
 				closeExit = variables.runtime.closeScopeWithExit( closeExit, scopeToClose );
 			}
@@ -350,6 +390,7 @@ class {
 		try {
 			variables.state = "Closed";
 			variables.managedScope = null;
+			variables.managedMemo = null;
 			variables.buildFiber = null;
 			variables.buildOutcomeFuture = null;
 			variables.failedBuildCleanup = null;

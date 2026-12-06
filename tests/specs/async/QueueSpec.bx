@@ -1,6 +1,7 @@
 import models.effect.Effect@bxeffect;
 import models.effect.Queue@bxeffect;
 import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -32,7 +33,10 @@ class extends="testbox.system.BaseSpec" {
 				Effect::runSync( firstOffer );
 				expect( queueSource.size() ).toBe( 1 );
 
-				var blockedOffer = Effect::runFork( queueSource.offer( "second" ) );
+				var workers = new CopyOnWriteArrayList();
+				var blockedOffer = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => queueSource.offer( "second" ) ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 				expect( blockedOffer.isDone() ).toBeFalse();
 				expect( queueSource.poll().get() ).toBe( "first" );
 				blockedOffer.join();
@@ -72,8 +76,10 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "releases a blocked take with QueueShutdown when shutdown occurs", () => {
 				var queueSource = Queue::unbounded();
-				var waitingFiber = Effect::runFork( queueSource.take() );
-				expect( waitingFiber.isDone() ).toBeFalse();
+				var workers = new CopyOnWriteArrayList();
+				var waitingFiber = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => queueSource.take() ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				Effect::runSync( queueSource.shutdown() );
 				var takeExit = waitingFiber.await();
@@ -85,11 +91,13 @@ class extends="testbox.system.BaseSpec" {
 			it( "interrupts a blocked offer without adding its value", () => {
 				var queueSource = Queue::bounded( 1 );
 				Effect::runSync( queueSource.offer( "first" ) );
-				var waitingFiber = Effect::runFork( queueSource.offer( "never" ) );
-				expect( waitingFiber.isDone() ).toBeFalse();
+				var workers = new CopyOnWriteArrayList();
+				var waitingFiber = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => queueSource.offer( "never" ) ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				waitingFiber.interrupt();
-				var interruptionExit = waitingFiber.await();
+				var interruptionExit = AsyncTestSupport::awaitTermination( waitingFiber );
 				expect( interruptionExit.isFailure() ).toBeTrue();
 				expect( interruptionExit.cause().kind() ).toBe( "Interrupt" );
 				expect( Effect::runSync( queueSource.take() ) ).toBe( "first" );
@@ -98,11 +106,13 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "interrupts a blocked take without consuming a later value", () => {
 				var queueSource = Queue::unbounded();
-				var waitingFiber = Effect::runFork( queueSource.take() );
-				expect( waitingFiber.isDone() ).toBeFalse();
+				var workers = new CopyOnWriteArrayList();
+				var waitingFiber = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => queueSource.take() ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				waitingFiber.interrupt();
-				var interruptionExit = waitingFiber.await();
+				var interruptionExit = AsyncTestSupport::awaitTermination( waitingFiber );
 				expect( interruptionExit.isFailure() ).toBeTrue();
 				expect( interruptionExit.cause().kind() ).toBe( "Interrupt" );
 				Effect::runSync( queueSource.offer( "still available" ) );

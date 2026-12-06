@@ -1,0 +1,153 @@
+import models.effect.Effect@bxeffect;
+import models.effect.Ref@bxeffect;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Ref", () => {
+
+			it( "reads and replaces the stored value through lazy Effects", () => {
+				var counter = Effect::runSync( Ref::make( 1 ) );
+				var setProgram = counter.set( 5 );
+
+				expect( Effect::runSync( counter.get() ) ).toBe( 1 );
+				Effect::runSync( setProgram );
+				expect( Effect::runSync( counter.get() ) ).toBe( 5 );
+				Effect::runSync( setProgram );
+				expect( Effect::runSync( counter.get() ) ).toBe( 5 );
+			} );
+
+			it( "does not allocate or change anything until the program runs", () => {
+				var allocation = Ref::make( 1 );
+				var first = Effect::runSync( allocation );
+				var second = Effect::runSync( allocation );
+				Effect::runSync( first.set( 2 ) );
+
+				expect( Effect::runSync( first.get() ) ).toBe( 2 );
+				expect( Effect::runSync( second.get() ) ).toBe( 1 );
+
+				var calls = new AtomicInteger();
+				var updateProgram = first.update( ( value ) => {
+					calls.incrementAndGet();
+					return value + 1;
+				} );
+				var modifyProgram = first.modify( ( value ) => {
+					calls.incrementAndGet();
+					return [ value, value + 1 ];
+				} );
+				first.getAndUpdate( ( value ) => { calls.incrementAndGet(); return value; } );
+				first.updateAndGet( ( value ) => { calls.incrementAndGet(); return value; } );
+				first.getAndSet( 99 );
+
+				expect( calls.get() ).toBe( 0 );
+				expect( Effect::runSync( first.get() ) ).toBe( 2 );
+				Effect::runSync( updateProgram );
+				Effect::runSync( modifyProgram );
+				expect( calls.get() ).toBe( 2 );
+				expect( Effect::runSync( first.get() ) ).toBe( 4 );
+			} );
+
+			it( "returns the previous or next value from the matching operations", () => {
+				var cell = Effect::runSync( Ref::make( 10 ) );
+
+				expect( Effect::runSync( cell.getAndSet( 20 ) ) ).toBe( 10 );
+				expect( Effect::runSync( cell.getAndUpdate( ( value ) => value + 1 ) ) ).toBe( 20 );
+				expect( Effect::runSync( cell.updateAndGet( ( value ) => value + 1 ) ) ).toBe( 22 );
+				expect( Effect::runSync( cell.update( ( value ) => value * 2 ) ) ).toBeNull();
+				expect( Effect::runSync( cell.get() ) ).toBe( 44 );
+				expect( Effect::runSync( cell.modify( ( value ) => [ "was " & value, value - 4 ] ) ) )
+					.toBe( "was 44" );
+				expect( Effect::runSync( cell.get() ) ).toBe( 40 );
+			} );
+
+			it( "stores null, string, and struct values", () => {
+				var cell = Effect::runSync( Ref::make() );
+				expect( Effect::runSync( cell.get() ) ).toBeNull();
+
+				Effect::runSync( cell.set( "text" ) );
+				expect( Effect::runSync( cell.updateAndGet( ( value ) => value & "!" ) ) ).toBe( "text!" );
+				Effect::runSync( cell.set( { processed : 0 } ) );
+				expect( Effect::runSync( cell.updateAndGet( ( value ) => {
+					return { processed : value.processed + 1 };
+				} ) ).processed ).toBe( 1 );
+				Effect::runSync( cell.set( null ) );
+				expect( Effect::runSync( cell.updateAndGet( ( value ) => isNull( value ) ? "fresh" : value ) ) )
+					.toBe( "fresh" );
+			} );
+
+			it( "loses no updates across concurrent Fibers", () => {
+				var counter = Effect::runSync( Ref::make( 0 ) );
+				var increments = [];
+				for ( var index = 1; index <= 64; index++ ) {
+					increments.append( Effect::all( [
+						counter.update( ( value ) => value + 1 ),
+						counter.updateAndGet( ( value ) => value + 1 ).map( () => null ),
+						counter.modify( ( value ) => [ null, value + 1 ] )
+					] ) );
+				}
+
+				Effect::runSync( Effect::all( increments, { concurrency : 16 } ) );
+
+				expect( Effect::runSync( counter.get() ) ).toBe( 192 );
+			} );
+
+			it( "tracks batch progress from forEach with bounded concurrency", () => {
+				var progress = Effect::runSync( Ref::make( { processed : 0, failed : 0, lastId : 0 } ) );
+				var ids = [];
+				for ( var id = 1; id <= 100; id++ ) {
+					ids.append( id );
+				}
+
+				Effect::runSync( Effect::forEach( ids, ( id ) => {
+					return progress.update( ( record ) => {
+						return id mod 10 == 0
+							? { processed : record.processed, failed : record.failed + 1, lastId : id }
+							: { processed : record.processed + 1, failed : record.failed, lastId : id };
+					} );
+				}, { concurrency : 8 } ) );
+
+				var record = Effect::runSync( progress.get() );
+				expect( record.processed ).toBe( 90 );
+				expect( record.failed ).toBe( 10 );
+			} );
+
+			it( "retries the update function when another writer wins the compare-and-set", () => {
+				var cell = Effect::runSync( Ref::make( 0 ) );
+				var attempts = new AtomicInteger();
+				var interfered = new AtomicInteger();
+				var program = cell.updateAndGet( ( value ) => {
+					attempts.incrementAndGet();
+					if ( interfered.compareAndSet( 0, 1 ) ) {
+						Effect::runSync( cell.set( 100 ) );
+					}
+					return value + 1;
+				} );
+
+				expect( Effect::runSync( program ) ).toBe( 101 );
+				expect( attempts.get() ).toBe( 2 );
+			} );
+
+			it( "surfaces a throwing update function as a defect and leaves the value unchanged", () => {
+				var cell = Effect::runSync( Ref::make( 3 ) );
+				var outcome = Effect::runSyncExit( cell.update( ( value ) => {
+					throw( type: "bxeffect.testing.DefectException", message: "bad update" );
+				} ) );
+
+				expect( outcome.cause().kind() ).toBe( "Die" );
+				expect( Effect::runSync( cell.get() ) ).toBe( 3 );
+			} );
+
+			it( "rejects a modify result that is not a result and next pair", () => {
+				var cell = Effect::runSync( Ref::make( 3 ) );
+				var outcome = Effect::runSyncExit( cell.modify( ( value ) => value ) );
+
+				expect( outcome.cause().kind() ).toBe( "Die" );
+				expect( outcome.cause().defect().type ).toBe( "bxeffect.InvalidRefModificationException" );
+				expect( Effect::runSync( cell.get() ) ).toBe( 3 );
+			} );
+
+		} );
+	}
+
+}

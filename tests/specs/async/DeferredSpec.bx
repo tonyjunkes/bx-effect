@@ -2,6 +2,8 @@ import models.effect.Cause@bxeffect;
 import models.effect.Deferred@bxeffect;
 import models.effect.Effect@bxeffect;
 import models.effect.Exit@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -10,8 +12,12 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "completes lazily once and releases every awaiter with the same value", () => {
 				var deferredValue = Deferred::make();
-				var firstFiber = Effect::runFork( deferredValue.await() );
-				var secondFiber = Effect::runFork( deferredValue.await() );
+				var workers = new CopyOnWriteArrayList();
+				var awaitProgram = AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => deferredValue.await() );
+				var firstFiber = Effect::runFork( awaitProgram );
+				var secondFiber = Effect::runFork( awaitProgram );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 2 );
 
 				expect( deferredValue.isDone() ).toBeFalse();
 				expect( deferredValue.poll().isPresent() ).toBeFalse();
@@ -46,10 +52,13 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "does not let an interrupted awaiter cancel the shared Deferred", () => {
 				var deferredValue = Deferred::make();
-				var interruptedWaiter = Effect::runFork( deferredValue.await() );
+				var workers = new CopyOnWriteArrayList();
+				var interruptedWaiter = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => deferredValue.await() ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				interruptedWaiter.interrupt();
-				var interruptionExit = interruptedWaiter.await();
+				var interruptionExit = AsyncTestSupport::awaitTermination( interruptedWaiter );
 
 				expect( interruptionExit.isFailure() ).toBeTrue();
 				expect( interruptionExit.cause().kind() ).toBe( "Interrupt" );

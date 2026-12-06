@@ -25,7 +25,10 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( program ) ).toBe( "local" );
 				expect( events ).toBe( [ "acquire:local", "release:local", "following" ] );
 				Effect::runSync( program );
-				expect( events.len() ).toBe( 6 );
+				expect( events ).toBe( [
+					"acquire:local", "release:local", "following",
+					"acquire:local", "release:local", "following"
+				] );
 			} );
 
 			it( "keeps nested and outer resources in their own LIFO lifetimes", () => {
@@ -73,10 +76,12 @@ class extends="testbox.system.BaseSpec" {
 				expect( outcome.cause().kind() ).toBe( "Sequential" );
 			} );
 
-			it( "turns successful work into cleanup failure and permits outer recovery", () => {
+			it( "turns successful work into cleanup failure and permits explicit outer recovery", () => {
 				var program = Effect::scoped( Effect::acquireRelease( Effect::succeed( 1 ), ( value ) => Effect::fail( "release" ) ) );
 				expect( Effect::runSyncExit( program ).cause().error() ).toBe( "release" );
-				var recovered = Effect::runFork( program.catchAll( ( error ) => Effect::succeed( error ) ) );
+				var skipped = Effect::runSyncExit( program.catchAll( ( error ) => Effect::succeed( error ) ) );
+				expect( skipped.cause().reasons().map( ( reason ) => reason.error() & ":" & reason.isCleanup() ) ).toBe( [ "release:true" ] );
+				var recovered = Effect::runFork( program.catchCause( ( failureCause ) => Effect::succeed( failureCause.failures()[ 1 ] ) ) );
 				expect( AsyncTestSupport::awaitTermination( recovered ).value() ).toBe( "release" );
 				expect( recovered.hasCleanupFailure() ).toBeFalse();
 			} );
@@ -216,7 +221,7 @@ class extends="testbox.system.BaseSpec" {
 				var runtime = new EffectRuntime( { clock: clock } );
 				var program = Effect::scoped( Effect::acquireRelease( Effect::succeed( "resource" ), ( value ) => Effect::fail( "cleanup" ) )
 					.flatMap( ( ignored ) => Effect::sleep( 100 ).catchCause( ( failureCause ) => Effect::succeed( "recovered" ) ) ) )
-					.catchAll( ( error ) => Effect::succeed( error ) );
+					.catchCause( ( failureCause ) => Effect::succeed( failureCause.failures()[ 1 ] ) );
 				var rootFiber = runtime.runFork( program );
 				try { AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 ); }
 				finally {
@@ -232,10 +237,10 @@ class extends="testbox.system.BaseSpec" {
 				var releases = new AtomicInteger( 0 );
 				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
 					( value ) => Effect::sync( () => releases.incrementAndGet() ) ) );
-				var localProgram = Effect::scoped( Effect::all( [ Effect::service( tag ).provide( serviceLayer ), Effect::service( tag ).provide( serviceLayer ) ] ) );
-				var program = Effect::service( tag ).provide( serviceLayer ).flatMap( ( first ) => localProgram.flatMap( ( localValues ) =>
+				var localProgram = Effect::scoped( Effect::all( [ Effect::service( tag ).provide( serviceLayer ), Effect::service( tag ).provide( serviceLayer ) ] ).provide( serviceLayer ) );
+				var program = Effect::service( tag ).flatMap( ( first ) => localProgram.flatMap( ( localValues ) =>
 					Effect::service( tag ).provide( serviceLayer ).map( ( after ) => [ first, localValues, after, releases.get() ] )
-				) );
+				) ).provide( serviceLayer );
 				expect( Effect::runSync( program ) ).toBe( [ 1, [ 2, 2 ], 1, 1 ] );
 				expect( builds.get() ).toBe( 2 );
 				expect( releases.get() ).toBe( 2 );
@@ -303,7 +308,6 @@ class extends="testbox.system.BaseSpec" {
 	/**
 	 * Records a lazy acquisition and its release for ownership-order assertions.
 	 * @events Mutable log owned by one specification.
-	 * @label Name of the acquired resource.
 	 */
 	private function resource( required array events, required string label ) {
 		var recorded = arguments.events;

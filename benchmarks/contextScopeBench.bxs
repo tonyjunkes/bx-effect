@@ -1,4 +1,3 @@
-<bx:script>
 import models.effect.Effect@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
@@ -52,4 +51,3 @@ if (
 writeOutput(
 	"executor=#BenchmarkSupport::executor()# samples=#scopeMeasurement.sampleCount# lookupIterations=#lookupIterations# lookupMinMs=#lookupMeasurement.minimumMs# lookupMedianMs=#lookupMeasurement.medianMs# provisionIterations=#scopeIterations# provisionMinMs=#provisionMeasurement.minimumMs# provisionMedianMs=#provisionMeasurement.medianMs# scopeIterations=#scopeIterations# scopeMinMs=#scopeMeasurement.minimumMs# scopeMedianMs=#scopeMeasurement.medianMs#"
 );
-</bx:script>

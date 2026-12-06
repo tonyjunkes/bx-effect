@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: ortus-boxlang/setup-boxlang@2be71fb3bf4df3caa99065b17a55e1706571dca4 # 1.6.0
         with:
-          version: '1.19.0'
+          version: '1.20.0'
           with-commandbox: true
       - name: Install development dependencies
         run: |
@@ -47,12 +47,12 @@ jobs:
           New-Item -ItemType Directory -Path $packageDirectory, $consumerDirectory | Out-Null
           Copy-Item -LiteralPath models -Destination $packageDirectory -Recurse
           Copy-Item -LiteralPath box.json, ModuleConfig.bx -Destination $packageDirectory
-          Copy-Item -LiteralPath tests/consumer/Smoke.bxm, tests/consumer/boxlang.json -Destination $consumerDirectory
+          Copy-Item -LiteralPath tests/consumer/smoke.bxs, tests/consumer/boxlang.json -Destination $consumerDirectory
           Push-Location $consumerDirectory
           try {
             box install "ID=$packageDirectory" directory=boxlang_modules production=true save=false
             if ($LASTEXITCODE -ne 0) { throw 'Consumer installation failed' }
-            boxlang --bx-home .boxlang --bx-config boxlang.json Smoke.bxm
+            boxlang --bx-home .boxlang --bx-config boxlang.json smoke.bxs
             if ($LASTEXITCODE -ne 0) { throw 'Installed consumer failed' }
           } finally {
             Pop-Location

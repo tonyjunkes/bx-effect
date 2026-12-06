@@ -1,0 +1,160 @@
+import bxModules.bxEffect.models.effect.Effect;
+
+/**
+ * An Effect-aware mutable cell backed by java.util.concurrent.atomic.AtomicReference.
+ *
+ * The cell is intentionally mutable shared state. Its operations are lazy
+ * Effects, and every update is an atomic compare-and-set loop on the native
+ * reference. Update functions can therefore run more than once and must be
+ * pure. Treat stored values as immutable; replace them rather than mutating
+ * them in place.
+ */
+class {
+
+	variables.cell = null;
+
+	/**
+	 * Allocates the native atomic reference holding the initial value.
+	 *
+	 * @initial Initial stored value; may be null.
+	 */
+	Ref function init( any initial ) {
+		variables.cell = new java.util.concurrent.atomic.AtomicReference();
+		if ( !isNull( arguments.initial ) ) {
+			variables.cell.set( arguments.initial );
+		}
+		return this;
+	}
+
+	/**
+	 * Describes allocating a new Ref; each execution creates an independent cell.
+	 *
+	 * @initial Initial stored value; may be null.
+	 */
+	static Effect function make( any initial ) {
+		var initialValue = isNull( arguments.initial ) ? null : arguments.initial;
+		return Effect::sync( () => new Ref( initialValue ) );
+	}
+
+	/**
+	 * Describes reading the current value.
+	 */
+	Effect function get() {
+		var nativeCell = variables.cell;
+		return Effect::sync( () => nativeCell.get() );
+	}
+
+	/**
+	 * Describes replacing the value.
+	 *
+	 * @value Replacement value; may be null.
+	 */
+	Effect function set( any value ) {
+		var nativeCell = variables.cell;
+		var replacement = isNull( arguments.value ) ? null : arguments.value;
+		return Effect::sync( () => {
+			nativeCell.set( replacement );
+			return null;
+		} );
+	}
+
+	/**
+	 * Describes replacing the value and returning the previous one.
+	 *
+	 * @value Replacement value; may be null.
+	 */
+	Effect function getAndSet( any value ) {
+		var nativeCell = variables.cell;
+		var replacement = isNull( arguments.value ) ? null : arguments.value;
+		return Effect::sync( () => nativeCell.getAndSet( replacement ) );
+	}
+
+	/**
+	 * Describes atomically replacing the value with a pure function of it.
+	 *
+	 * @updater Pure function receiving the current value and returning the next one; may run more than once.
+	 */
+	Effect function update( required function updater ) {
+		var nativeCell = variables.cell;
+		var updateFunction = arguments.updater;
+		return Effect::sync( () => {
+			compareAndUpdate( nativeCell, updateFunction );
+			return null;
+		} );
+	}
+
+	/**
+	 * Describes atomically updating the value and returning the previous one.
+	 *
+	 * @updater Pure function receiving the current value and returning the next one; may run more than once.
+	 */
+	Effect function getAndUpdate( required function updater ) {
+		var nativeCell = variables.cell;
+		var updateFunction = arguments.updater;
+		return Effect::sync( () => compareAndUpdate( nativeCell, updateFunction )[ 1 ] );
+	}
+
+	/**
+	 * Describes atomically updating the value and returning the next one.
+	 *
+	 * @updater Pure function receiving the current value and returning the next one; may run more than once.
+	 */
+	Effect function updateAndGet( required function updater ) {
+		var nativeCell = variables.cell;
+		var updateFunction = arguments.updater;
+		return Effect::sync( () => compareAndUpdate( nativeCell, updateFunction )[ 2 ] );
+	}
+
+	/**
+	 * Describes atomically computing a result and the next value from the current one.
+	 *
+	 * @modifier Pure function receiving the current value and returning [ result, next ]; may run more than once.
+	 */
+	Effect function modify( required function modifier ) {
+		var nativeCell = variables.cell;
+		var modifyFunction = arguments.modifier;
+		return Effect::sync( () => {
+			while ( true ) {
+				var current = nativeCell.get();
+				var outcome = modifyFunction( current );
+				validateModification( outcome );
+				var result = outcome[ 1 ];
+				var replacement = outcome[ 2 ];
+				if ( nativeCell.compareAndSet( current, replacement ) ) {
+					return result;
+				}
+			}
+		} );
+	}
+
+	/**
+	 * Applies an update function with compare-and-set retry and returns [ previous, next ].
+	 *
+	 * @nativeCell Backing AtomicReference.
+	 * @updater Pure function receiving the current value and returning the next one.
+	 */
+	private static array function compareAndUpdate( required any nativeCell, required function updater ) {
+		while ( true ) {
+			var current = arguments.nativeCell.get();
+			var replacement = arguments.updater( current );
+			if ( arguments.nativeCell.compareAndSet( current, replacement ) ) {
+				return [ current, replacement ];
+			}
+		}
+	}
+
+	/**
+	 * Requires modify functions to return a two-element [ result, next ] array.
+	 *
+	 * @outcome Value returned by a modify function.
+	 */
+	private static void function validateModification( any outcome ) {
+		if ( isNull( arguments.outcome ) || !isArray( arguments.outcome ) || arguments.outcome.len() != 2 ) {
+			throw(
+				type: "bxeffect.InvalidRefModificationException",
+				message: "Ref modify functions must return [ result, next ]"
+			);
+		}
+	}
+
+}

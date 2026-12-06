@@ -55,6 +55,31 @@ class extends="testbox.system.BaseSpec" {
 				expect( runtime.isClosed() ).toBeTrue();
 			} );
 
+			it( "lets each run's provides reuse the one application build and releases it once on close", () => {
+				var repository = ServiceTag::of( "managed/ForkedRepository" );
+				var builds = new AtomicInteger( 0 );
+				var releases = new AtomicInteger( 0 );
+				var applicationLayer = Layer::scoped( repository, Effect::acquireRelease(
+					Effect::sync( () => "repository-#builds.incrementAndGet()#" ),
+					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
+				) );
+				var managed = ManagedRuntime::make( applicationLayer );
+				try {
+					for ( var runIndex = 1; runIndex <= 3; runIndex++ ) {
+						expect( managed.runSync( Effect::service( repository ).provide( applicationLayer ) ) )
+							.toBe( "repository-1" );
+					}
+					// local provides still build privately inside a run.
+					expect( managed.runSync( Effect::service( repository ).provide( applicationLayer, { local: true } ) ) )
+						.toBe( "repository-2" );
+					expect( releases.get() ).toBe( 1 );
+				} finally {
+					expect( managed.close().isSuccess() ).toBeTrue();
+				}
+				expect( builds.get() ).toBe( 2 );
+				expect( releases.get() ).toBe( 2 );
+			} );
+
 			it( "shares a concurrent first build", () => {
 				var builds = new java.util.concurrent.atomic.AtomicInteger( 0 );
 				var entered = new java.util.concurrent.CountDownLatch( 1 );
@@ -298,7 +323,7 @@ class extends="testbox.system.BaseSpec" {
 					Effect::all( [
 						Effect::sync( () => started.incrementAndGet() ).flatMap( () => queueSource.take() ),
 						Effect::sync( () => started.incrementAndGet() ).flatMap( () => permitSource.acquire() )
-					] ).ensuring( Effect::sync( () => events.append( "all" ) ) )
+					], { concurrency: "unbounded" } ).ensuring( Effect::sync( () => events.append( "all" ) ) )
 				);
 				AsyncTestSupport::awaitCondition( () => started.get() == 3 );
 
@@ -337,14 +362,16 @@ class extends="testbox.system.BaseSpec" {
 				expect( runtime.close() ).toBe( closeExit );
 			} );
 
-			it( "returns native BoxFutures and Fibers", () => {
+			it( "resolves runFutureExit to the complete Exit and runFuture and runFork to the value", () => {
 				var tagToUse = ServiceTag::of( "managed/Boundaries" );
 				var runtime = ManagedRuntime::make( Layer::succeed( tagToUse, 9 ) );
 				var futureExit = runtime.runFutureExit( Effect::service( tagToUse ) );
+				var failedExit = runtime.runFutureExit( Effect::fail( "expected" ) );
 				var futureValue = runtime.runFuture( Effect::service( tagToUse ) );
 				var fiber = runtime.runFork( Effect::service( tagToUse ) );
 
-				expect( futureExit.getClass().getName() ).toInclude( "BoxFuture" );
+				expect( futureExit.get().value() ).toBe( 9 );
+				expect( failedExit.get().cause().error() ).toBe( "expected" );
 				expect( futureValue.get() ).toBe( 9 );
 				expect( fiber.join() ).toBe( 9 );
 				runtime.close();

@@ -1,6 +1,7 @@
 import models.effect.Effect@bxeffect;
 import models.effect.PubSub@bxeffect;
 import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -48,10 +49,14 @@ class extends="testbox.system.BaseSpec" {
 				var fastSubscription = Effect::runSync( pubSubSource.subscribe() );
 				var slowSubscription = Effect::runSync( pubSubSource.subscribe() );
 				Effect::runSync( pubSubSource.publish( "first" ) );
-				var blockedPublisher = Effect::runFork( pubSubSource.publish( "second" ) );
-				expect( blockedPublisher.isDone() ).toBeFalse();
+				var workers = new CopyOnWriteArrayList();
+				var blockedPublisher = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => pubSubSource.publish( "second" ) ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				expect( Effect::runSync( fastSubscription.take() ) ).toBe( "first" );
+				// The slow subscription is still full, so the publisher must stay parked.
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 				expect( blockedPublisher.isDone() ).toBeFalse();
 				expect( Effect::runSync( slowSubscription.take() ) ).toBe( "first" );
 				blockedPublisher.join();
@@ -64,8 +69,10 @@ class extends="testbox.system.BaseSpec" {
 				var activeSubscription = Effect::runSync( pubSubSource.subscribe() );
 				var departingSubscription = Effect::runSync( pubSubSource.subscribe() );
 				Effect::runSync( pubSubSource.publish( "first" ) );
-				var blockedPublisher = Effect::runFork( pubSubSource.publish( "second" ) );
-				expect( blockedPublisher.isDone() ).toBeFalse();
+				var workers = new CopyOnWriteArrayList();
+				var blockedPublisher = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => pubSubSource.publish( "second" ) ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				expect( Effect::runSync( departingSubscription.unsubscribe() ) ).toBeTrue();
 				expect( Effect::runSync( activeSubscription.take() ) ).toBe( "first" );
@@ -127,8 +134,10 @@ class extends="testbox.system.BaseSpec" {
 			it( "wakes a blocked take with SubscriptionShutdown after unsubscribe", () => {
 				var pubSubSource = PubSub::unbounded();
 				var subscription = Effect::runSync( pubSubSource.subscribe() );
-				var waitingFiber = Effect::runFork( subscription.take() );
-				expect( waitingFiber.isDone() ).toBeFalse();
+				var workers = new CopyOnWriteArrayList();
+				var waitingFiber = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => subscription.take() ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				Effect::runSync( subscription.unsubscribe() );
 				var takeExit = waitingFiber.await();
@@ -141,11 +150,13 @@ class extends="testbox.system.BaseSpec" {
 				var pubSubSource = PubSub::bounded( 1 );
 				var subscription = Effect::runSync( pubSubSource.subscribe() );
 				Effect::runSync( pubSubSource.publish( "first" ) );
-				var waitingFiber = Effect::runFork( pubSubSource.publish( "never" ) );
-				expect( waitingFiber.isDone() ).toBeFalse();
+				var workers = new CopyOnWriteArrayList();
+				var waitingFiber = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => pubSubSource.publish( "never" ) ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				waitingFiber.interrupt();
-				var interruptionExit = waitingFiber.await();
+				var interruptionExit = AsyncTestSupport::awaitTermination( waitingFiber );
 				expect( interruptionExit.isFailure() ).toBeTrue();
 				expect( interruptionExit.cause().kind() ).toBe( "Interrupt" );
 				expect( Effect::runSync( subscription.take() ) ).toBe( "first" );
@@ -155,11 +166,13 @@ class extends="testbox.system.BaseSpec" {
 			it( "interrupts a blocked take without consuming a later broadcast", () => {
 				var pubSubSource = PubSub::unbounded();
 				var subscription = Effect::runSync( pubSubSource.subscribe() );
-				var waitingFiber = Effect::runFork( subscription.take() );
-				expect( waitingFiber.isDone() ).toBeFalse();
+				var workers = new CopyOnWriteArrayList();
+				var waitingFiber = Effect::runFork( AsyncTestSupport::recordWorker( workers )
+					.flatMap( () => subscription.take() ) );
+				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				waitingFiber.interrupt();
-				var interruptionExit = waitingFiber.await();
+				var interruptionExit = AsyncTestSupport::awaitTermination( waitingFiber );
 				expect( interruptionExit.isFailure() ).toBeTrue();
 				expect( interruptionExit.cause().kind() ).toBe( "Interrupt" );
 				Effect::runSync( pubSubSource.publish( "still available" ) );

@@ -6,7 +6,9 @@ import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Result;
 import bxModules.bxEffect.models.effect.context.Context;
 import bxModules.bxEffect.models.effect.context.ServiceTag;
+import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.ErrorTagResolver;
+import bxModules.bxEffect.models.effect.internal.RunMemo;
 import bxModules.bxEffect.models.effect.Schedule;
 
 /**
@@ -43,8 +45,6 @@ class {
 
 	/**
 	 * Describes an expected failure, recoverable with catchAll.
-	 *
-	 * @error Expected application error value.
 	 */
 	static Effect function fail( required any error ) {
 		return new Effect( {
@@ -108,8 +108,6 @@ class {
 
 	/**
 	 * Lifts a Result into success or expected failure without executing work.
-	 *
-	 * @outcome Result whose success or expected error is lifted.
 	 */
 	static Effect function fromResult( required Result outcome ) {
 		return arguments.outcome.isSuccess()
@@ -130,8 +128,6 @@ class {
 
 	/**
 	 * Describes an existing complete Cause, preserving its identity and structure.
-	 *
-	 * @failureCause Complete failure tree to re-emit.
 	 */
 	static Effect function failCause( required Cause failureCause ) {
 		return Effect::haltInstruction( arguments.failureCause );
@@ -139,8 +135,6 @@ class {
 
 	/**
 	 * Describes an explicit defect; catchAll does not recover this channel.
-	 *
-	 * @defect Unexpected failure value.
 	 */
 	static Effect function die( required any defect ) {
 		return Effect::failCause( Cause::die( arguments.defect ) );
@@ -148,12 +142,22 @@ class {
 
 	/**
 	 * Looks up a service at execution time; a missing binding is a wiring defect.
-	 *
-	 * @tag ServiceTag identifying the binding.
 	 */
 	static Effect function service( required ServiceTag tag ) {
 		return new Effect( {
 			kind : "AccessService",
+			tag : arguments.tag
+		} );
+	}
+
+	/**
+	 * Looks up a service at execution time and succeeds with a native Attempt: present when the tag is
+	 * bound in the current Context, empty otherwise. A missing binding is never a defect, and a service
+	 * bound to null reads as absent.
+	 */
+	static Effect function serviceOption( required ServiceTag tag ) {
+		return new Effect( {
+			kind : "AccessServiceOption",
 			tag : arguments.tag
 		} );
 	}
@@ -179,6 +183,13 @@ class {
 	 */
 	static Effect function scoped( required Effect program ) {
 		return new Effect( { kind: "Scoped", effect: arguments.program } );
+	}
+
+	/**
+	 * Succeeds when executed with the Scope owning the current lifetime: the innermost `scoped` region or the run's root.
+	 */
+	static Effect function scope() {
+		return new Effect( { kind: "CurrentScope" } );
 	}
 
 	/**
@@ -220,9 +231,25 @@ class {
 	 * Forks internal work into an explicitly owned Scope with the current Context.
 	 * @program Child program, including its own local resource lifetime.
 	 * @ownerScope Internal owner responsible for interruption and cleanup claims.
+	 * @interruptWhenClosed Whether a Scope that no longer admits children yields an interrupted Fiber instead of a defect.
+	 * @admitChild Optional callback receiving the child starter; it starts, tracks, and returns the child inside Scope admission.
 	 */
-	static Effect function forkInScopeInstruction( required Effect program, required any ownerScope ) {
-		return new Effect( { kind: "Fork", effect: arguments.program, ownerScope: arguments.ownerScope } );
+	static Effect function forkInScopeInstruction(
+		required Effect program,
+		required any ownerScope,
+		boolean interruptWhenClosed = false,
+		any admitChild = null
+	) {
+		var instruction = {
+			kind : "Fork",
+			effect : arguments.program,
+			ownerScope : arguments.ownerScope,
+			interruptWhenClosed : arguments.interruptWhenClosed
+		};
+		if ( !isNull( arguments.admitChild ) ) {
+			instruction.admitChild = arguments.admitChild;
+		}
+		return new Effect( instruction );
 	}
 
 	/**
@@ -331,16 +358,34 @@ class {
 	}
 
 	/**
-	 * Builds runtime-private Layer provisioning with Context restoration.
+	 * Builds runtime-private Layer provisioning that forks the memo, releases its own builds on exit, and restores Context.
 	 *
-	 * @program Effect to execute within this operation's boundary.
 	 * @layer Layer recipe participating in runtime-local build sharing.
+	 * @options Provide options; local: true ignores enclosing builds and starts from an empty memo.
 	 */
-	static Effect function provideLayerInstruction( required Effect program, required any layer ) {
+	static Effect function provideLayerInstruction(
+		required Effect program,
+		required any layer,
+		struct options = {}
+	) {
 		return new Effect( {
 			kind : "ProvideLayer",
 			effect : arguments.program,
-			layer : arguments.layer
+			layer : arguments.layer,
+			local : normalizeProvideOptions( arguments.options )
+		} );
+	}
+
+	/**
+	 * Runs a program with a runtime-private Layer memo and restores the previous memo afterward.
+	 *
+	 * @layerMemo Internal memo whose builds the program's provides may reuse.
+	 */
+	static Effect function useLayerMemoInstruction( required Effect program, required any layerMemo ) {
+		return new Effect( {
+			kind : "UseLayerMemo",
+			effect : arguments.program,
+			layerMemo : arguments.layerMemo
 		} );
 	}
 
@@ -359,16 +404,27 @@ class {
 	}
 
 	/**
-	 * Runs branches with bounded or unbounded concurrency and preserves input order; accumulate mode retains all Causes.
+	 * Runs branches in order by default, or with bounded or unbounded concurrency, and preserves input order; accumulate mode retains all Causes.
+	 * Concurrency 1 runs in the current interpreter without child Fibers; a larger integer or unbounded opts into child Fibers.
 	 *
 	 * @effects Input Effects; array order determines result and accumulated Cause order.
-	 * @options concurrency: positive integer or unbounded (default); mode: failFast (default) or accumulate.
+	 * @options concurrency: positive integer (default 1) or unbounded; mode: failFast (default) or accumulate.
 	 */
 	static Effect function all( required array effects, struct options = {} ) {
+		var normalizedOptions = normalizeAllOptions( arguments.options );
+		if ( normalizedOptions.concurrency == 1 ) {
+			normalizedOptions.discard = false;
+			return new Effect( {
+				kind : "ForEach",
+				values : copyEffects( arguments.effects ),
+				mapper : ( branch ) => branch,
+				options : normalizedOptions
+			} );
+		}
 		return new Effect( {
 			kind : "All",
 			effects : copyEffects( arguments.effects ),
-			options : normalizeAllOptions( arguments.options )
+			options : normalizedOptions
 		} );
 	}
 
@@ -433,15 +489,36 @@ class {
 	}
 
 	/**
-	 * Races a nonempty array for the first completion, then interrupts and awaits remaining children.
+	 * Races a nonempty array for the first success, then interrupts and awaits remaining children,
+	 * including their finalizers. Failures and defects of contenders that lose to a success are
+	 * discarded; if every contender fails, fails with a parallel Cause of all failures in input order.
 	 *
-	 * @effects Input Effects; array order determines result and accumulated Cause order.
+	 * @effects Input Effects; array order determines the accumulated Cause order.
 	 */
 	static Effect function race( required array effects ) {
+		return firstSuccessRace( arguments.effects, "bxeffect.EmptyRaceException", "race" );
+	}
+
+	/**
+	 * Races a nonempty array for the first success with the same contract as race().
+	 *
+	 * @effects Input Effects; array order determines the accumulated Cause order.
+	 */
+	static Effect function raceAll( required array effects ) {
+		return firstSuccessRace( arguments.effects, "bxeffect.EmptyRaceAllException", "raceAll" );
+	}
+
+	/**
+	 * Races a nonempty array for the first completion, success or failure, then interrupts and awaits
+	 * remaining children, including their finalizers.
+	 *
+	 * @effects Input Effects; array order determines child admission order.
+	 */
+	static Effect function raceFirst( required array effects ) {
 		if ( arguments.effects.len() == 0 ) {
 			throw(
-				type: "bxeffect.EmptyRaceException",
-				message: "Effect.race() requires at least one Effect"
+				type: "bxeffect.EmptyRaceFirstException",
+				message: "Effect.raceFirst() requires at least one Effect"
 			);
 		}
 		return new Effect( {
@@ -451,15 +528,45 @@ class {
 	}
 
 	/**
-	 * Races for the first success; if every branch fails, combines Causes in input order.
+	 * Runs alternatives sequentially in the current interpreter and stops at the first success without
+	 * running later alternatives. Each fallback follows the typed recovery rule of orElse(): a defect,
+	 * an interruption or a retained cleanup failure stops the sequence. If every alternative fails, fails
+	 * with the last alternative's Cause.
 	 *
-	 * @effects Input Effects; array order determines result and accumulated Cause order.
+	 * @effects Input Effects, tried in array order.
 	 */
 	static Effect function firstSuccessOf( required array effects ) {
 		if ( arguments.effects.len() == 0 ) {
 			throw(
 				type: "bxeffect.EmptyFirstSuccessException",
 				message: "Effect.firstSuccessOf() requires at least one Effect"
+			);
+		}
+		var alternatives = copyEffects( arguments.effects );
+		// Fold from the right so each fallback is entered after its predecessor's recovery frame is popped.
+		var program = alternatives[ alternatives.len() ];
+		for ( var index = alternatives.len() - 1; index >= 1; index-- ) {
+			program = alternatives[ index ].orElse( program );
+		}
+		return program;
+	}
+
+	/**
+	 * Builds the first-success race shared by race() and raceAll().
+	 *
+	 * @effects Input Effects; array order determines the accumulated Cause order.
+	 * @emptyType Exception type thrown for an empty array.
+	 * @operatorName Public constructor name used in the empty-array message.
+	 */
+	private static Effect function firstSuccessRace(
+		required array effects,
+		required string emptyType,
+		required string operatorName
+	) {
+		if ( arguments.effects.len() == 0 ) {
+			throw(
+				type: arguments.emptyType,
+				message: "Effect.#arguments.operatorName#() requires at least one Effect"
 			);
 		}
 		return new Effect( {
@@ -472,7 +579,6 @@ class {
 	 * Describes an interruptible delay using the runtime Clock.
 	 *
 	 * @duration Non-negative delay or elapsed amount in the supplied unit.
-	 * @unit Time unit; defaults to milliseconds when omitted.
 	 */
 	static Effect function sleep( required numeric duration, string unit = "milliseconds" ) {
 		if ( arguments.duration < 0 ) {
@@ -494,6 +600,27 @@ class {
 		return new Effect( {
 			kind : "Halt",
 			cause : arguments.failureCause
+		} );
+	}
+
+	/**
+	 * Builds a typed-recovery fold whose handler may consume interruption leaves without clearing the running Fiber's pending interruption.
+	 *
+	 * @program Effect whose failure Cause is offered to the handler.
+	 * @onFailure Callback receiving the complete Cause and returning the recovery or propagation Effect.
+	 * @onSuccess Callback receiving the success value and returning the next Effect.
+	 */
+	static Effect function typedRecoveryInstruction(
+		required Effect program,
+		required function onFailure,
+		function onSuccess = ( value ) => Effect::succeed( value )
+	) {
+		return new Effect( {
+			kind : "FoldCause",
+			effect : arguments.program,
+			onFailure : arguments.onFailure,
+			onSuccess : arguments.onSuccess,
+			typedRecovery : true
 		} );
 	}
 
@@ -535,19 +662,25 @@ class {
 	}
 
 	/**
-	 * Observes an expected failure without recovering it.
+	 * Observes the first primary expected failure under the typed recovery rule, then re-emits the unchanged Cause.
 	 *
-	 * @handler Callback receiving the expected error and returning an observation Effect.
+	 * @handler Callback receiving the first primary expected error and returning an observation Effect.
 	 */
 	Effect function tapError( required function handler ) {
 		var errorHandler = arguments.handler;
-		return catchAll( ( error ) => Effect::suspend( () => errorHandler( error ) )
-			.foldCause(
-				( handlerCause ) => Effect::haltInstruction(
-					Cause::sequential( Cause::fail( error ), handlerCause )
-				),
-				( ignored ) => Effect::fail( error )
-			)
+		return foldCause(
+			( failureCause ) => {
+				var recoverable = CauseRecovery::recoverableFailure( failureCause );
+				if ( !recoverable.isPresent() ) {
+					return Effect::haltInstruction( failureCause );
+				}
+				var observedError = recoverable.get().error();
+				return Effect::suspend( () => errorHandler( observedError ) ).foldCause(
+					( handlerCause ) => Effect::haltInstruction( Cause::sequential( failureCause, handlerCause ) ),
+					( ignored ) => Effect::haltInstruction( failureCause )
+				);
+			},
+			( value ) => Effect::succeed( value )
 		);
 	}
 
@@ -580,8 +713,6 @@ class {
 
 	/**
 	 * Sequences another Effect and pairs the success values.
-	 *
-	 * @other Value to compose or compare with this instance.
 	 */
 	Effect function zip( required Effect other ) {
 		return zipWith( arguments.other, ( left, right ) => [ left, right ] );
@@ -590,7 +721,6 @@ class {
 	/**
 	 * Sequences another Effect and combines both success values.
 	 *
-	 * @other Value to compose or compare with this instance.
 	 * @combiner Callback receiving left and right success values and returning their combination.
 	 */
 	Effect function zipWith( required Effect other, required function combiner ) {
@@ -646,47 +776,39 @@ class {
 	}
 
 	/**
-	 * Recovers only a single Fail Cause; composite Causes, defects, and interruption pass through.
+	 * Recovers the first primary expected failure; a Cause with a defect, a retained cleanup failure, or only interruption propagates unchanged.
 	 *
-	 * @handler Callback receiving the single expected error and returning a recovery Effect.
+	 * @handler Callback receiving the first primary expected error and returning a recovery Effect.
 	 */
 	Effect function catchAll( required function handler ) {
-		var errorHandler = arguments.handler;
+		return recoverFirstFailure( ( ignored ) => true, arguments.handler );
+	}
+
+	/**
+	 * Transforms every expected error in place, primary and cleanup, keeping defects, interruptions, cleanup marks, and order.
+	 *
+	 * @mapper Callback receiving each expected error and returning its replacement.
+	 */
+	Effect function mapError( required function mapper ) {
+		var errorMapper = arguments.mapper;
 		return foldCause(
-			( effectCause ) => effectCause.kind() == "Fail"
-				? errorHandler( effectCause.error() )
-				: Effect::haltInstruction( effectCause ),
+			( failureCause ) => Effect::haltInstruction( failureCause.mapFailures( errorMapper ) ),
 			( value ) => Effect::succeed( value )
 		);
 	}
 
 	/**
-	 * Transforms a single expected error; all other Causes pass through.
+	 * Recovers the first primary expected failure only when its predicate is true; otherwise the Cause propagates unchanged.
 	 *
-	 * @mapper Callback receiving a single expected error and returning its replacement.
-	 */
-	Effect function mapError( required function mapper ) {
-		var errorMapper = arguments.mapper;
-		return catchAll( ( error ) => Effect::fail( errorMapper( error ) ) );
-	}
-
-	/**
-	 * Recovers a single expected error only when its predicate is true.
-	 *
-	 * @predicate Callback receiving the expected error and returning whether to recover it.
+	 * @predicate Callback receiving the first primary expected error and returning whether to recover it.
 	 * @handler Callback receiving the matching expected error and returning a recovery Effect.
 	 */
 	Effect function catchIf( required function predicate, required function handler ) {
-		var shouldCatch = arguments.predicate;
-		var errorHandler = arguments.handler;
-		return catchAll( ( error ) => shouldCatch( error )
-			? errorHandler( error )
-			: Effect::fail( error )
-		);
+		return recoverFirstFailure( arguments.predicate, arguments.handler );
 	}
 
 	/**
-	 * Recovers a single expected error matching the centralized tag convention.
+	 * Recovers the first primary expected failure when it matches the centralized tag convention.
 	 *
 	 * @tag Expected error tag matched using ErrorTagResolver.
 	 * @handler Callback receiving the matching expected error and returning a recovery Effect.
@@ -700,28 +822,89 @@ class {
 	}
 
 	/**
-	 * Recovers one expected tagged failure through a copied native handler table.
+	 * Recovers the first primary expected failure through a copied native handler table keyed by its tag.
 	 *
 	 * @handlers Tag-to-recovery callbacks receiving the matching expected error.
 	 */
 	Effect function catchTags( required struct handlers ) {
 		var tagHandlers = arguments.handlers.copy();
-		return catchAll( ( error ) => {
-			var errorTag = ErrorTagResolver::resolve( error );
-			return !isNull( errorTag ) && structKeyExists( tagHandlers, errorTag )
-				? tagHandlers[ errorTag ]( error )
-				: Effect::fail( error );
-		} );
+		return recoverFirstFailure(
+			( error ) => structKeyExists( tagHandlers, ErrorTagResolver::resolve( error ) ),
+			( error ) => tagHandlers[ ErrorTagResolver::resolve( error ) ]( error )
+		);
 	}
 
 	/**
-	 * Runs the fallback only for a single expected failure.
+	 * Runs the fallback when typed recovery would handle the Cause; other Causes propagate unchanged.
 	 *
 	 * @fallback Effect executed only after an expected failure.
 	 */
 	Effect function orElse( required Effect fallback ) {
 		var fallbackEffect = arguments.fallback;
 		return catchAll( ( ignored ) => fallbackEffect );
+	}
+
+	/**
+	 * Succeeds with a Result: Result.success for a value, or Result.failure for the first primary expected failure under the typed recovery rule.
+	 * A Cause with a defect, a retained cleanup failure, or only interruption propagates unchanged.
+	 */
+	Effect function result() {
+		return map( ( value ) => Result::success( value ) )
+			.catchAll( ( error ) => Effect::succeed( Result::failure( error ) ) );
+	}
+
+	/**
+	 * Succeeds with null on success or on an expected failure handled under the typed recovery rule.
+	 * A Cause with a defect, a retained cleanup failure, or only interruption propagates unchanged.
+	 */
+	Effect function ignore() {
+		return catchAll( ( ignored ) => Effect::succeed( null ) ).asVoid();
+	}
+
+	/**
+	 * Retries according to a Schedule, then recovers the final expected failure with the fallback under the typed recovery rule.
+	 * A Cause that retry does not handle is neither retried nor passed to the fallback.
+	 *
+	 * @policy Schedule-compatible object or shorthand struct with a times count.
+	 * @fallback Callback receiving the final first primary expected error and returning a recovery Effect.
+	 */
+	Effect function retryOrElse( required any policy, required function fallback ) {
+		return retry( arguments.policy ).catchAll( arguments.fallback );
+	}
+
+	/**
+	 * Recovers the first defect of a Cause that holds no retained cleanup failure; every other Cause propagates unchanged.
+	 * Use catchCause to handle a Cause that also holds a retained cleanup failure, including a defect thrown by a finalizer.
+	 *
+	 * @handler Callback receiving the first defect and returning a recovery Effect.
+	 */
+	Effect function catchDefect( required function handler ) {
+		var defectHandler = arguments.handler;
+		return Effect::typedRecoveryInstruction( this, ( failureCause ) => {
+			var recoverable = CauseRecovery::recoverableDefect( failureCause );
+			if ( recoverable.isPresent() ) {
+				return defectHandler( recoverable.get().defect() );
+			}
+			return Effect::haltInstruction( failureCause );
+		} );
+	}
+
+	/**
+	 * Applies the typed recovery rule, handing the first primary expected failure to the handler when the predicate accepts it.
+	 *
+	 * @predicate Callback receiving the first primary expected error and returning whether to recover it.
+	 * @handler Callback receiving the accepted expected error and returning a recovery Effect.
+	 */
+	private Effect function recoverFirstFailure( required function predicate, required function handler ) {
+		var shouldRecover = arguments.predicate;
+		var errorHandler = arguments.handler;
+		return Effect::typedRecoveryInstruction( this, ( failureCause ) => {
+			var recoverable = CauseRecovery::recoverableFailure( failureCause );
+			if ( recoverable.isPresent() && shouldRecover( recoverable.get().error() ) ) {
+				return errorHandler( recoverable.get().error() );
+			}
+			return Effect::haltInstruction( failureCause );
+		} );
 	}
 
 	/**
@@ -741,8 +924,6 @@ class {
 
 	/**
 	 * Runs cleanup after every outcome and appends cleanup failures sequentially to an existing Cause.
-	 *
-	 * @finalizer Effect to execute as cleanup on every outcome.
 	 */
 	Effect function ensuring( required Effect finalizer ) {
 		var finalizerEffect = arguments.finalizer;
@@ -763,6 +944,18 @@ class {
 	}
 
 	/**
+	 * Runs a cleanup Effect only when the Exit's Cause contains an interruption, with onExit ordering and
+	 * cleanup-failure retention. Success, expected failure and defect outcomes skip the cleanup.
+	 */
+	Effect function onInterrupt( required Effect cleanup ) {
+		var cleanupEffect = arguments.cleanup;
+		return onExit( ( completedExit ) => completedExit.isFailure() && completedExit.cause().isInterrupted()
+			? cleanupEffect
+			: Effect::succeed( null )
+		);
+	}
+
+	/**
 	 * Starts a child Fiber when executed, owned by the current runtime Scope.
 	 */
 	Effect function fork() {
@@ -773,7 +966,37 @@ class {
 	}
 
 	/**
-	 * Re-executes only single expected failures according to a Schedule.
+	 * Starts a Fiber when executed that the current Scope does not own, with the current Context.
+	 * Under EffectRuntime the application must keep the Fiber and interrupt it. Under
+	 * ManagedRuntime it joins the runtime's active runs, which `close` interrupts and awaits
+	 * before releasing managed services; a closing or closed runtime yields an interrupted Fiber.
+	 */
+	Effect function forkDetach() {
+		return new Effect( {
+			kind : "ForkDetach",
+			effect : this
+		} );
+	}
+
+	/**
+	 * Starts a child Fiber when executed, admitted to the given Scope instead of the current one.
+	 * The target Scope interrupts and awaits the child before running its own finalizers.
+	 * A Scope that is closing or closed yields an already-interrupted Fiber.
+	 *
+	 * @targetScope Scope from `Effect::scope()` that owns the child's lifetime.
+	 */
+	Effect function forkIn( required any targetScope ) {
+		if ( !isObject( arguments.targetScope ) || !structKeyExists( arguments.targetScope, "forkChild" ) ) {
+			throw(
+				type: "bxeffect.InvalidScopeException",
+				message: "Effect.forkIn() requires a Scope obtained from Effect::scope()"
+			);
+		}
+		return Effect::forkInScopeInstruction( this, arguments.targetScope, true );
+	}
+
+	/**
+	 * Re-executes the first primary expected failure according to a Schedule; a Cause typed recovery would skip is not retried.
 	 *
 	 * @policy Schedule-compatible object or shorthand struct with a times count.
 	 */
@@ -803,13 +1026,12 @@ class {
 	 * User code that ignores interruption can extend execution beyond the configured duration.
 	 *
 	 * @duration Non-negative delay or elapsed amount in the supplied unit.
-	 * @unit Time unit; defaults to milliseconds when omitted.
 	 */
 	Effect function timeout( required numeric duration, string unit = "milliseconds" ) {
 		var sourceProgram = this;
 		var timeoutDuration = arguments.duration;
 		var timeoutUnit = arguments.unit;
-		return Effect::race( [
+		return Effect::raceFirst( [
 			sourceProgram,
 			Effect::sleep( timeoutDuration, timeoutUnit ).flatMap( () => Effect::fail( {
 				_tag : "TimeoutError",
@@ -820,16 +1042,55 @@ class {
 	}
 
 	/**
+	 * Races this program against a Clock delay and reports the result as a native Attempt: present on
+	 * completion, empty on timeout. Source failures and defects keep their channels, including an
+	 * expected error that reuses the TimeoutError tag. Timeout is cooperative like timeout(), and the
+	 * source's finalizers finish before the empty Attempt is delivered. A source that succeeds with null
+	 * yields an empty Attempt because null denotes absence.
+	 *
+	 * @duration Non-negative delay or elapsed amount in the supplied unit.
+	 */
+	Effect function timeoutOption( required numeric duration, string unit = "milliseconds" ) {
+		var sourceProgram = this;
+		return Effect::raceFirst( [
+			sourceProgram.map( ( value ) => attempt( value ) ),
+			Effect::sleep( arguments.duration, arguments.unit ).map( () => attempt() )
+		] );
+	}
+
+	/**
+	 * Succeeds with an Effect that runs this program at most once per run and replays its Exit to every caller in that run.
+	 * It is an in-run memo, not a cache: it has no expiry, key or cross-run storage, and each execution of
+	 * `cached()` creates a new memo. Concurrent first callers in a run share one in-flight execution, owned by the
+	 * Scope current when `cached()` executes, so interrupting a caller never cancels it for the others. Another run
+	 * that uses the memo executes the program afresh, once, owned by that run's root Scope. An execution stopped by
+	 * its owning Scope is not memoized. The execution uses the Context of the caller that starts it. Use BoxCache
+	 * `getOrSet` for values that must expire or outlive a run.
+	 */
+	Effect function cached() {
+		var sourceProgram = this;
+		return Effect::scope().map( ( ownerScope ) => new RunMemo( sourceProgram, ownerScope ).memoized() );
+	}
+
+	/**
 	 * Supplies a Context or Layer for this program and restores the previous Context afterward.
+	 * A Layer provide reuses enclosing builds, builds the rest privately, and releases them when the program exits.
 	 *
 	 * @provisioning Context or Layer supplying local service bindings.
+	 * @options Layer options; local: true builds the whole Layer subtree without reusing enclosing builds.
 	 */
-	Effect function provide( required any provisioning ) {
+	Effect function provide( required any provisioning, struct options = {} ) {
 		if ( isContext( arguments.provisioning ) ) {
+			if ( normalizeProvideOptions( arguments.options ) ) {
+				throw(
+					type: "bxeffect.InvalidProvisionException",
+					message: "Effect.provide() option [local] applies only to a Layer"
+				);
+			}
 			return provideContext( arguments.provisioning );
 		}
 		if ( isLayer( arguments.provisioning ) ) {
-			return arguments.provisioning.provide( this );
+			return arguments.provisioning.provide( this, arguments.options );
 		}
 
 		throw(
@@ -841,7 +1102,6 @@ class {
 	/**
 	 * Adds or overrides one service for this program only.
 	 *
-	 * @tag ServiceTag identifying the binding.
 	 * @service Service implementation stored by reference.
 	 */
 	Effect function provideService( required ServiceTag tag, any service ) {
@@ -875,13 +1135,37 @@ class {
 	}
 
 	/**
+	 * Validates provide options and reads whether the Layer build is local.
+	 */
+	private static boolean function normalizeProvideOptions( required struct options ) {
+		for ( var optionName in arguments.options ) {
+			if ( compareNoCase( optionName, "local" ) != 0 ) {
+				throw(
+					type: "bxeffect.InvalidProvisionException",
+					message: "Effect.provide() does not support option [#optionName#]"
+				);
+			}
+		}
+		if ( !structKeyExists( arguments.options, "local" ) ) {
+			return false;
+		}
+		if ( !isBoolean( arguments.options.local ) || isNumeric( arguments.options.local ) ) {
+			throw(
+				type: "bxeffect.InvalidProvisionException",
+				message: "Effect.provide() option [local] must be a boolean"
+			);
+		}
+		return arguments.options.local;
+	}
+
+	/**
 	 * Validates concurrency and mode and fills the all defaults.
 	 *
-	 * @options concurrency: positive integer or unbounded (default); mode: failFast (default) or accumulate.
+	 * @options concurrency: positive integer (default 1) or unbounded; mode: failFast (default) or accumulate.
 	 */
 	private static struct function normalizeAllOptions( required struct options ) {
 		var normalized = {
-			concurrency : "unbounded",
+			concurrency : 1,
 			mode : "failFast"
 		};
 		for ( var optionName in arguments.options ) {
@@ -943,8 +1227,6 @@ class {
 
 	/**
 	 * Checks the internal structural contract used to recognize Context provisioning.
-	 *
-	 * @candidate Object checked against the internal structural contract.
 	 */
 	private static boolean function isContext( required any candidate ) {
 		return isObject( arguments.candidate )
@@ -955,8 +1237,6 @@ class {
 
 	/**
 	 * Checks the internal structural contract used to recognize Layer provisioning.
-	 *
-	 * @candidate Object checked against the internal structural contract.
 	 */
 	private static boolean function isLayer( required any candidate ) {
 		return isObject( arguments.candidate )
@@ -973,8 +1253,6 @@ class {
 
 	/**
 	 * Executes immediately with a new runtime and waits for root cleanup.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static any function runSyncExit( required Effect effect ) {
 		return new EffectRuntime().runSyncExit( arguments.effect );
@@ -982,8 +1260,6 @@ class {
 
 	/**
 	 * Starts execution on a new runtime without blocking the caller.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static BoxFuture function runFuture( required Effect effect ) {
 		return new EffectRuntime().runFuture( arguments.effect );
@@ -991,8 +1267,6 @@ class {
 
 	/**
 	 * Starts execution on a new runtime without blocking the caller.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static BoxFuture function runFutureExit( required Effect effect ) {
 		return new EffectRuntime().runFutureExit( arguments.effect );
@@ -1000,8 +1274,6 @@ class {
 
 	/**
 	 * Starts an owned root execution on a new runtime.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static Fiber function runFork( required Effect effect ) {
 		return new EffectRuntime().runFork( arguments.effect );
@@ -1009,8 +1281,6 @@ class {
 
 	/**
 	 * Executes immediately and unwraps success; a failed Exit throws EffectFailureException.
-	 *
-	 * @effect Effect to execute at this runtime boundary.
 	 */
 	static any function runSync( required Effect effect ) {
 		return new EffectRuntime().runSync( arguments.effect );

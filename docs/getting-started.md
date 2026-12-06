@@ -1,20 +1,16 @@
 # Getting Started
 
-Install and enable BX Effect as a BoxLang module, then import public classes
-from the module mapping:
+[Install](../README.md#installation) BX Effect as a BoxLang module; the selected
+runtime must register and activate it. Then import public classes from the
+module mapping:
 
 ```boxlang
 import models.effect.Effect@bxeffect;
 ```
 
-The explicit `@bxeffect` suffix avoids ambiguity when several modules expose
-similarly named classes. Install with `box install bx-effect` or
-`install-bx-module bx-effect`; the selected runtime must register and activate
-the module.
-
-The module mapping does not create a global `Effect` alias. Import the class in
-each source file that uses it; after import, ordinary static calls work as
-expected:
+The `@bxeffect` suffix resolves the class from the BX Effect module. The module
+creates no global `Effect` alias, so import the class in each source file that
+uses it; after import, static calls work as usual:
 
 ```boxlang
 program = Effect::succeed( "ready" );
@@ -26,7 +22,8 @@ static/value APIs, not services for WireBox to instantiate. Applications may
 explicitly map a runtime instance and provide container-owned services through
 Layers. See the [WireBox and ColdBox recipes](native-integrations.md#wirebox-and-coldbox).
 
-Effects are lazy descriptions. Nothing runs until a runtime boundary:
+Effects are lazy descriptions. Nothing runs until a runtime boundary such as
+`runSyncExit`:
 
 ```boxlang
 program = Effect::try(
@@ -76,3 +73,5 @@ Wrap nullable APIs with native `Attempt` and `Effect::fromAttempt`, manual
 try/finally resources with `acquireRelease`, and existing BoxFuture pipelines
 with `fromBoxFuture`. Existing BoxLang caches, logging, schedulers, and
 executors remain the platform facilities to use.
+
+If you are upgrading from 1.x, follow the [migration guide](migrating-to-2.0.md).

@@ -1,6 +1,6 @@
 ---
 name: bx-effect
-description: "Use this skill when building BoxLang application workflows with bx-effect: lazy Effects, expected errors and defects, scoped resources, Context and Layers, ManagedRuntime ownership, concurrency, retries, and Streams."
+description: "bx-effect, the Effect-style BoxLang module imported as `models.effect.*@bxeffect`. Use when writing, reviewing or debugging BoxLang code that composes Effects: expected errors and defects, scoped resources, Layers and ManagedRuntime, Fibers and concurrency, retries and schedules, or Streams."
 ---
 
 # bx-effect: Compose BoxLang Workflows
@@ -25,9 +25,13 @@ program = Effect::sync( () => 21 ).map( value => value * 2 );
 println( Effect::runSync( program ) ); // 42
 ```
 
-BX Effect has its own API; TypeScript Effect APIs are not interchangeable.
-Use native BoxLang HTTP, JDBC, cache, logging, and Scheduler facilities inside
-Effects. The module adds execution and ownership semantics around them.
+## Composition and native facilities
+
+Chain with `map`, `flatMap` and `tap`, and use native `Attempt` for absence.
+Run native BoxLang facilities inside Effects rather than looking for module
+equivalents: `isValid` for validation, BoxCache for caching, a JDBC datasource
+for pooling, `getSystemSetting` for configuration, and the Scheduler for cron
+jobs. The module adds execution and ownership around them.
 
 ## Build lazily, run at the boundary
 
@@ -78,12 +82,28 @@ if ( outcome.isSuccess() ) {
 }
 ```
 
-`catchAll` and `catchTag` recover pure expected failures only. Exceptions from
+`catchAll`, `catchTag`, and the other typed-recovery operators handle the first
+primary expected failure of a Cause that holds no defect and no retained cleanup
+failure; any other Cause, such as a failed release after success, propagates
+unchanged. `mapError` maps every expected failure in place. Exceptions from
 `sync`, transformations, and handlers remain defects; cancellation remains
 interruption. Use `catchCause` only when deliberately handling the full Cause,
 and `Effect::failCause(failureCause)` to re-emit it without losing information.
 Use native Attempt for presence/absence, Result for success/expected failure,
 and Exit for complete outcomes including defects and interruption.
+
+Small operators follow the same rule: `result()` succeeds with a `Result`,
+`ignore()` discards success and expected failure, `retryOrElse(policy, fallback)`
+runs `fallback` with the final failure, and `catchDefect(handler)` contains a
+defect at a boundary. `timeoutOption(duration, unit)` succeeds with an empty
+Attempt when the deadline passes, `onInterrupt(cleanup)` runs only on
+interruption, and `Effect::serviceOption(tag)` reads an optional service. An
+Attempt cannot hold null, so a null success or a service bound to null reads as
+empty; use `timeout(duration).catchTag("TimeoutError", handler)` when a null
+success matters.
+
+`failureCause.reasons()` lists the `Fail`, `Die`, and `Interrupt` leaves in order, and a
+leaf's `isCleanup()` separates a retained cleanup failure from the primary one.
 
 For native async APIs, choose `tryBoxFuture` when errors should reach `catchTag`
 or `retry`. Its mapper receives the operation error without native completion
@@ -116,8 +136,10 @@ Context on every exit. Missing services are wiring defects. `Layer::effect`
 builds from an Effect. `Layer::scoped` is its resource-producing alias: pass an
 Effect that registers release with `acquireRelease`; it adds no release itself.
 `Layer::merge` builds in declaration order, allowing later recipes to consume
-earlier services. Reusing a Layer instance within one Scope shares its build;
-separate runtime runs build independently.
+earlier services. Each `provide` reuses builds of enclosing provides and
+releases its own builds when the program exits; sibling provides build
+separately. `provide( layer, { local: true } )` and `Layer::fresh( layer )`
+rebuild. Separate runtime runs build independently.
 
 For services shared across requests or jobs, use an explicitly owned runtime.
 Using `GreetingLive` and `greet` above:
@@ -189,12 +211,26 @@ program = Effect::forEach(
 println( arrayToList( Effect::runFuture( program ).get() ) ); // 2,4,6
 ```
 
-`forEach` defaults to sequential work; `all` defaults to unbounded child-Fiber
-execution. Both default to fail-fast. Explicit `accumulate` waits for all
+`forEach` and `all` default to sequential work in the current interpreter, with
+no child Fibers; set `concurrency` (an integer or `"unbounded"`) to run branches
+in parallel. Both default to fail-fast. Explicit `accumulate` waits for all
 branches and combines Causes in input order. Set a concurrency limit for I/O.
-Use `fromBoxFuture(() => nativeAsyncCall())` to keep future creation lazy.
-Fibers are owned by their Scope; interruption is best effort, and cleanup is
-awaited before their owning lifetime ends.
+
+- `race` (alias `raceAll`) resolves with the first success and fails only when
+  every contender fails; `raceFirst` resolves with the first completion. Both
+  interrupt and await losers, including finalizers.
+- `firstSuccessOf` is not a race: it tries alternatives sequentially as `orElse`
+  fallbacks, never runs one after a success, and stops at a defect or a retained
+  cleanup failure.
+- Fibers are owned by their Scope; interruption is best effort, and cleanup is
+  awaited before their owning lifetime ends. `Effect::scope()` yields the current
+  Scope, and `program.forkIn(scope)` starts a Fiber owned by that Scope, so a
+  worker can outlive an inner `scoped` region and still stop with the outer one.
+- `program.forkDetach()` leaves the Scope: a plain runtime needs the application
+  to interrupt it, while a `ManagedRuntime` interrupts and awaits it on `close`.
+- `program.cached()` is a per-run memo: each run that uses it runs the source
+  once and shares nothing with other runs. Use BoxCache for TTL or cross-request
+  caching.
 
 ```boxlang
 import models.effect.Schedule@bxeffect;
@@ -205,10 +241,15 @@ retried = Effect::scoped( program ).retry( policy ).timeout( 5, "seconds" );
 
 `retry` handles expected failures; `recurs(3)` allows three retries after the
 initial attempt. `maxDelay` caps each wait, not total elapsed time; put it after
-modifiers that can increase waits. `spaced` waits after completion; `fixed`
-targets start times and skips missed intervals. Use native Scheduler for calendar
-recurrence. Timeouts request interruption and await cleanup: arbitrary blocking
-code may outlast the deadline. Configure native I/O deadlines separately.
+modifiers that can increase waits. `upTo(duration, unit)` stops scheduling new
+attempts after a total budget without interrupting a running one (`timeout`
+does), and `addDelay(fn)` adds a computed wait such as `Retry-After`. `spaced`
+waits after completion; `fixed` targets start times and skips missed intervals.
+Use the native Scheduler for calendar recurrence;
+`Schedule::cron( expression, timezone )` only aligns a retry or repeat wait
+inside one run to a cron fire time. Timeouts request interruption and await
+cleanup, so arbitrary blocking code may outlast the deadline; configure native
+I/O deadlines separately.
 For deterministic time tests, inject `models.effect.testing.TestClock@bxeffect`
 through `new EffectRuntime( { clock: testClock } )`; it requires no TestBox.
 
@@ -232,13 +273,27 @@ output. The window counts running and completed-undelivered mappings. A subseque
 pull refills it; `take(1)` may start up to eight mappings and awaits their cleanup.
 Concurrent mappers have local Scopes, so return computed values rather than
 locally acquired handles. Fail-fast cleanup precedes outer recovery; return
-`Result` values for recoverable per-item failures. `runCollect` retains all
+`Result` values for recoverable per-item failures. Fan in independent pull-based
+sources with `a.merge(b)` or `Stream::mergeAll(streams, { concurrency: N })`:
+each source keeps its order, runs at most one value ahead, and every opened
+source closes before following work or recovery. `runCollect` retains all
 outputs; prefer `runForEach` or `runFold` for incremental processing.
-Use Deferred for one-shot signaling, Semaphore `withPermit` for scoped permits,
-Queue for FIFO buffering, and PubSub for broadcast. Queues and hubs are explicitly
-application-owned; shut them down at their lifetime boundary. `fromQueue` owns
-no Queue; `fromPubSub` owns only its per-consumer subscription. Their shutdown
-becomes normal Stream completion.
+
+Coordination values:
+
+- Deferred: one-shot signalling.
+- Semaphore `withPermit`: scoped permits.
+- Ref: shared state updated by pure functions; SynchronizedRef when the update
+  is itself an Effect.
+- Queue: FIFO buffering. PubSub: broadcast.
+- FiberSet: workers started one at a time as events arrive, owned by one Scope;
+  its `join` is fail-fast on the first member failure. A fixed-size pool fed
+  from a Queue is `Stream::fromQueue(queue).mapEffect(work, { concurrency: 8 })`
+  instead.
+
+Queues and hubs are explicitly application-owned; shut them down at their
+lifetime boundary. `fromQueue` owns no Queue; `fromPubSub` owns only its
+per-consumer subscription. Their shutdown becomes normal Stream completion.
 
 ## API details
 
@@ -248,6 +303,7 @@ is the supported surface; `models.effect.internal` and cross-class interpreter
 methods are private implementation details. For version-specific behavior, use
 the corresponding release tag instead of `main` in these documentation URLs.
 
+- [Migrating from 1.x](https://github.com/tonyjunkes/bx-effect/blob/main/docs/migrating-to-2.0.md): upgrade steps.
 - [Error model](https://github.com/tonyjunkes/bx-effect/blob/main/docs/error-model.md): recovery and failure channels.
 - [Resources](https://github.com/tonyjunkes/bx-effect/blob/main/docs/resources.md) and [Layers](https://github.com/tonyjunkes/bx-effect/blob/main/docs/services-and-layers.md): provisioning placement and ownership.
 - [Concurrency](https://github.com/tonyjunkes/bx-effect/blob/main/docs/concurrency.md), [schedules](https://github.com/tonyjunkes/bx-effect/blob/main/docs/schedules.md), and [Streams](https://github.com/tonyjunkes/bx-effect/blob/main/docs/streams.md): advanced operators and coordination.

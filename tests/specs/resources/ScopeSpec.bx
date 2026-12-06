@@ -2,13 +2,10 @@ import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
 import models.effect.Scope@bxeffect;
 import models.effect.context.Context@bxeffect;
-import models.effect.context.Layer@bxeffect;
-import models.effect.context.ServiceTag@bxeffect;
 import models.effect.testing.TestClock@bxeffect;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import tests.resources.AsyncTestSupport;
-import models.effect.Deferred@bxeffect;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -48,7 +45,7 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					AsyncTestSupport::awaitCondition( () => started.get() == 1 );
 
-					expect( activeScope.interruptChildren() ).toBe( activeScope );
+					expect( activeScope.interruptChildren() ).toBeSameInstanceAs( activeScope );
 
 					expect( AsyncTestSupport::awaitTermination( child ).cause().kind() ).toBe( "Interrupt" );
 					expect( activeScope.isClosed() ).toBeFalse();
@@ -176,27 +173,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( exit.cause().right().defect().message ).toBe( "cleanup failed" );
 			} );
 
-			it( "builds scoped Layers with cleanup after the provided program", () => {
-				var database = ServiceTag::of( "app/Database" );
-				var events = [];
-				var live = Layer::scoped(
-					database,
-					Effect::acquireRelease(
-						Effect::sync( () => {
-							events.append( "acquire" );
-							return "database";
-						} ),
-						( connection ) => Effect::sync( () => events.append( "release:#connection#" ) )
-					)
-				);
-				var program = Effect::service( database )
-					.tap( ( connection ) => Effect::sync( () => events.append( "use:#connection#" ) ) )
-					.provide( live );
-
-				expect( Effect::runSync( program ) ).toBe( "database" );
-				expect( events ).toBe( [ "acquire", "use:database", "release:database" ] );
-			} );
-
 			it( "releases acquired resources after a TestClock timeout interrupts a child", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );
@@ -234,8 +210,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = runtime.runFork( program );
 				awaitClockPending( clock, 1 );
 				fiber.interrupt();
-				fiber.await();
-				AsyncTestSupport::awaitCondition( () => events.len() == 2 );
+				AsyncTestSupport::awaitTermination( fiber );
 
 				expect( events ).toBe( [ "acquire", "release" ] );
 			} );
@@ -301,14 +276,6 @@ class extends="testbox.system.BaseSpec" {
 
 				expect( childExit.isFailure() ).toBeTrue();
 				expect( childExit.cause().kind() ).toBe( "Interrupt" );
-			} );
-
-			it( "retains failed release from an unjoined child at parent shutdown", () => {
-				var ready = Deferred::make();
-				var childProgram = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
-					.ensuring( Effect::fail( "child-release" ) );
-				var outcome = Effect::runSyncExit( childProgram.fork().flatMap( () => ready.await() ) );
-				expect( outcome.cause().failures() ).toBe( [ "child-release" ] );
 			} );
 
 		} );

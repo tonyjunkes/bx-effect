@@ -10,23 +10,9 @@ application; they are not additional module classes or runtime dependencies.
 
 ## Logging observer
 
-Use the optional adapter with an existing logger object or named BoxLang logger:
-
-```boxlang
-import models.effect.EffectRuntime@bxeffect;
-import models.effect.observability.LoggingObserver@bxeffect;
-
-runtime = new EffectRuntime( {
-	observer : LoggingObserver::make( "application", {
-		"defect:unhandled" : "error",
-		"retry:scheduled" : "debug"
-	} )
-} );
-```
-
-The adapter configures no logger, appender, encoder, or interceptor and never
-throws into the runtime. See BoxLang's [logging configuration](https://boxlang.ortusbooks.com/getting-started/configuration/logging)
-for logger ownership.
+To write runtime diagnostics to an existing BoxLang logger, pass
+`LoggingObserver` as the runtime observer; see the
+[native logger adapter](observability.md#native-logger-adapter).
 
 ## BoxCache
 
@@ -60,12 +46,25 @@ loadedUser = Effect::service( CacheProvider ).flatMap( provider =>
 );
 ```
 
+When the cache is an optional enrichment, read it with `Effect::serviceOption`.
+An absent provider degrades to the loader instead of raising a wiring defect:
+
+```boxlang
+userLookup = Effect::serviceOption( CacheProvider ).flatMap( provider =>
+	provider.isPresent()
+		? Effect::sync( () => provider.get().getOrSet( "user:#userId#", () => loadUser( userId ), 60 ) )
+		: Effect::sync( () => loadUser( userId ) )
+);
+```
+
 For async lookup, use `Effect::fromBoxFuture(() => provider.getAsync(key))` and
 then `Effect::fromAttempt`. `getOrSet` returns the value directly, so it
 belongs inside a lazy `sync` with a synchronous native value loader. Native
 BoxCache coordinates concurrent loads for a key. Numeric TTLs are in seconds;
 `60` is one minute, and `0` makes an entry eternal. Expiration, idle timeout,
 eviction, and provider-specific loading behavior remain native policies.
+For a value needed several times within one run only, with no expiry or sharing
+across requests, use the in-run memo [`cached()`](concurrency.md#cached).
 See the [BoxCache provider API](https://boxlang.ortusbooks.com/boxlang-framework/caching/boxcache-provider)
 and the [tested loading recipe](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/CachedLookup.bx).
 
@@ -83,7 +82,7 @@ validatedEmail = Effect::suspend( () =>
 accepted = validatedEmail.catchTag( "InvalidEmail", error => handleInvalidEmail( error ) );
 ```
 
-Validation runs at the runtime boundary. A validation failure is an expected
+Validation runs when the Effect runs. A validation failure is an expected
 `Fail`; exceptions thrown by subsequent mapping or application code remain
 defects. The [user-input recipe](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/UserValidation.bx)
 checks payload shape, required email, and whole-number age using native APIs,
@@ -128,6 +127,64 @@ document = FetchJson::get( requestUrl ).retry( Schedule::recurs( 2 ).whileInput(
 		|| ( error._tag == "HttpStatusError" && error.status >= 500 )
 ) );
 ```
+
+To serve a cached copy once the retries are spent, use `retryOrElse` in place of
+`retry`. The fallback receives the final expected failure; a defect or retained
+cleanup failure is neither retried nor handed to it:
+
+```boxlang
+document = FetchJson::get( requestUrl ).retryOrElse(
+	Schedule::recurs( 2 ),
+	error => Effect::sync( () => cacheGet( "document:" & requestUrl ) )
+);
+```
+
+### Honoring Retry-After
+
+FetchJson reports status failures as `{ _tag: "HttpStatusError", status }`. To
+retry politely, copy it and carry the server's `Retry-After` seconds on the
+error. BoxLang's HTTP result exposes headers as `responseHeader`:
+
+```boxlang
+retryAfterSeconds = ( response ) => {
+	var headers = response.responseHeader ?: {};
+	var raw = structKeyExists( headers, "Retry-After" ) ? headers[ "Retry-After" ] : "";
+	return isNumeric( raw ) ? raw : 0;
+};
+
+statusFailure = ( response ) => {
+	_tag : "HttpStatusError",
+	status : response.statusCode,
+	retryAfterSeconds : retryAfterSeconds( response )
+};
+```
+
+Use `statusFailure( response )` in place of the status failure in the copied
+recipe. A schedule then adds the requested wait to its own backoff and gives up
+when the total budget is spent:
+
+```boxlang
+import examples.native.FetchJson;
+import models.effect.Schedule@bxeffect;
+
+policy = Schedule::exponential( 200 )
+	.maxDelay( 10, "seconds" )
+	.addDelay( ( recurrence, error ) =>
+		error._tag == "HttpStatusError" && structKeyExists( error, "retryAfterSeconds" )
+			? error.retryAfterSeconds * 1000
+			: 0
+	)
+	.whileInput( error => error._tag == "HttpTransportError"
+		|| ( error._tag == "HttpStatusError" && ( error.status == 429 || error.status >= 500 ) ) )
+	.upTo( 1, "minute" );
+
+document = FetchJson::get( requestUrl ).retry( policy );
+```
+
+The wait is at least the server's `Retry-After`, and no new attempt starts after a
+minute. Use `timeout` as well when an in-flight request needs a hard deadline;
+the budget never interrupts one. Under `TestClock` the same policy runs without
+sleeping.
 
 ## JDBC and transactions
 
@@ -179,15 +236,15 @@ Nested synchronous Effect work can use the surrounding native transaction.
 `transactionRollback()` explicitly before leaving the block. Returning an `Exit`
 or a failed Effect description by itself does not tell JDBC to roll back.
 
-In BoxLang 1.18.0, joined async Effect work uses a native thread context with its
-own connection manager. An async query can therefore commit independently of
-the caller's rollback. Keep transaction work
-sequential within its synchronous native block. For partial rollback,
-use an explicit native savepoint; implicit nested-block behavior depends on
-native runtime configuration and version.
+Async Effect work, such as a forked Fiber or a concurrent `all`, runs on
+another thread with its own connection manager, so its queries are outside the
+caller's transaction and can commit independently of a rollback. Keep
+transaction work sequential within its synchronous native block. For partial
+rollback, use an explicit native savepoint; implicit nested-block behavior
+depends on native runtime configuration.
 
 Effect interruption and timeout are cooperative. Non-cooperative synchronous
-transaction work can commit before the interpreter observes its pending
+transaction work can commit before the runtime observes its pending
 interruption. An interrupted Exit alone therefore does not prove rollback.
 Use native query/client deadlines and an explicit transaction failure path when
 the operation requires database abort semantics. BX Effect owns no connection
@@ -204,9 +261,9 @@ map( "BXEffectRuntime" ).toValue( managedRuntime );
 ```
 
 The runnable [binder](https://github.com/tonyjunkes/bx-effect/blob/main/examples/wirebox/config/EffectBinder.bx)
-creates one lazy `ManagedRuntime` per injector. Its complete application Layer
-resolves the WireBox singleton on the first runtime run, including a run whose
-program fails validation; creating or resolving the runtime itself builds no services:
+creates one lazy `ManagedRuntime` per injector. Its application Layer
+resolves the WireBox singleton on the first runtime run; creating or resolving
+the runtime itself builds no services:
 
 ```boxlang
 var container = getInjector();
@@ -229,7 +286,7 @@ request-local transient injection cache retaining an older injector's runtime.
 For independent per-run Layers, an explicitly mapped `new EffectRuntime()` is
 also valid; use ManagedRuntime when service builds should be shared across runs.
 
-For standalone WireBox, the [job entry point](https://github.com/tonyjunkes/bx-effect/blob/main/examples/wirebox/Index.bxm)
+For standalone WireBox, the [job entry point](https://github.com/tonyjunkes/bx-effect/blob/main/examples/wirebox/index.bxs)
 owns its injector and calls `shutdown()` in `finally`. For an application-lived
 injector, create it once at startup and shut it down at application end.
 The binder's native `onShutdown(injector)` convention closes its runtime before
@@ -254,10 +311,11 @@ other failures reach ColdBox's error handling. Configure
 the example generates a random password. See the framework's
 [interceptor documentation](https://coldbox.ortusbooks.com/the-basics/interceptors).
 
-From this checkout after `box install`, run the standalone example with:
+From this checkout, after `box install` and `box run-script test:prepare`,
+run the standalone example with:
 
 ```bash
-box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json examples/wirebox/Index.bxm
+box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json examples/wirebox/index.bxs
 ```
 
 With BoxLang MiniServer available, run the ColdBox web application:
@@ -266,14 +324,14 @@ With BoxLang MiniServer available, run the ColdBox web application:
 boxlang-miniserver --webroot . --serverHome .boxlang/framework-example --configPath tests/boxlang.json
 ```
 
-Visit `/examples/coldbox/Index.bxm?name=Ada`. These are checkout commands; when
+Visit `/examples/coldbox/index.bxm?name=Ada`. These are checkout commands; when
 copying the recipes into an application, install its own BX Effect and framework
 dependencies and adjust the example class paths and application mapping.
 The handler writes JSON through native BoxLang `header` and `content` components
-and calls `event.noRender()`. This avoids ColdBox 8.3's compiled `cfcontent()`
-renderer call, which is unresolved in the tested native MiniServer distribution.
-No CFML compatibility module is required. Keep native full null support if an
-application independently enables compatibility settings.
+and calls `event.noRender()` instead of using ColdBox's renderer, whose
+`cfcontent()` call does not resolve on the native MiniServer without a CFML
+compatibility module. Keep native full null support if an application
+independently enables compatibility settings.
 
 ## Scheduled tasks
 
@@ -292,7 +350,8 @@ scheduler.task( "refresh-search-index" )
 	.every( 15, "minutes" );
 ```
 
-Use BX Effect `Schedule` only for retry/repeat inside one run. See BoxLang's
+Use BX Effect `Schedule` only for retry/repeat inside one run; `Schedule::cron` aligns
+those in-run waits to a calendar but never registers a task. See BoxLang's
 [Scheduled Tasks guide](https://boxlang.ortusbooks.com/boxlang-framework/asynchronous-programming/scheduled-tasks).
 
 ## Files

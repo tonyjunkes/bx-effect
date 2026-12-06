@@ -1,0 +1,45 @@
+import models.effect.Effect@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import java.util.concurrent.atomic.AtomicInteger;
+import benchmarks.BenchmarkSupport;
+
+branches = 128;
+repository = ServiceTag::of( "benchmark/Repository" );
+builds = new AtomicInteger( 0 );
+shared = Layer::effect(
+	repository,
+	Effect::sync( () => {
+		builds.incrementAndGet();
+		return "repository";
+	} )
+);
+programs = [];
+for ( index = 1; index <= branches; index++ ) {
+	programs.append( Effect::service( repository ).provide( shared ) );
+}
+
+// Nested provides reuse the enclosing build from each concurrent branch.
+nestedMeasurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs, { concurrency: "unbounded" } ).provide( shared ) ) );
+nestedBuilds = builds.getAndSet( 0 );
+// Sibling provides each own a private build released when the branch exits.
+siblingMeasurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( programs, { concurrency: "unbounded" } ) ) );
+siblingBuilds = builds.get();
+
+if (
+	nestedMeasurement.value.len() != branches
+	|| siblingMeasurement.value.len() != branches
+	|| nestedBuilds != nestedMeasurement.runs
+	|| siblingBuilds != siblingMeasurement.runs * branches
+) {
+	throw(
+		type: "bxeffect.benchmarks.BenchmarkFailureException",
+		message: "Expected one nested build per run and one build per sibling provide; got #nestedBuilds# nested and #siblingBuilds# sibling builds"
+	);
+}
+
+writeOutput(
+	"executor=#BenchmarkSupport::executor()# branches=#branches# runs=#nestedMeasurement.runs# samples=#nestedMeasurement.sampleCount# "
+	& "nested minimumMs=#nestedMeasurement.minimumMs# medianMs=#nestedMeasurement.medianMs# builds=#nestedBuilds#; "
+	& "siblings minimumMs=#siblingMeasurement.minimumMs# medianMs=#siblingMeasurement.medianMs# builds=#siblingBuilds#"
+);

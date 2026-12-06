@@ -1,0 +1,148 @@
+import models.effect.Cause@bxeffect;
+import models.effect.Effect@bxeffect;
+import models.effect.Exit@bxeffect;
+import models.effect.internal.CauseRecovery@bxeffect;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Cause reasons", () => {
+
+			it( "returns a single leaf as its only reason", () => {
+				var reasons = Cause::fail( "only" ).reasons();
+
+				expect( reasons.len() ).toBe( 1 );
+				expect( reasons[ 1 ].kind() ).toBe( "Fail" );
+				expect( reasons[ 1 ].error() ).toBe( "only" );
+			} );
+
+			it( "flattens mixed sequential and parallel trees in left-to-right order", () => {
+				var mixed = Cause::sequential(
+					Cause::fail( "first" ),
+					Cause::parallel(
+						Cause::sequential( Cause::die( "broken" ), Cause::fail( "second" ) ),
+						Cause::interrupt( "fiber-1" )
+					)
+				);
+
+				var reasons = mixed.reasons();
+
+				expect( reasons.map( ( reason ) => reason.kind() ) ).toBe( [ "Fail", "Die", "Fail", "Interrupt" ] );
+				expect( reasons[ 1 ].error() ).toBe( "first" );
+				expect( reasons[ 2 ].defect() ).toBe( "broken" );
+				expect( reasons[ 3 ].error() ).toBe( "second" );
+				expect( reasons[ 4 ].fiberId() ).toBe( "fiber-1" );
+			} );
+
+			it( "flattens deep left- and right-nested trees without growing the JVM stack", () => {
+				var depth = 5000;
+				var leftDeep = Cause::fail( 0 );
+				var rightDeep = Cause::fail( depth );
+				for ( var index = 1; index <= depth; index++ ) {
+					leftDeep = Cause::sequential( leftDeep, index % 2 == 0 ? Cause::fail( index ) : Cause::interrupt( "fiber-#index#" ) );
+					rightDeep = Cause::parallel( Cause::die( depth - index ), rightDeep );
+				}
+
+				var leftReasons = leftDeep.reasons();
+				var rightReasons = rightDeep.reasons();
+
+				expect( leftReasons.len() ).toBe( depth + 1 );
+				expect( leftReasons[ 1 ].error() ).toBe( 0 );
+				expect( leftReasons[ 2 ].fiberId() ).toBe( "fiber-1" );
+				expect( leftReasons[ depth + 1 ].error() ).toBe( depth );
+				expect( rightReasons.len() ).toBe( depth + 1 );
+				expect( rightReasons[ 1 ].defect() ).toBe( 0 );
+				expect( rightReasons[ depth + 1 ].error() ).toBe( depth );
+			} );
+
+		} );
+
+		describe( "Cause cleanup origin", () => {
+
+			it( "marks every leaf without changing kind, shape, failures, or defects", () => {
+				var original = Cause::sequential(
+					Cause::fail( "release" ),
+					Cause::parallel( Cause::die( "broken" ), Cause::interrupt( "fiber-1" ) )
+				);
+
+				var marked = original.asCleanup();
+
+				expect( marked.hasCleanup() ).toBeTrue();
+				expect( marked.reasons().map( ( reason ) => reason.isCleanup() ) ).toBe( [ true, true, true ] );
+				expect( marked.kind() ).toBe( "Sequential" );
+				expect( marked.right().kind() ).toBe( "Parallel" );
+				expect( marked.failures() ).toBe( [ "release" ] );
+				expect( marked.defects() ).toBe( [ "broken" ] );
+				expect( marked.pretty() ).toBe( original.pretty() );
+				expect( original.hasCleanup() ).toBeFalse();
+				expect( original.reasons().map( ( reason ) => reason.isCleanup() ) ).toBe( [ false, false, false ] );
+			} );
+
+			it( "keeps marks through mapFailures, composition, and an Exit round trip", () => {
+				var retained = Cause::sequential( Cause::fail( "primary" ), Cause::fail( "release" ).asCleanup() );
+
+				var mapped = retained.mapFailures( ( error ) => "mapped:#error#" );
+				var composed = Cause::parallel( Cause::interrupt( "fiber-1" ), Cause::sequential( mapped, Cause::die( "late" ) ) );
+				var roundTrip = Effect::runSyncExit( Effect::fromExit( Exit::failure( composed ) ) ).cause();
+
+				expect( mapped.failures() ).toBe( [ "mapped:primary", "mapped:release" ] );
+				expect( mapped.reasons().map( ( reason ) => reason.isCleanup() ) ).toBe( [ false, true ] );
+				expect( roundTrip.reasons().map( ( reason ) => reason.kind() & ":" & reason.isCleanup() ) )
+					.toBe( [ "Interrupt:false", "Fail:false", "Fail:true", "Die:false" ] );
+				expect( roundTrip.hasCleanup() ).toBeTrue();
+				expect( Effect::runSyncExit( Effect::failCause( mapped ) ).cause().reasons()[ 2 ].isCleanup() ).toBeTrue();
+			} );
+
+			it( "marks deep trees without growing the JVM stack", () => {
+				var depth = 5000;
+				var deepCause = Cause::fail( 0 );
+				for ( var index = 1; index <= depth; index++ ) {
+					deepCause = Cause::sequential( deepCause, Cause::fail( index ) );
+				}
+
+				var marked = deepCause.asCleanup();
+
+				expect( marked.hasCleanup() ).toBeTrue();
+				expect( marked.reasons().filter( ( reason ) => !reason.isCleanup() ).len() ).toBe( 0 );
+				expect( marked.mapFailures( ( error ) => error + 1 ).failures()[ depth + 1 ] ).toBe( depth + 1 );
+			} );
+
+			it( "leaves accumulated primary failures unmarked", () => {
+				var outcome = Effect::runSyncExit( Effect::all(
+					[ Effect::fail( "a" ), Effect::succeed( "ok" ), Effect::fail( "b" ) ],
+					{ mode: "accumulate", concurrency: 2 }
+				) );
+
+				expect( outcome.cause().failures() ).toBe( [ "a", "b" ] );
+				expect( outcome.cause().hasCleanup() ).toBeFalse();
+			} );
+
+		} );
+
+		describe( "Cause recovery helpers", () => {
+
+			it( "finds the first primary failure while skipping cleanup and other channels", () => {
+				var mixed = Cause::sequential(
+					Cause::parallel( Cause::interrupt( "fiber-1" ), Cause::fail( "release" ).asCleanup() ),
+					Cause::parallel( Cause::fail( "a" ), Cause::fail( "b" ) )
+				);
+
+				var firstFailure = CauseRecovery::firstPrimaryFailure( mixed );
+
+				expect( firstFailure.isPresent() ).toBeTrue();
+				expect( firstFailure.get().error() ).toBe( "a" );
+			} );
+
+			it( "reports an absent primary failure", () => {
+				var onlyCleanup = Cause::fail( "release" ).asCleanup();
+				var defectAndInterrupt = Cause::parallel( Cause::die( "broken" ), Cause::interrupt( "fiber-1" ) );
+
+				expect( CauseRecovery::firstPrimaryFailure( onlyCleanup ).isPresent() ).toBeFalse();
+				expect( CauseRecovery::firstPrimaryFailure( defectAndInterrupt ).isPresent() ).toBeFalse();
+				expect( CauseRecovery::firstPrimaryFailure( Cause::fail( null ) ).get().kind() ).toBe( "Fail" );
+			} );
+
+		} );
+	}
+
+}

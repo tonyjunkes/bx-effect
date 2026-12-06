@@ -1,0 +1,197 @@
+import models.effect.Deferred@bxeffect;
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
+import models.effect.Scope@bxeffect;
+import models.effect.Stream@bxeffect;
+import models.effect.context.Context@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import tests.resources.AsyncTestSupport;
+
+/**
+ * Every runtime site that retains a cleanup failure marks the retained branch as cleanup.
+ */
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Cleanup origin of retained failures", () => {
+
+			it( "marks a finalizer failure sequenced after a primary failure", () => {
+				var outcome = Effect::runSyncExit( Effect::fail( "primary" ).ensuring( Effect::fail( "finalizer" ) ) );
+
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:primary:primary", "Fail:finalizer:cleanup" ] );
+			} );
+
+			it( "keeps interruption primary and marks the finalizer failure of an interrupted Fiber", () => {
+				var ready = Deferred::make();
+				var fiber = Effect::runFork( ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
+					.ensuring( Effect::fail( "release" ) ) );
+				Effect::runSync( ready.await() );
+
+				fiber.interrupt();
+
+				expect( describeReasons( AsyncTestSupport::awaitTermination( fiber ).cause() ) ).toBe( [ "Interrupt:interrupt:primary", "Fail:release:cleanup" ] );
+			} );
+
+			it( "marks a release failure that replaces a success", () => {
+				var scopedRelease = Effect::runSyncExit( Effect::acquireRelease(
+					Effect::succeed( "connection" ),
+					( resource ) => Effect::fail( "release" )
+				).as( "done" ) );
+				var bracketRelease = Effect::runSyncExit( Effect::acquireUseRelease(
+					Effect::succeed( "connection" ),
+					( resource ) => Effect::succeed( "used" ),
+					( resource, useExit ) => Effect::fail( "release" )
+				) );
+				var exitHandler = Effect::runSyncExit( Effect::succeed( "done" ).onExit( ( completedExit ) => Effect::die( "handler" ) ) );
+
+				expect( describeReasons( scopedRelease.cause() ) ).toBe( [ "Fail:release:cleanup" ] );
+				expect( describeReasons( bracketRelease.cause() ) ).toBe( [ "Fail:release:cleanup" ] );
+				expect( describeReasons( exitHandler.cause() ) ).toBe( [ "Die:defect:cleanup" ] );
+			} );
+
+			it( "marks a local Scope release after the body's primary failure", () => {
+				var outcome = Effect::runSyncExit( Effect::scoped( Effect::acquireRelease(
+					Effect::succeed( "connection" ),
+					( resource ) => Effect::fail( "release" )
+				).flatMap( ( resource ) => Effect::fail( "body" ) ) ) );
+
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:body:primary", "Fail:release:cleanup" ] );
+			} );
+
+			it( "marks the release that follows a rejected registration", () => {
+				var closedScope = new Scope();
+				closedScope.close();
+
+				var outcome = new EffectRuntime().runSyncExitWithContext( Effect::acquireRelease(
+					Effect::succeed( "resource" ),
+					( resource ) => Effect::fail( "release" )
+				), Context::empty(), null, closedScope );
+
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Die:defect:primary", "Fail:release:cleanup" ] );
+			} );
+
+			it( "marks loser cleanup retained by race, raceAll, raceFirst, and fail-fast all", () => {
+				var raceOutcome = runWithLoser( ( winner, loser ) => Effect::race( [ loser, winner.as( "winner" ) ] ) );
+				var raceAllOutcome = runWithLoser( ( winner, loser ) => Effect::raceAll( [ loser, winner.as( "winner" ) ] ) );
+				var raceFirstOutcome = runWithLoser( ( winner, loser ) => Effect::raceFirst( [ loser, winner.as( "winner" ) ] ) );
+				var allOutcome = runWithLoser( ( winner, loser ) => Effect::all(
+					[ loser, winner.flatMap( () => Effect::fail( "primary" ) ) ],
+					{ concurrency: 2 }
+				) );
+
+				expect( describeReasons( raceOutcome.cause() ) ).toBe( [ "Fail:loser-release:cleanup" ] );
+				expect( describeReasons( raceAllOutcome.cause() ) ).toBe( [ "Fail:loser-release:cleanup" ] );
+				expect( describeReasons( raceFirstOutcome.cause() ) ).toBe( [ "Fail:loser-release:cleanup" ] );
+				expect( describeReasons( allOutcome.cause() ) ).toBe( [ "Fail:primary:primary", "Fail:loser-release:cleanup" ] );
+			} );
+
+			it( "marks a firstSuccessOf alternative's failed release, which stops the fallbacks", () => {
+				var outcome = Effect::runSyncExit( Effect::firstSuccessOf( [
+					Effect::scoped( Effect::acquireRelease(
+						Effect::succeed( "resource" ),
+						( resource ) => Effect::fail( "alternative-release" )
+					).flatMap( () => Effect::fail( "miss" ) ) ),
+					Effect::succeed( "fallback" )
+				] ).catchAll( ( ignored ) => Effect::succeed( "recovered" ) ) );
+
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:miss:primary", "Fail:alternative-release:cleanup" ] );
+			} );
+
+			it( "marks an unjoined child's failed release at root shutdown", () => {
+				var withUnjoinedChild = ( parentResult ) => {
+					var ready = Deferred::make();
+					var childProgram = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
+						.ensuring( Effect::fail( "child-release" ) );
+					return childProgram.fork().flatMap( () => ready.await() ).flatMap( () => parentResult );
+				};
+
+				var failed = Effect::runSyncExit( withUnjoinedChild( Effect::fail( "parent" ) ) );
+				expect( describeReasons( failed.cause() ) ).toBe( [ "Fail:parent:primary", "Fail:child-release:cleanup" ] );
+
+				var succeeded = Effect::runSyncExit( withUnjoinedChild( Effect::succeed( "parent" ) ) );
+				expect( describeReasons( succeeded.cause() ) ).toBe( [ "Fail:child-release:cleanup" ] );
+			} );
+
+			it( "keeps an unjoined child's mapped cleanup failure owned until its Scope claims it", () => {
+				var childProgram = Effect::scoped( Effect::acquireRelease(
+					Effect::succeed( "connection" ),
+					( resource ) => Effect::fail( "close" )
+				) ).mapError( ( error ) => "mapped:#error#" );
+				var observed = {};
+
+				var outcome = Effect::runSyncExit( childProgram.fork().flatMap( ( childFiber ) => Effect::sync( () => {
+					childFiber.awaitTermination();
+					observed.owned = childFiber.hasCleanupFailure();
+					return "parent";
+				} ) ) );
+
+				expect( observed.owned ).toBeTrue();
+				expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:mapped:close:cleanup" ] );
+			} );
+
+			it( "marks managed service release failures at ManagedRuntime close", () => {
+				var managedTag = ServiceTag::of( "cleanupOrigin/Managed" );
+				var managed = ManagedRuntime::make( Layer::scoped( managedTag, Effect::acquireRelease(
+					Effect::succeed( "service" ),
+					( resource ) => Effect::fail( "service-release" )
+				) ) );
+				expect( managed.runSync( Effect::service( managedTag ) ) ).toBe( "service" );
+
+				var closeExit = managed.close();
+
+				expect( describeReasons( closeExit.cause() ) ).toBe( [ "Fail:service-release:cleanup" ] );
+			} );
+
+			it( "marks partial-build release failures after a failed ManagedRuntime build", () => {
+				var managed = ManagedRuntime::make( Layer::merge( [
+					Layer::scoped( ServiceTag::of( "cleanupOrigin/First" ), Effect::acquireRelease(
+						Effect::succeed( "first" ),
+						( resource ) => Effect::fail( "first-release" )
+					) ),
+					Layer::effect( ServiceTag::of( "cleanupOrigin/Second" ), Effect::fail( "build" ) )
+				] ) );
+				try {
+					var outcome = managed.runSyncExit( Effect::succeed( "unused" ) );
+
+					expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:build:primary", "Fail:first-release:cleanup" ] );
+				} finally {
+					managed.close();
+				}
+			} );
+
+			it( "marks Stream cursor close failures after consumption and before recovery", () => {
+				var consumed = Effect::runSyncExit( Stream::fromArray( [ 1, 2 ] ).ensuring( Effect::fail( "close" ) ).runCollect() );
+				var recovered = Effect::runSyncExit( Stream::fail( "pull" ).ensuring( Effect::fail( "close" ) )
+					.catchAll( ( error ) => Stream::succeed( "replacement" ) )
+					.runCollect() );
+
+				expect( describeReasons( consumed.cause() ) ).toBe( [ "Fail:close:cleanup" ] );
+				expect( describeReasons( recovered.cause() ) ).toBe( [ "Fail:pull:primary", "Fail:close:cleanup" ] );
+			} );
+
+		} );
+	}
+
+	/**
+	 * Runs an operator with a winner that completes only after a loser has registered failing cleanup.
+	 */
+	private any function runWithLoser( required function operator ) {
+		var ready = Deferred::make();
+		var loser = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
+			.ensuring( Effect::fail( "loser-release" ) );
+		return Effect::runSyncExit( arguments.operator( ready.await(), loser ) );
+	}
+
+	/**
+	 * Renders each leaf as kind, value, and origin so assertions read in tree order.
+	 */
+	private array function describeReasons( required any failureCause ) {
+		return arguments.failureCause.reasons().map( ( reason ) => {
+			var leafValue = reason.kind() == "Fail" ? reason.error() : reason.kind() == "Die" ? "defect" : "interrupt";
+			return reason.kind() & ":" & leafValue & ":" & ( reason.isCleanup() ? "cleanup" : "primary" );
+		} );
+	}
+
+}

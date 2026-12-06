@@ -1,0 +1,193 @@
+import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.context.Context;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Runtime-private state behind one `cached()` execution: one memo entry per run.
+ *
+ * Runs are identified by their root Scope, so the memo executes the source once
+ * per run that uses it and no two runs share an outcome. Within a run, the first
+ * caller elects one shared execution, forked into the Scope current when
+ * `cached()` executed (or into the run's root Scope when used from another run or
+ * after that Scope stopped admitting). Callers wait on a dependent view, so an
+ * interrupted caller never cancels the shared execution. An execution its owning
+ * Scope interrupts is not memoized: current callers start a new one, or execute
+ * unshared once the run itself stops admitting work.
+ */
+class {
+
+	variables.source = null;
+	variables.ownerScope = null;
+	variables.runs = new java.util.IdentityHashMap();
+	variables.lock = new java.util.concurrent.locks.ReentrantLock();
+
+	/**
+	 * Binds the source to the Scope current when `cached()` executed.
+	 *
+	 * @source Effect to execute at most once per run.
+	 * @ownerScope Scope owning the shared execution in the run that executed `cached()`.
+	 */
+	RunMemo function init( required Effect source, required any ownerScope ) {
+		variables.source = arguments.source;
+		variables.ownerScope = arguments.ownerScope;
+		return this;
+	}
+
+	/**
+	 * Describes reading this run's memoized outcome, electing its shared execution on first use.
+	 */
+	Effect function memoized() {
+		return Effect::scope().flatMap( ( callerScope ) => awaitRun( callerScope.runRoot() ) );
+	}
+
+	/**
+	 * Describes joining, or electing, the shared execution of one run.
+	 *
+	 * @runRoot Root Scope identifying the caller's run.
+	 */
+	private Effect function awaitRun( required any runRoot ) {
+		var callerRun = arguments.runRoot;
+		return Effect::suspend( () => {
+			var entry = entryFor( callerRun );
+			if ( isNull( entry ) ) {
+				// The run no longer admits work, so nothing could own a shared execution.
+				return variables.source;
+			}
+			var election = entry.claimed.get() ? Effect::succeed( null ) : elect( callerRun, entry );
+			return election.flatMap( () => entry.claimed.get()
+				? Effect::fromBoxFuture( () => entry.outcome.then( ( published ) => published ) )
+					.flatMap( ( published ) => published.memoized ? Effect::fromExit( published.exit ) : awaitRun( callerRun ) )
+				// The owner rejected the fork before anyone claimed: retry with a fresh owner.
+				: Effect::sync( () => forget( callerRun, entry ) ).flatMap( () => awaitRun( callerRun ) )
+			);
+		} );
+	}
+
+	/**
+	 * Describes forking the shared execution, claiming it atomically with admission into its owner.
+	 * A caller that loses the claim starts only an empty child; a rejected fork claims nothing.
+	 *
+	 * @runRoot Root Scope identifying the run.
+	 */
+	private Effect function elect( required any runRoot, required struct entry ) {
+		var memoRun = arguments.runRoot;
+		var memoEntry = arguments.entry;
+		var won = new AtomicBoolean( false );
+		var sharedRun = Effect::suspend( () => won.get()
+			? variables.source.exit().flatMap( ( outcome ) => Effect::sync( () => {
+				publish( memoRun, memoEntry, outcome, !interruptedByOwner( memoEntry, outcome ) );
+			} ) )
+			: Effect::succeed( null )
+		);
+		return Effect::forkInScopeInstruction( sharedRun, memoEntry.owner, true, ( startChild ) => {
+			if ( !memoEntry.claimed.compareAndSet( false, true ) ) {
+				return startChild();
+			}
+			won.set( true );
+			var runFiber = startChild();
+			// Interruption before or during the run still releases current callers, without memoizing.
+			runFiber.terminationFuture().then( ( terminalExit ) => {
+				publish( memoRun, memoEntry, terminalExit, false );
+				return null;
+			} );
+			return runFiber;
+		} );
+	}
+
+	/**
+	 * Whether an interrupted source outcome came from its owning Scope closing. A Scope stops admitting
+	 * before it interrupts its children, so the owner is no longer admitting by the time this outcome
+	 * is published. Such an outcome is not the source's own result and must not be replayed; a source
+	 * that interrupts itself while its owner still admits work is memoized like any other outcome.
+	 *
+	 * @entry Memo entry whose owner ran the execution.
+	 * @outcome Exit of the source.
+	 */
+	private boolean function interruptedByOwner( required struct entry, required any outcome ) {
+		return arguments.outcome.isFailure()
+			&& arguments.outcome.cause().isInterrupted()
+			&& !arguments.entry.owner.isAdmitting();
+	}
+
+	/**
+	 * Completes an entry once; an unmemoized outcome also removes the entry so later callers execute again.
+	 *
+	 * @runRoot Root Scope identifying the run.
+	 * @memoized Whether the Exit is the source's outcome, replayed to every later caller in the run.
+	 */
+	private void function publish( required any runRoot, required struct entry, required any outcome, required boolean memoized ) {
+		if ( arguments.entry.outcome.complete( { exit: arguments.outcome, memoized: arguments.memoized } ) && !arguments.memoized ) {
+			forget( arguments.runRoot, arguments.entry );
+		}
+	}
+
+	/**
+	 * Returns the run's entry, creating one owned by an admitting Scope; null when the run admits no work.
+	 * The run's root Scope removes the entry when it closes.
+	 *
+	 * @runRoot Root Scope identifying the run.
+	 */
+	private any function entryFor( required any runRoot ) {
+		var memoRun = arguments.runRoot;
+		variables.lock.lock();
+		try {
+			var entry = variables.runs.get( memoRun );
+			if ( !isNull( entry ) ) {
+				return entry;
+			}
+			var owner = memoRun === variables.ownerScope.runRoot() && variables.ownerScope.isAdmitting()
+				? variables.ownerScope
+				: memoRun;
+			if ( !owner.isAdmitting() ) {
+				return null;
+			}
+			try {
+				memoRun.addFinalizer( () => Effect::sync( () => forgetRun( memoRun ) ), Context::empty() );
+			} catch ( bxeffect.ScopeClosedException closed ) {
+				return null;
+			}
+			entry = {
+				id : createUUID(),
+				owner : owner,
+				claimed : new AtomicBoolean( false ),
+				outcome : futureNew()
+			};
+			variables.runs.put( memoRun, entry );
+			return entry;
+		} finally {
+			variables.lock.unlock();
+		}
+	}
+
+	/**
+	 * Removes one entry if it is still the run's current entry.
+	 *
+	 * @runRoot Root Scope identifying the run.
+	 */
+	private void function forget( required any runRoot, required struct entry ) {
+		variables.lock.lock();
+		try {
+			var current = variables.runs.get( arguments.runRoot );
+			if ( !isNull( current ) && current.id == arguments.entry.id ) {
+				variables.runs.remove( arguments.runRoot );
+			}
+		} finally {
+			variables.lock.unlock();
+		}
+	}
+
+	/**
+	 * Drops whatever the closing run left in the memo.
+	 *
+	 * @runRoot Root Scope of the closing run.
+	 */
+	private void function forgetRun( required any runRoot ) {
+		variables.lock.lock();
+		try {
+			variables.runs.remove( arguments.runRoot );
+		} finally {
+			variables.lock.unlock();
+		}
+	}
+
+}

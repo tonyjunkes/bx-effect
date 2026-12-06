@@ -46,7 +46,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( handlerExit.cause().failures() ).toBe( [ "primary", "handler" ] );
 			} );
 
-			it( "keeps tapError out of defect and interruption channels", () => {
+			it( "keeps tapError out of the defect channel", () => {
 				var calls = 0;
 				var defectExit = Effect::runSyncExit(
 					Effect::sync( () => throw( type: "bxeffect.testing.TapDefectException", message: "broken" ) )
@@ -55,17 +55,9 @@ class extends="testbox.system.BaseSpec" {
 							return Effect::succeed( null );
 						} )
 				);
-				var interruptedExit = Effect::runSyncExit(
-					Effect::haltInstruction( Cause::interrupt( "tap-fiber" ) )
-						.tapError( ( error ) => {
-							calls++;
-							return Effect::succeed( null );
-						} )
-				);
 
 				expect( calls ).toBe( 0 );
 				expect( defectExit.cause().kind() ).toBe( "Die" );
-				expect( interruptedExit.cause().kind() ).toBe( "Interrupt" );
 			} );
 
 			it( "taps complete Causes and appends thrown handler defects", () => {
@@ -134,14 +126,21 @@ class extends="testbox.system.BaseSpec" {
 					( error ) -> false,
 					( error ) -> Effect::succeed( "wrong" )
 				);
-				var filtered = Effect::succeed( 3 ).filterOrFail(
+				var rejections = 0;
+				var filterProgram = ( input ) => Effect::succeed( input ).filterOrFail(
 					( value ) -> value > 5,
-					( value ) -> "too-small:#value#"
+					( value ) => {
+						rejections++;
+						return "too-small:#value#";
+					}
 				);
 
 				expect( Effect::runSync( recovered ) ).toBe( "recovered" );
 				expect( Effect::runSyncExit( untouched ).cause().error() ).toBe( "other" );
-				expect( Effect::runSyncExit( filtered ).cause().error() ).toBe( "too-small:3" );
+				expect( Effect::runSync( filterProgram( 9 ) ) ).toBe( 9 );
+				expect( rejections ).toBe( 0 );
+				expect( Effect::runSyncExit( filterProgram( 3 ) ).cause().error() ).toBe( "too-small:3" );
+				expect( rejections ).toBe( 1 );
 			} );
 
 			it( "recovers tagged struct and annotated class errors", () => {

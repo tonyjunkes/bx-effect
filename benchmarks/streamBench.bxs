@@ -1,4 +1,3 @@
-<bx:script>
 import models.effect.Effect@bxeffect;
 import models.effect.Queue@bxeffect;
 import models.effect.Stream@bxeffect;
@@ -96,4 +95,3 @@ if (
 writeOutput(
 	"executor=#BenchmarkSupport::executor()# selectiveMapperCalls=#selectiveMeasurement.value.mapperCalls# selectiveMedianMs=#selectiveMeasurement.medianMs# mappedValues=100000 mapMedianMs=#mapMeasurement.medianMs# repeatedPulls=#pullCount# pullMedianMs=#pullMeasurement.medianMs# queueValues=#queueValues# queueMedianMs=#queueMeasurement.medianMs# interruptMedianMs=#interruptMeasurement.medianMs# concatCount=#concatCount# concatMinMs=#concatMeasurement.minimumMs# concatMedianMs=#concatMeasurement.medianMs# retainedBytes=#retainedBytes# samples=#mapMeasurement.sampleCount#"
 );
-</bx:script>

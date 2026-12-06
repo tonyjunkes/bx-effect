@@ -72,8 +72,6 @@ class {
 
 	/**
 	 * Serializes event data without letting serialization failure escape.
-	 *
-	 * @details Event-specific diagnostic fields; defaults to an empty struct.
 	 */
 	private string function renderDetails( required struct details ) {
 		try {
@@ -85,8 +83,6 @@ class {
 
 	/**
 	 * Validates and lowercases a configured logger level.
-	 *
-	 * @level Logger level to validate or translate.
 	 */
 	private string function normalizeLevel( required any level ) {
 		var requested = lCase( arguments.level.toString() );
@@ -101,8 +97,6 @@ class {
 
 	/**
 	 * Maps logger method names to native writeLog level names.
-	 *
-	 * @level Logger level to validate or translate.
 	 */
 	private string function writeLogLevel( required string level ) {
 		switch ( arguments.level ) {

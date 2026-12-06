@@ -1,0 +1,97 @@
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import models.effect.Cause@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import models.effect.testing.TestClock@bxeffect;
+import tests.resources.AsyncTestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "onInterrupt", () => {
+			it( "is lazy and runs cleanup only after the program is interrupted", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var events = [];
+				var program = Effect::sleep( 1000 ).onInterrupt( Effect::sync( () => events.append( "interrupted" ) ) );
+				expect( events ).toBe( [] );
+				var fiber = runtime.runFork( program );
+				AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+				expect( events ).toBe( [] );
+				fiber.interrupt();
+				var outcome = AsyncTestSupport::awaitTermination( fiber, 3000 );
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.cause().isInterrupted() ).toBeTrue();
+				expect( events ).toBe( [ "interrupted" ] );
+			} );
+
+			it( "runs cleanup for a composite Cause containing an interruption", () => {
+				var events = [];
+				var composite = Cause::sequential( Cause::fail( "expected" ), Cause::interrupt( "fiber-a" ) );
+				var outcome = Effect::runSyncExit(
+					Effect::failCause( composite ).onInterrupt( Effect::sync( () => events.append( "interrupted" ) ) )
+				);
+				expect( events ).toBe( [ "interrupted" ] );
+				expect( outcome.cause().isInterrupted() ).toBeTrue();
+			} );
+
+			it( "does not run cleanup on success, expected failure or defect and leaves outcomes unchanged", () => {
+				var events = [];
+				var cleanup = Effect::sync( () => events.append( "interrupted" ) );
+				expect( Effect::runSync( Effect::succeed( 7 ).onInterrupt( cleanup ) ) ).toBe( 7 );
+				var failed = Effect::runSyncExit( Effect::fail( "expected" ).onInterrupt( cleanup ) );
+				expect( failed.cause().kind() ).toBe( "Fail" );
+				expect( failed.cause().error() ).toBe( "expected" );
+				var defect = Effect::runSyncExit( Effect::die( "boom" ).onInterrupt( cleanup ) );
+				expect( defect.cause().kind() ).toBe( "Die" );
+				expect( events ).toBe( [] );
+			} );
+
+			it( "retains a failed cleanup after the interruption and records it on the Fiber", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var program = Effect::sleep( 1000 ).onInterrupt(
+					Effect::sync( () => throw( type: "bxeffect.testing.TestCleanupException", message: "cleanup failed" ) )
+				);
+				var fiber = runtime.runFork( program );
+				AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+				fiber.interrupt();
+				var outcome = AsyncTestSupport::awaitTermination( fiber, 3000 );
+				expect( outcome.cause().kind() ).toBe( "Sequential" );
+				expect( outcome.cause().left().isInterrupted() ).toBeTrue();
+				expect( outcome.cause().left().isCleanup() ).toBeFalse();
+				expect( outcome.cause().right().isCleanup() ).toBeTrue();
+				expect( outcome.cause().right().defect().message ).toBe( "cleanup failed" );
+				expect( fiber.hasCleanupFailure() ).toBeTrue();
+			} );
+		} );
+
+		describe( "serviceOption", () => {
+			it( "looks up the service when it runs and reads an absent binding as empty, not a defect", () => {
+				var tag = ServiceTag::of( "test/Optional" );
+				var program = Effect::serviceOption( tag );
+				expect( Effect::runSync( program ).isPresent() ).toBeFalse();
+				expect( Effect::runSync( program.provideService( tag, "late" ) ).get() ).toBe( "late" );
+				expect( Effect::runSyncExit( Effect::service( tag ) ).cause().kind() ).toBe( "Die" );
+			} );
+
+			it( "returns a present Attempt holding the provided service", () => {
+				var tag = ServiceTag::of( "test/Optional" );
+				var result = Effect::runSync( Effect::serviceOption( tag ).provideService( tag, "service" ) );
+				expect( result.isPresent() ).toBeTrue();
+				expect( result.get() ).toBe( "service" );
+			} );
+
+			it( "lets code degrade when a service is absent and restores Context afterward", () => {
+				var tag = ServiceTag::of( "test/Optional" );
+				var describeProgram = Effect::serviceOption( tag ).map( ( found ) => found.isPresent() ? found.get() : "fallback" );
+				var program = describeProgram.provideService( tag, "inner" ).flatMap( ( inner ) =>
+					describeProgram.map( ( outer ) => [ inner, outer ] )
+				);
+				expect( Effect::runSync( program ) ).toBe( [ "inner", "fallback" ] );
+				expect( Effect::runSync( program.provideService( tag, "outer" ) ) ).toBe( [ "inner", "outer" ] );
+			} );
+		} );
+	}
+
+}
