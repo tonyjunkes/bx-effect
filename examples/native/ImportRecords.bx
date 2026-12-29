@@ -1,0 +1,40 @@
+import examples.native.SaveRecords;
+import models.effect.Effect@bxeffect;
+import models.effect.Result@bxeffect;
+import models.effect.Schedule@bxeffect;
+import models.effect.Stream@bxeffect;
+
+/** Imports one positive lookup ID per line and saves the IDs returned by the service. */
+class {
+	/**
+	 * @lines Text source such as ReadLines::from( path ).
+	 * @datasourceName Native datasource with a records table.
+	 * @fetchRecord Returns an Effect yielding a record with an integer id.
+	 * @reportInvalid Returns an Effect recording an InvalidRow with its one-based rowNumber.
+	 * @concurrency Maximum number of outstanding reads.
+	 * @batchSize Maximum number of records in each native transaction.
+	 */
+	static Effect function from(
+		required Stream lines, required string datasourceName,
+		required function fetchRecord, required function reportInvalid,
+		numeric concurrency = 4, numeric batchSize = 100
+	) {
+		var lookup = arguments.fetchRecord;
+		var report = arguments.reportInvalid;
+		var database = arguments.datasourceName;
+		var readPolicy = Schedule::spaced( 250 ).and( Schedule::recurs( 2 ) )
+			.whileInput( error => error._tag == "HttpTransportError" );
+		return arguments.lines
+			.scan( { number: 0 }, ( previous, line ) => { number: previous.number + 1, text: trim( line ) } )
+			.drop( 1 )
+			.map( row => isValid( "integer", row.text ) && row.text > 0
+				? Result::success( val( row.text ) )
+				: Result::failure( { _tag: "InvalidRow", rowNumber: row.number } ) )
+			.tap( row => row.isFailure() ? report( row.error() ) : Effect::succeed( null ) )
+			.filter( row => row.isSuccess() )
+			.mapEffect( row => lookup( row.value() ).retry( readPolicy ), { concurrency: arguments.concurrency } )
+			.map( record => record.id )
+			.grouped( arguments.batchSize )
+			.runForEach( batch => SaveRecords::write( database, batch ) );
+	}
+}

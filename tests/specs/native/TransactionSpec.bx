@@ -24,14 +24,14 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "writes lazily and commits a complete native transaction", () => {
-				var program = SaveRecords::write( variables.database.name(), 1, 2 );
+				var program = SaveRecords::write( variables.database.name(), [ 1, 2 ] );
 				expect( variables.database.count() ).toBe( 0 );
 				expect( Effect::runSync( program ) ).toBe( 2 );
 				expect( variables.database.count() ).toBe( 2 );
 			} );
 
 			it( "rolls back the first write before mapping a database exception", () => {
-				var outcome = Effect::runSyncExit( SaveRecords::write( variables.database.name(), 1, 1 ) );
+				var outcome = Effect::runSyncExit( SaveRecords::write( variables.database.name(), [ 1, 1 ] ) );
 				expect( outcome.cause().kind() ).toBe( "Fail" );
 				expect( outcome.cause().error()._tag ).toBe( "DatabaseError" );
 				expect( variables.database.count() ).toBe( 0 );

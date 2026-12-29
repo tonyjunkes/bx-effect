@@ -1,18 +1,19 @@
 import models.effect.Effect@bxeffect;
 
-/** ColdBox handles transport; the injected action returns complete Effect outcomes. */
+/** ColdBox handles transport and runs each greeting once through the application runtime. */
 class {
 	property name="greetingAction" inject="GreetingAction";
+	property name="runtime" inject="BXEffectRuntime";
 
 	/**
 	 * Maps an expected input failure to 400 and a successful greeting to 200.
 	 * Any other outcome, such as a defect, throws to the ColdBox error handler.
 	 */
 	void function index( required any event, required struct rc, required struct prc ) {
-		var outcome = variables.greetingAction.run( arguments.event.getValue( "name", "Ada" ) );
-		var response = Effect::runSync( Effect::fromExit( outcome )
+		var program = variables.greetingAction.program( arguments.event.getValue( "name", "Ada" ) )
 			.map( greeting => { status: 200, body: { greeting: greeting } } )
-			.catchTag( "InvalidName", error => Effect::succeed( { status: 400, body: error } ) ) );
+			.catchTag( "InvalidName", error => Effect::succeed( { status: 400, body: error } ) );
+		var response = variables.runtime.runSync( program );
 		arguments.event.noRender();
 		bx:header statusCode=response.status;
 		bx:content type="application/json";
