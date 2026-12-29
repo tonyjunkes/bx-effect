@@ -1,3 +1,4 @@
+import models.effect.Cause@bxeffect;
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
 import models.effect.Stream@bxeffect;
@@ -174,6 +175,41 @@ class extends="testbox.system.BaseSpec" {
 				expect( pending.isCancelled() ).toBeTrue();
 			} );
 
+			it( "keeps the source failure when a mapper finishes inside native cancellation", () => {
+				var suspended = new CountDownLatch( 1 );
+				var cancelling = new CountDownLatch( 1 );
+				var worker = new AtomicReference();
+				var pending = futureNew();
+				var runtime = new EffectRuntime( { executor: "io-tasks", observer: ( eventName, details ) => {
+					if ( eventName == "effect:suspended" ) {
+						worker.set( java.lang.Thread::currentThread() );
+						suspended.countDown();
+						awaitGate( cancelling );
+					}
+				} } );
+				// Hold the producer inside cancel until the mapper has published its Exit.
+				var finished = pending.handle( ( value, error ) => {
+					cancelling.countDown();
+					worker.get().join( 3000 );
+					return !worker.get().isAlive();
+				} );
+				var source = Stream::fromArray( [ 1 ] ).concat( Stream::fromEffect(
+					Effect::sync( () => awaitGate( suspended ) ).andThen( Effect::fail( "source" ) ) ) );
+				var fiber = runtime.runFork( source.mapEffect( value => Effect::fromBoxFuture( () => pending )
+					.ensuring( Effect::fail( "release" ) ), { concurrency: 2 } ).runCollect() );
+				try {
+					var outcome = AsyncTestSupport::awaitTermination( fiber, 10000 );
+					expect( pending.isCancelled() ).toBeTrue();
+					expect( finished.get( 3, TimeUnit::SECONDS ) ).toBeTrue();
+					expect( outcome.cause().reasons().map( reason => reason.kind() ) ).toBe( [ "Fail", "Fail" ] );
+					expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+						.toBe( [ "source:false", "release:true" ] );
+				} finally {
+					cancelling.countDown();
+					stopFiber( fiber );
+				}
+			} );
+
 			it( "awaits failed mapper cleanup before source close and outer consumer recovery", () => {
 				var entered = new CountDownLatch( 3 );
 				var cleanupEntered = new CountDownLatch( 2 );
@@ -241,67 +277,48 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "retains mapper cleanup once when upstream fails before queued delivery", () => {
-				var consumerEntered = new CountDownLatch( 1 );
-				var mapperDone = new CountDownLatch( 1 );
-				var producerDone = new CountDownLatch( 1 );
-				var runtime = new EffectRuntime( { observer: ( eventName, details ) => {
-					if ( eventName == "fiber:completed" && details.exit.isFailure() ) {
-						var failures = details.exit.cause().failures();
-						if ( arrayFind( failures, "source" ) > 0 ) { producerDone.countDown(); }
-						else if ( arrayFind( failures, "mapped" ) > 0 ) { mapperDone.countDown(); }
-					}
-				} } );
-				var source = Stream::fromArray( [ 1, 2 ] ).concat( Stream::fromEffect(
-					Effect::sync( () => awaitGate( mapperDone ) ).flatMap( () => Effect::fail( "source" ) ) ) );
-				var program = source.mapEffect( value => value == 1
-					? Effect::succeed( value )
-					: Effect::sync( () => awaitGate( consumerEntered ) ).flatMap( () => Effect::fail( "mapped" ) )
-						.ensuring( Effect::fail( "release" ) ), { concurrency: 3 }
-				).runForEach( value => Effect::sync( () => {
-					consumerEntered.countDown();
-					awaitGate( producerDone );
-				} ) );
-				var fiber = runtime.runFork( program );
-				try {
-					var outcome = AsyncTestSupport::awaitTermination( fiber, 10000 );
-					expect( outcome.cause().failures() ).toBe( [ "mapped", "release" ] );
-					expect( outcome.cause().reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
-						.toBe( [ "mapped:false", "release:true" ] );
-				} finally {
-					consumerEntered.countDown();
-					mapperDone.countDown();
-					producerDone.countDown();
-					stopFiber( fiber );
-				}
+				var failureCause = queuedMapperFailure( Effect::fail( "mapped" ) );
+				expect( failureCause.failures() ).toBe( [ "mapped", "release" ] );
+				expect( failureCause.reasons().map( reason => reason.error() & ":" & reason.isCleanup() ) )
+					.toBe( [ "mapped:false", "release:true" ] );
+			} );
+
+			it( "keeps an interruption already present in a failed mapper's Cause during source shutdown", () => {
+				var mixed = Cause::parallel( Cause::fail( "mapped" ), Cause::interrupt( "other" ) );
+				var failureCause = queuedMapperFailure( Effect::failCause( mixed ) );
+				expect( failureCause.left() ).toBeSameInstanceAs( mixed );
+				expect( failureCause.right().error() ).toBe( "release" );
+				expect( failureCause.right().isCleanup() ).toBeTrue();
 			} );
 
 			it( "keeps pull-acquired resources alive until mapper cleanup on every exit", () => {
 				for ( var mode in [ "sourceFailure", "earlyStop", "interrupt" ] ) {
 					var mapperEntered = new CountDownLatch( 2 );
 					var mapperReleased = new CountDownLatch( 2 );
-					var mapperIndex = new AtomicInteger();
+					var secondStarted = new CountDownLatch( 1 );
 					var sourceReleased = new AtomicInteger();
 					var events = new java.util.concurrent.CopyOnWriteArrayList();
 					var pending = [ futureNew(), futureNew() ];
-					var source = Stream::fromEffect( Effect::acquireRelease( Effect::succeed( "resource" ), resource =>
+					var source = Stream::fromEffect( Effect::acquireRelease( Effect::succeed( pending ), resource =>
 						Effect::sync( () => {
 							if ( !mapperReleased.await( 1, TimeUnit::SECONDS ) ) {
 								throw( type: "bxeffect.testing.ReleaseOrderException", message: "Source released before mapper cleanup" );
 							}
 							sourceReleased.incrementAndGet();
 							events.add( "source" );
-						} ) ) ).flatMap( resource => Stream::fromArray( [ resource, resource ] ) );
+						} ) ) ).flatMap( resource => Stream::fromArray( resource ) );
 					if ( mode == "sourceFailure" ) {
 						source = source.concat( Stream::fromEffect( Effect::sync( () => awaitGate( mapperEntered ) )
 							.flatMap( () => Effect::fail( "source" ) ) ) );
 					}
-					var mapped = source.mapEffect( resource => {
-						var index = mapperIndex.incrementAndGet();
-						return Effect::fromBoxFuture( () => {
-							mapperEntered.countDown();
-							return pending[ index ];
-						} ).ensuring( Effect::sync( () => { events.add( "mapper" ); mapperReleased.countDown(); } ) );
-					}, { concurrency: 3 } );
+					var mapped = source.mapEffect( resource => Effect::fromBoxFuture( () => {
+						// take(1) needs the first input even when the second mapper starts first.
+						if ( resource === pending[ 1 ] ) { awaitGate( secondStarted ); }
+						if ( resource === pending[ 2 ] ) { secondStarted.countDown(); }
+						mapperEntered.countDown();
+						return resource;
+					} ).ensuring( Effect::sync( () => { events.add( "mapper" ); mapperReleased.countDown(); } ) ),
+					{ concurrency: 3 } );
 					var fiber = Effect::runFork( ( mode == "earlyStop" ? mapped.take( 1 ) : mapped ).runDrain() );
 					try {
 						awaitGate( mapperEntered );
@@ -347,6 +364,52 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 		} );
+	}
+
+	/** Lets the source fail while the mapper is reporting its terminal Cause and the consumer is busy. */
+	private any function queuedMapperFailure( required any mapperFailure ) {
+		var consumerEntered = new CountDownLatch( 1 );
+		var mapperDone = new CountDownLatch( 1 );
+		var siblingEntered = new CountDownLatch( 1 );
+		var sibling = futureNew();
+		var producerDone = new CountDownLatch( 1 );
+		var runtime = new EffectRuntime( { observer: ( eventName, details ) => {
+			if ( ( eventName == "fiber:completed" || eventName == "fiber:interrupted" ) && details.exit.isFailure() ) {
+				var failures = details.exit.cause().failures();
+				if ( arrayFind( failures, "source" ) > 0 ) { producerDone.countDown(); }
+				else if ( arrayFind( failures, "mapped" ) > 0 ) {
+					mapperDone.countDown();
+					// Keep this terminal mapper in its observer until source
+					// shutdown reaches the next mapper in admission order.
+					AsyncTestSupport::awaitCondition( () => sibling.isCancelled(), 5000 );
+				}
+			}
+		} } );
+		var source = Stream::fromArray( [ 1, 2, 3 ] ).concat( Stream::fromEffect(
+			Effect::sync( () => { awaitGate( mapperDone ); awaitGate( siblingEntered ); } )
+				.andThen( Effect::fail( "source" ) ) ) );
+		var program = source.mapEffect( value => {
+			if ( value == 1 ) { return Effect::succeed( value ); }
+			if ( value == 3 ) { return Effect::fromBoxFuture( () => { siblingEntered.countDown(); return sibling; } ); }
+			return Effect::sync( () => awaitGate( consumerEntered ) ).andThen( mapperFailure )
+				.ensuring( Effect::fail( "release" ) );
+		}, { concurrency: 4 } ).runForEach( value => Effect::sync( () => {
+			consumerEntered.countDown();
+			awaitGate( producerDone );
+		} ) );
+		var fiber = runtime.runFork( program );
+		try {
+			var outcome = AsyncTestSupport::awaitTermination( fiber, 10000 );
+			expect( sibling.isCancelled() ).toBeTrue();
+			return outcome.cause();
+		} finally {
+			consumerEntered.countDown();
+			mapperDone.countDown();
+			siblingEntered.countDown();
+			sibling.cancel( true );
+			producerDone.countDown();
+			stopFiber( fiber );
+		}
 	}
 
 	private any function runProgram( required any program ) {
