@@ -523,6 +523,30 @@ class {
 		return resumeSchedule( current, successFrame, continuations, arguments.controlState );
 	}
 
+	/** Budgeted decisions carry a millisecond delay after all modifiers have run. */
+	private boolean function canSchedule( required struct decision ) {
+		return decision.continue && ( isNull( decision.deadline )
+			|| variables.clock.now() + decision.delay < decision.deadline );
+	}
+
+	/** Keep the completed attempt only when a late wake can still rule out the next start. */
+	private struct function scheduleWait(
+		required struct frame,
+		required struct current,
+		required struct decision,
+		required any continuations
+	) {
+		var resume = { kind : "ScheduleResume", frame : frame };
+		if ( !isNull( decision.deadline ) ) {
+			resume.deadline = decision.deadline;
+			resume.previous = current;
+		}
+		frame.recurrence++;
+		frame.scheduledAt = decision.nextScheduledAt;
+		continuations.addLast( resume );
+		return { kind : "Sleep", duration : decision.delay, unit : decision.unit };
+	}
+
 	/**
 	 * Advances repeat decisions and resumes the scheduled Effect after a delay.
 	 */
@@ -535,19 +559,19 @@ class {
 		if ( successFrame.kind == "Retry" ) {
 			return current;
 		}
-		if ( successFrame.kind == "RetryResume" || successFrame.kind == "RepeatResume" ) {
-			continuations.addLast( {
-				kind : successFrame.kind == "RetryResume" ? "Retry" : "Repeat",
-				effect : successFrame.effect,
-				schedule : successFrame.schedule,
-				recurrence : successFrame.recurrence,
-				startedAt : successFrame.startedAt,
-				scheduledAt : isNull( successFrame.scheduledAt )
-					? variables.clock.now()
-					: successFrame.scheduledAt
-			} );
-			current = successFrame.effect.instructionNode();
-			return current;
+		if ( successFrame.kind == "ScheduleResume" ) {
+			var frame = successFrame.frame;
+			if ( !isNull( successFrame.deadline ) || isNull( frame.scheduledAt ) ) {
+				var wokeAt = variables.clock.now();
+				if ( !isNull( successFrame.deadline ) && wokeAt >= successFrame.deadline ) {
+					return successFrame.previous;
+				}
+				if ( isNull( frame.scheduledAt ) ) {
+					frame.scheduledAt = wokeAt;
+				}
+			}
+			continuations.addLast( frame );
+			return frame.effect.instructionNode();
 		}
 		if ( successFrame.kind == "Repeat" ) {
 			try {
@@ -558,20 +582,8 @@ class {
 					variables.clock.now(),
 					successFrame.startedAt
 				);
-				if ( repeatDecision.continue ) {
-					continuations.addLast( {
-						kind : "RepeatResume",
-						effect : successFrame.effect,
-						schedule : successFrame.schedule,
-						recurrence : successFrame.recurrence + 1,
-						startedAt : successFrame.startedAt,
-						scheduledAt : repeatDecision.nextScheduledAt
-					} );
-					current = {
-						kind : "Sleep",
-						duration : repeatDecision.delay,
-						unit : repeatDecision.unit
-					};
+				if ( canSchedule( repeatDecision ) ) {
+					return scheduleWait( successFrame, current, repeatDecision, continuations );
 				}
 			} catch ( any error ) {
 				current = interruptionOrDefectInstruction( error, arguments.controlState );
@@ -671,7 +683,7 @@ class {
 						variables.clock.now(),
 						failureFrame.startedAt
 					);
-					if ( retryDecision.continue ) {
+					if ( canSchedule( retryDecision ) ) {
 						if ( !isNull( state.diagnostics ) ) {
 							state.diagnostics.emit( "retry:scheduled", {
 								recurrence : failureFrame.recurrence,
@@ -679,19 +691,7 @@ class {
 								unit : retryDecision.unit
 							} );
 						}
-						continuations.addLast( {
-							kind : "RetryResume",
-							effect : failureFrame.effect,
-							schedule : failureFrame.schedule,
-							recurrence : failureFrame.recurrence + 1,
-							startedAt : failureFrame.startedAt,
-							scheduledAt : retryDecision.nextScheduledAt
-						} );
-						current = {
-							kind : "Sleep",
-							duration : retryDecision.delay,
-							unit : retryDecision.unit
-						};
+						current = scheduleWait( failureFrame, current, retryDecision, continuations );
 						recovered = true;
 						break;
 					}
