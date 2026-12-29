@@ -651,6 +651,19 @@ class {
 	}
 
 	/**
+	 * Runs an independent Effect only after success and returns its outcome.
+	 *
+	 * @nextEffect Description to run after discarding this Effect's success value.
+	 */
+	Effect function andThen( required Effect nextEffect ) {
+		return new Effect( {
+			kind : "AndThen",
+			effect : this,
+			nextEffect : arguments.nextEffect
+		} );
+	}
+
+	/**
 	 * Runs an effectful observer after success and retains the original value if observation
 	 * succeeds.
 	 *

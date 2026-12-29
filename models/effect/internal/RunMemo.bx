@@ -1,5 +1,6 @@
 import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.context.Context;
+import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -75,7 +76,7 @@ class {
 		var won = new AtomicBoolean( false );
 		var sharedRun = Effect::suspend( () => won.get()
 			? variables.source.exit().flatMap( ( outcome ) => Effect::sync( () => {
-				publish( memoRun, memoEntry, outcome, !interruptedByOwner( memoEntry, outcome ) );
+				publish( memoRun, memoEntry, outcome );
 			} ) )
 			: Effect::succeed( null )
 		);
@@ -85,9 +86,19 @@ class {
 			}
 			won.set( true );
 			var runFiber = startChild();
-			// Interruption before or during the run still releases current callers, without memoizing.
+			// A child may terminate before publishing, even after running user code.
+			// Replay unexpected defects too. Only owner interruption permits a retry.
 			runFiber.terminationFuture().then( ( terminalExit ) => {
-				publish( memoRun, memoEntry, terminalExit, false );
+				if ( memoEntry.outcome.isDone() ) {
+					return null;
+				}
+				// A fatal throw escaped the interpreter. Keep it exceptional for every waiter.
+				if ( terminalExit.isFailure() && terminalExit.cause().kind() == "Die"
+					&& ThrowablePolicy::isFatal( terminalExit.cause().defect() ) ) {
+					memoEntry.outcome.completeExceptionally( terminalExit.cause().defect() );
+				} else {
+					publish( memoRun, memoEntry, terminalExit );
+				}
 				return null;
 			} );
 			return runFiber;
@@ -113,10 +124,11 @@ class {
 	 * Completes an entry once; an unmemoized outcome also removes the entry so later callers execute again.
 	 *
 	 * @runRoot Root Scope identifying the run.
-	 * @memoized Whether the Exit is the source's outcome, replayed to every later caller in the run.
+	 * @outcome Exit of the source or the shared child's terminal fallback.
 	 */
-	private void function publish( required any runRoot, required struct entry, required any outcome, required boolean memoized ) {
-		if ( arguments.entry.outcome.complete( { exit: arguments.outcome, memoized: arguments.memoized } ) && !arguments.memoized ) {
+	private void function publish( required any runRoot, required struct entry, required any outcome ) {
+		var memoized = !interruptedByOwner( arguments.entry, arguments.outcome );
+		if ( arguments.entry.outcome.complete( { exit: arguments.outcome, memoized: memoized } ) && !memoized ) {
 			forget( arguments.runRoot, arguments.entry );
 		}
 	}
