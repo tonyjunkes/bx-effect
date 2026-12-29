@@ -10,12 +10,14 @@ class {
 	/** A root allocates a run ID. A child inherits it and owns only its Fiber events. */
 	RunDiagnostics function init( required any observer, string fiberId = "", string runId = "", boolean announce = true ) {
 		variables.observer = arguments.observer;
+		variables.objectObserver = isObject( arguments.observer );
 		variables.root = !len( arguments.runId );
 		variables.runId = variables.root ? createUUID() : arguments.runId;
 		variables.fiberId = arguments.fiberId;
+		variables.hasFiber = len( arguments.fiberId ) > 0;
 		variables.startedAt = System.nanoTime();
 		if ( variables.root && arguments.announce ) { emit( "runtime:started" ); }
-		if ( len( variables.fiberId ) ) { emit( "fiber:started" ); }
+		if ( variables.hasFiber ) { emit( "fiber:started" ); }
 		return this;
 	}
 
@@ -36,7 +38,7 @@ class {
 
 	/** Includes cleanup in the total elapsed duration. */
 	void function complete( required any completedExit, boolean boundary = true ) {
-		if ( len( variables.fiberId ) ) {
+		if ( variables.hasFiber ) {
 			var interrupted = arguments.completedExit.isFailure() && arguments.completedExit.cause().isInterrupted();
 			emit( interrupted ? "fiber:interrupted" : "fiber:completed", { exit: arguments.completedExit }, variables.startedAt );
 		}
@@ -51,15 +53,15 @@ class {
 		emit( "runtime:completed", { exit: arguments.completedExit }, variables.startedAt );
 	}
 
-	/** Returns the time after the callback so its own latency is excluded from a subsequent wait. */
-	numeric function emit( required string eventName, struct details = {}, any startedAt = null ) {
+	/** Start cleanup and wait timers after their callbacks so observer latency is excluded. */
+	any function emit( required string eventName, struct details = {}, any startedAt = null ) {
 		arguments.details.runId = variables.runId;
-		if ( len( variables.fiberId ) ) { arguments.details.fiberId = variables.fiberId; }
+		if ( variables.hasFiber ) { arguments.details.fiberId = variables.fiberId; }
 		if ( !isNull( arguments.startedAt ) ) {
-			arguments.details.durationMs = ( System.nanoTime() - arguments.startedAt ) / 1000000;
+			arguments.details.durationMs = ( System.nanoTime() - arguments.startedAt ) * 0.000001;
 		}
 		try {
-			if ( isObject( variables.observer ) && structKeyExists( variables.observer, "onEvent" ) ) {
+			if ( variables.objectObserver && structKeyExists( variables.observer, "onEvent" ) ) {
 				variables.observer.onEvent( arguments.eventName, arguments.details );
 			} else {
 				variables.observer( arguments.eventName, arguments.details );
@@ -67,7 +69,9 @@ class {
 		} catch ( any observerError ) {
 			ThrowablePolicy::rethrowIfFatal( observerError );
 		}
-		return System.nanoTime();
+		if ( arguments.eventName == "scope:closing" || arguments.eventName == "effect:suspended" ) {
+			return System.nanoTime();
+		}
 	}
 
 }
