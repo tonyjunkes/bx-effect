@@ -8,6 +8,7 @@ import bxModules.bxEffect.models.effect.context.Context;
 import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.FiberControl;
 import bxModules.bxEffect.models.effect.internal.LayerMemo;
+import bxModules.bxEffect.models.effect.internal.RunDiagnostics;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 import bxModules.bxEffect.models.effect.Result;
 import bxModules.bxEffect.models.effect.Scope;
@@ -178,7 +179,8 @@ class {
 		required Effect program,
 		required Context initialContext,
 		any sharedScope = null,
-		any sharedLayerMemo = null
+		any sharedLayerMemo = null,
+		any parentDiagnostics = null
 	) {
 		var fiberId = createUUID();
 		var controlState = new FiberControl( fiberId );
@@ -186,7 +188,12 @@ class {
 		var contextToUse = arguments.initialContext;
 		var scopeToUse = arguments.sharedScope;
 		var layerMemoToUse = arguments.sharedLayerMemo;
-		notifyObserver( "fiber:started", { fiberId: fiberId } );
+		var diagnostics = null;
+		if ( !isNull( variables.observer ) ) {
+			diagnostics = isNull( arguments.parentDiagnostics )
+				? new RunDiagnostics( variables.observer, fiberId )
+				: arguments.parentDiagnostics.child( fiberId );
+		}
 		var terminationFuture = futureNew();
 		// Public cancellation may resolve runtimeFuture before its worker exits.
 		// Owners wait on this separate signal before releasing shared resources.
@@ -197,7 +204,8 @@ class {
 					contextToUse,
 					controlState,
 					scopeToUse,
-					layerMemoToUse
+					layerMemoToUse,
+					diagnostics
 				);
 				terminationFuture.complete( completedExit );
 				return completedExit;
@@ -228,9 +236,13 @@ class {
 		required Context initialContext,
 		any controlState = null,
 		any sharedScope = null,
-		any sharedLayerMemo = null
+		any sharedLayerMemo = null,
+		any executionDiagnostics = null
 	) {
-		notifyObserver( "runtime:started", {} );
+		var diagnostics = arguments.executionDiagnostics;
+		if ( isNull( diagnostics ) && !isNull( variables.observer ) ) {
+			diagnostics = new RunDiagnostics( variables.observer );
+		}
 		var current = arguments.program.instructionNode();
 		// Frames represent work to resume after the current node. Pushing and
 		// popping them here keeps deep map/flatMap chains off the JVM call stack.
@@ -239,6 +251,7 @@ class {
 		// Only this interpreter mutates these bindings. A fork captures the values
 		// in force at admission, never this mutable state.
 		var state = {
+			diagnostics : diagnostics,
 			context : arguments.initialContext,
 			scope : ownsScope ? new Scope() : arguments.sharedScope,
 			layerMemo : isNull( arguments.sharedLayerMemo ) ? new LayerMemo() : arguments.sharedLayerMemo,
@@ -264,7 +277,7 @@ class {
 			switch ( current.kind ) {
 				case "Succeed":
 					if ( continuations.isEmpty() ) {
-						return finishExit( Exit::success( current.value ), state.scope, ownsScope, arguments.controlState );
+						return finishExit( Exit::success( current.value ), state.scope, ownsScope, arguments.controlState, diagnostics );
 					}
 					var successFrame = continuations.removeLast();
 					try {
@@ -317,7 +330,7 @@ class {
 					var unwound = unwindFailure( current, state, continuations, arguments.controlState );
 					current = unwound.current;
 					if ( !unwound.recovered ) {
-						return finishExit( Exit::failure( current.cause ), state.scope, ownsScope, arguments.controlState );
+						return finishExit( Exit::failure( current.cause ), state.scope, ownsScope, arguments.controlState, diagnostics );
 					}
 					break;
 
@@ -330,7 +343,7 @@ class {
 				case "AsyncFuture":
 				case "TryFuture":
 				case "Sleep":
-					current = awaitFutureInstruction( current, arguments.controlState );
+					current = awaitFutureInstruction( current, arguments.controlState, diagnostics );
 					break;
 
 				case "SemaphoreAcquire":
@@ -339,7 +352,7 @@ class {
 				case "PubSubPublish":
 				case "PubSubSubscribe":
 				case "PubSubTake":
-					current = executeBlockingWait( current, arguments.controlState );
+					current = executeBlockingWait( current, arguments.controlState, diagnostics );
 					break;
 
 				case "Fork":
@@ -438,7 +451,7 @@ class {
 			return current;
 		}
 		if ( successFrame.kind == "CloseProvide" ) {
-			var provideExit = closeProvide( Exit::success( current.value ), successFrame, arguments.controlState, state.interruptionObserved );
+			var provideExit = closeProvide( Exit::success( current.value ), successFrame, arguments.controlState, state.interruptionObserved, state.diagnostics );
 			state.scope = successFrame.scope;
 			state.layerMemo = successFrame.layerMemo;
 			state.context = successFrame.context;
@@ -448,7 +461,7 @@ class {
 			return current;
 		}
 		if ( successFrame.kind == "CloseLocalScope" ) {
-			var localExit = closeLocalScope( Exit::success( current.value ), state.scope, arguments.controlState, state.interruptionObserved );
+			var localExit = closeLocalScope( Exit::success( current.value ), state.scope, arguments.controlState, state.interruptionObserved, state.diagnostics );
 			state.scope = successFrame.scope;
 			state.layerMemo = successFrame.layerMemo;
 			current = localExit.isSuccess()
@@ -611,7 +624,7 @@ class {
 				continue;
 			}
 			if ( failureFrame.kind == "CloseProvide" ) {
-				var failedProvideExit = closeProvide( Exit::failure( current.cause ), failureFrame, arguments.controlState, state.interruptionObserved );
+				var failedProvideExit = closeProvide( Exit::failure( current.cause ), failureFrame, arguments.controlState, state.interruptionObserved, state.diagnostics );
 				state.scope = failureFrame.scope;
 				state.layerMemo = failureFrame.layerMemo;
 				state.context = failureFrame.context;
@@ -624,7 +637,7 @@ class {
 				continue;
 			}
 			if ( failureFrame.kind == "CloseLocalScope" ) {
-				var failedLocalExit = closeLocalScope( Exit::failure( current.cause ), state.scope, arguments.controlState, state.interruptionObserved );
+				var failedLocalExit = closeLocalScope( Exit::failure( current.cause ), state.scope, arguments.controlState, state.interruptionObserved, state.diagnostics );
 				state.scope = failureFrame.scope;
 				state.layerMemo = failureFrame.layerMemo;
 				current = haltInstruction( failedLocalExit.cause() );
@@ -672,11 +685,13 @@ class {
 						failureFrame.startedAt
 					);
 					if ( retryDecision.continue ) {
-						notifyObserver( "retry:scheduled", {
-							recurrence : failureFrame.recurrence,
-							delay : retryDecision.delay,
-							unit : retryDecision.unit
-						} );
+						if ( !isNull( state.diagnostics ) ) {
+							state.diagnostics.emit( "retry:scheduled", {
+								recurrence : failureFrame.recurrence,
+								delay : retryDecision.delay,
+								unit : retryDecision.unit
+							} );
+						}
 						continuations.addLast( {
 							kind : "RetryResume",
 							effect : failureFrame.effect,
@@ -721,7 +736,9 @@ class {
 	/**
 	 * Registers the worker only around known interruptible native operations.
 	 */
-	private struct function executeBlockingWait( required struct current, any controlState = null ) {
+	private struct function executeBlockingWait( required struct current, any controlState = null, any diagnostics = null ) {
+		// Never expose an observer callback to interruption of a registered worker.
+		var waitStarted = isNull( diagnostics ) ? null : diagnostics.suspend( current.kind );
 		var worker = registerBlockingThread( arguments.controlState );
 		try {
 			switch ( current.kind ) {
@@ -821,6 +838,7 @@ class {
 			return interruptionOrDefectInstruction( error, arguments.controlState );
 		} finally {
 			clearBlockingThread( arguments.controlState, worker );
+			if ( !isNull( diagnostics ) ) { diagnostics.resume( current.kind, waitStarted ); }
 		}
 	}
 
@@ -836,6 +854,7 @@ class {
 		var runtimeScope = state.scope;
 		var runtimeContext = state.context;
 		var runtimeLayerMemo = state.layerMemo;
+		var diagnostics = state.diagnostics;
 		switch ( current.kind ) {
 			case "Fork":
 				var interruptWhenClosed = structKeyExists( current, "interruptWhenClosed" ) && current.interruptWhenClosed;
@@ -850,7 +869,8 @@ class {
 						childProgram,
 						childContext,
 						childScope,
-						childLayerMemo
+						childLayerMemo,
+						diagnostics
 					);
 					var childAdmission = structKeyExists( current, "admitChild" ) ? current.admitChild : null;
 					// An admission callback starts and tracks the child under the Scope lock.
@@ -864,7 +884,7 @@ class {
 				} catch ( any error ) {
 					current = interruptWhenClosed && isScopeClosedError( error )
 						&& ( isNull( arguments.controlState ) || !arguments.controlState.isInterrupted() )
-						? { kind: "Succeed", value: interruptedFiber() }
+						? { kind: "Succeed", value: interruptedFiber( diagnostics ) }
 						: interruptionOrDefectInstruction( error, arguments.controlState );
 				}
 				break;
@@ -878,7 +898,7 @@ class {
 						: variables.detachOwner.admitDetached( current.effect, runtimeContext );
 					current = {
 						kind : "Succeed",
-						value : isNull( detachedFiber ) ? interruptedFiber() : detachedFiber
+						value : isNull( detachedFiber ) ? interruptedFiber( diagnostics ) : detachedFiber
 					};
 				} catch ( any error ) {
 					current = interruptionOrDefectInstruction( error, arguments.controlState );
@@ -894,7 +914,7 @@ class {
 						var producerScope = runtimeScope;
 						var producerMemo = runtimeLayerMemo;
 						mappingCursor.attachProducer( runtimeScope.forkChild( () => runForkWithContext(
-							producerProgram, producerContext, producerScope, producerMemo
+							producerProgram, producerContext, producerScope, producerMemo, diagnostics
 						) ) );
 					}
 					current = { kind: "Succeed", value: null };
@@ -925,7 +945,8 @@ class {
 						runtimeScope,
 						runtimeLayerMemo,
 						current.options,
-						arguments.controlState
+						arguments.controlState,
+						diagnostics
 					);
 					current = allResult.isSuccess
 						? { kind: "Succeed", value: allResult.values }
@@ -942,7 +963,8 @@ class {
 						runtimeContext,
 						runtimeScope,
 						runtimeLayerMemo,
-						arguments.controlState
+						arguments.controlState,
+						diagnostics
 					);
 					current = winnerExit.isSuccess()
 						? { kind: "Succeed", value: winnerExit.value() }
@@ -959,7 +981,8 @@ class {
 						runtimeContext,
 						runtimeScope,
 						runtimeLayerMemo,
-						arguments.controlState
+						arguments.controlState,
+						diagnostics
 					);
 					current = successfulExit.isSuccess()
 						? { kind: "Succeed", value: successfulExit.value() }
@@ -1176,10 +1199,11 @@ class {
 	 * @instruction Internal instruction node consumed by EffectRuntime; treat as read-only.
 	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
 	 */
-	private struct function awaitFutureInstruction( required struct instruction, any controlState = null ) {
+	private struct function awaitFutureInstruction( required struct instruction, any controlState = null, any diagnostics = null ) {
 		var instructionKind = arguments.instruction.kind;
 		var nativeFuture = null;
 		var invalidFuture = false;
+		var waitStarted = null;
 		try {
 			nativeFuture = instructionKind == "Sleep"
 				? variables.clock.sleep( arguments.instruction.duration, arguments.instruction.unit )
@@ -1191,7 +1215,7 @@ class {
 			if ( !isNull( arguments.controlState ) ) {
 				arguments.controlState.setActiveFuture( nativeFuture );
 			}
-			notifyObserver( "effect:suspended", { instruction: instructionKind } );
+			if ( !isNull( diagnostics ) ) { waitStarted = diagnostics.suspend( instructionKind ); }
 			return { kind: "Succeed", value: nativeFuture.get() };
 		} catch ( any error ) {
 			if ( instructionKind == "TryFuture" && !invalidFuture
@@ -1206,7 +1230,7 @@ class {
 			}
 			return interruptionOrDefectInstruction( error, arguments.controlState, true );
 		} finally {
-			notifyObserver( "effect:resumed", { instruction: instructionKind } );
+			if ( !isNull( diagnostics ) ) { diagnostics.resume( instructionKind, waitStarted ); }
 			if ( !isNull( nativeFuture ) && !isNull( arguments.controlState ) ) {
 				arguments.controlState.clearActiveFuture( nativeFuture );
 			}
@@ -1285,18 +1309,18 @@ class {
 	/**
 	 * Returns a Fiber that was never admitted or started, already interrupted, with matching terminal diagnostics.
 	 */
-	private Fiber function interruptedFiber() {
+	private Fiber function interruptedFiber( any parentDiagnostics = null ) {
 		var fiberId = createUUID();
 		var controlState = new FiberControl( fiberId );
 		controlState.interrupt();
-		notifyObserver( "fiber:started", { fiberId: fiberId } );
+		var diagnostics = isNull( parentDiagnostics ) ? null : parentDiagnostics.child( fiberId );
 		var interruptedExit = Exit::failure( Cause::interrupt( fiberId ) );
 		controlState.completeCleanup( interruptedExit );
 		var completionFuture = futureNew();
 		completionFuture.complete( interruptedExit );
 		var terminationFuture = futureNew();
 		terminationFuture.complete( interruptedExit );
-		notifyTerminalEvents( interruptedExit, controlState );
+		if ( !isNull( diagnostics ) ) { diagnostics.complete( interruptedExit ); }
 		return new Fiber(
 			future: completionFuture,
 			fiberId: fiberId,
@@ -1452,17 +1476,17 @@ class {
 		required any initialExit,
 		required Scope activeScope,
 		boolean closeScope = true,
-		any controlState = null
+		any controlState = null,
+		any diagnostics = null
 	) {
 		var completedExit = arguments.initialExit;
 		if ( arguments.closeScope ) {
-			completedExit = closeOwnedScope( completedExit, arguments.activeScope, arguments.controlState );
+			completedExit = closeOwnedScope( completedExit, arguments.activeScope, arguments.controlState, diagnostics );
 		}
 		if ( !isNull( arguments.controlState ) ) {
 			arguments.controlState.completeCleanup( completedExit );
 		}
-		notifyTerminalEvents( completedExit, arguments.controlState );
-		notifyObserver( "runtime:completed", { exit: completedExit } );
+		if ( !isNull( diagnostics ) ) { diagnostics.complete( completedExit, arguments.closeScope ); }
 		return completedExit;
 	}
 
@@ -1473,9 +1497,9 @@ class {
 	 * @activeScope Root or local Scope whose work must finish before its resources are released.
 	 * @controlState Optional Fiber control for cleanup provenance, not finalizer cancellation.
 	 */
-	private any function closeOwnedScope( required any initialExit, required Scope activeScope, any controlState = null ) {
+	private any function closeOwnedScope( required any initialExit, required Scope activeScope, any controlState = null, any diagnostics = null ) {
 		var completedExit = arguments.initialExit;
-		notifyObserver( "scope:closing", { exit: completedExit } );
+		var closingAt = isNull( diagnostics ) ? null : diagnostics.emit( "scope:closing", { exit: completedExit } );
 		completedExit = appendCleanup( completedExit, arguments.activeScope.shutdownChildren(), arguments.controlState );
 		// Children may still use this lifetime's resources during finalization.
 		for ( var finalizerEntry in arguments.activeScope.close() ) {
@@ -1484,7 +1508,7 @@ class {
 				completedExit = appendCleanup( completedExit, finalizerExit.cause(), arguments.controlState );
 			}
 		}
-		notifyObserver( "scope:closed", { exit: completedExit } );
+		if ( !isNull( diagnostics ) ) { diagnostics.emit( "scope:closed", { exit: completedExit }, closingAt ); }
 		return completedExit;
 	}
 
@@ -1500,9 +1524,10 @@ class {
 		required any initialExit,
 		required Scope activeScope,
 		any controlState = null,
-		boolean interruptionObserved = false
+		boolean interruptionObserved = false,
+		any diagnostics = null
 	) {
-		var completedExit = closeOwnedScope( arguments.initialExit, arguments.activeScope, arguments.controlState );
+		var completedExit = closeOwnedScope( arguments.initialExit, arguments.activeScope, arguments.controlState, diagnostics );
 		if ( !arguments.interruptionObserved && completedExit.isFailure() && !isNull( arguments.controlState )
 			&& arguments.controlState.isInterrupted() && !completedExit.cause().isInterrupted() ) {
 			return Exit::failure( Cause::sequential( Cause::interrupt( arguments.controlState.fiberId() ), completedExit.cause() ) );
@@ -1522,14 +1547,16 @@ class {
 		required any initialExit,
 		required struct frame,
 		any controlState = null,
-		boolean interruptionObserved = false
+		boolean interruptionObserved = false,
+		any diagnostics = null
 	) {
 		arguments.frame.provideMemo.close();
 		return closeLocalScope(
 			arguments.initialExit,
 			arguments.frame.provideScope,
 			arguments.controlState,
-			arguments.interruptionObserved
+			arguments.interruptionObserved,
+			diagnostics
 		);
 	}
 
@@ -1540,54 +1567,8 @@ class {
 	 * @activeScope Scope whose child lifetime and finalizers are being completed.
 	 */
 	any function closeScopeWithExit( required any initialExit, required Scope activeScope ) {
-		return finishExit( arguments.initialExit, arguments.activeScope, true );
-	}
-
-	/**
-	 * Reports Fiber termination and only defects still present at the runtime boundary.
-	 *
-	 * @completedExit Execution outcome to publish, unwrap, or combine with cleanup.
-	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
-	 */
-	private void function notifyTerminalEvents( required any completedExit, any controlState = null ) {
-		if ( !isNull( arguments.controlState ) ) {
-			notifyObserver(
-				arguments.completedExit.isFailure() && arguments.completedExit.cause().isInterrupted()
-					? "fiber:interrupted"
-					: "fiber:completed",
-				{
-					fiberId : arguments.controlState.fiberId(),
-					exit : arguments.completedExit
-				}
-			);
-		}
-		if ( arguments.completedExit.isFailure() && arguments.completedExit.cause().isDefect() ) {
-			notifyObserver( "defect:unhandled", {
-				cause : arguments.completedExit.cause(),
-				defects : arguments.completedExit.cause().defects()
-			} );
-		}
-	}
-
-	/**
-	 * Dispatches diagnostics without letting nonfatal observer errors alter program outcomes.
-	 *
-	 * @details Event-specific diagnostic fields; defaults to an empty struct.
-	 */
-	private void function notifyObserver( required string eventName, struct details = {} ) {
-		if ( isNull( variables.observer ) ) {
-			return;
-		}
-
-		try {
-			if ( isObject( variables.observer ) && structKeyExists( variables.observer, "onEvent" ) ) {
-				variables.observer.onEvent( arguments.eventName, arguments.details );
-			} else {
-				variables.observer( arguments.eventName, arguments.details );
-			}
-		} catch ( any observerError ) {
-			ThrowablePolicy::rethrowIfFatal( observerError );
-		}
+		var diagnostics = isNull( variables.observer ) ? null : new RunDiagnostics( observer: variables.observer, announce: false );
+		return finishExit( arguments.initialExit, arguments.activeScope, true, null, diagnostics );
 	}
 
 	/**
@@ -1740,7 +1721,8 @@ class {
 		required Scope parentScope,
 		required LayerMemo sharedLayerMemo,
 		required struct options,
-		any controlState = null
+		any controlState = null,
+		any diagnostics = null
 	) {
 		var discardResults = structKeyExists( arguments.options, "discard" ) && arguments.options.discard;
 		if ( arguments.programs.len() == 0 ) {
@@ -1751,7 +1733,7 @@ class {
 			? arguments.programs.len()
 			: arguments.options.concurrency;
 		var nextIndex = 1;
-		var completions = completionQueue();
+		var completions = completionQueue( diagnostics );
 		var running = structNew( "ordered" );
 		var exitsByIndex = {};
 		var earlierCleanup = null;
@@ -1830,8 +1812,8 @@ class {
 	/**
 	 * Creates a private queue for one concurrent collection or race.
 	 */
-	private struct function completionQueue() {
-		return { lock: new java.util.concurrent.locks.ReentrantLock(), queue: new ArrayDeque(), signal: null };
+	private struct function completionQueue( any diagnostics = null ) {
+		return { lock: new java.util.concurrent.locks.ReentrantLock(), queue: new ArrayDeque(), signal: null, diagnostics: diagnostics };
 	}
 
 	/**
@@ -1910,11 +1892,12 @@ class {
 		required Context inheritedContext,
 		required Scope parentScope,
 		required LayerMemo sharedLayerMemo,
-		any controlState = null
+		any controlState = null,
+		any diagnostics = null
 	) {
 		return awaitRace(
 			arguments.programs, arguments.inheritedContext, arguments.parentScope,
-			arguments.sharedLayerMemo, false, arguments.controlState
+			arguments.sharedLayerMemo, false, arguments.controlState, diagnostics
 		);
 	}
 
@@ -1930,11 +1913,12 @@ class {
 		required Context inheritedContext,
 		required Scope parentScope,
 		required LayerMemo sharedLayerMemo,
-		any controlState = null
+		any controlState = null,
+		any diagnostics = null
 	) {
 		return awaitRace(
 			arguments.programs, arguments.inheritedContext, arguments.parentScope,
-			arguments.sharedLayerMemo, true, arguments.controlState
+			arguments.sharedLayerMemo, true, arguments.controlState, diagnostics
 		);
 	}
 
@@ -1950,9 +1934,10 @@ class {
 		required Scope parentScope,
 		required LayerMemo sharedLayerMemo,
 		required boolean firstSuccess,
-		any controlState = null
+		any controlState = null,
+		any diagnostics = null
 	) {
-		var completions = completionQueue();
+		var completions = completionQueue( diagnostics );
 		var running = structNew( "ordered" );
 		for ( var index = 1; index <= arguments.programs.len(); index++ ) {
 			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
@@ -2006,11 +1991,13 @@ class {
 		var contextToUse = arguments.inheritedContext;
 		var scopeToUse = arguments.parentScope;
 		var layerMemoToUse = arguments.sharedLayerMemo;
+		var diagnostics = arguments.completionState.diagnostics;
 		var childFiber = arguments.parentScope.forkChild( () => runForkWithContext(
 			programToRun,
 			contextToUse,
 			scopeToUse,
-			layerMemoToUse
+			layerMemoToUse,
+			diagnostics
 		) );
 		var notifications = arguments.completionState;
 		var childIndex = arguments.index;

@@ -1,5 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
+import models.effect.Queue@bxeffect;
 import models.effect.Schedule@bxeffect;
 import models.effect.observability.LoggingObserver@bxeffect;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -10,6 +11,127 @@ class extends="testbox.system.BaseSpec" {
 
 	function run() {
 		describe( "Runtime observer boundary", () => {
+
+			it( "identifies an interrupted Queue wait even when the observer throws on every event", () => {
+				var recorded = new java.util.concurrent.ConcurrentLinkedQueue();
+				var suspended = new AtomicBoolean( false );
+				var inbox = Queue::bounded( 1 );
+				var runtime = new EffectRuntime( { observer: ( eventName, details ) => {
+					recorded.add( { name: eventName, details: details } );
+					if ( eventName == "effect:suspended" ) { suspended.set( true ); }
+					throw( type: "bxeffect.testing.ObserverFailureException", message: "observer failed" );
+				} } );
+				var worker = runtime.runFork( inbox.take().ensuring( Effect::sync( () => {
+					recorded.add( { name: "cleanup" } );
+				} ) ) );
+				try {
+					AsyncTestSupport::awaitCondition( () => suspended.get() );
+				} finally {
+					worker.requestInterrupt();
+				}
+				AsyncTestSupport::awaitCondition( () => countEvents( recorded.toArray(), "runtime:completed" ) == 1 );
+				var events = recorded.toArray();
+				var names = [];
+				for ( var event in events ) {
+					names.append( event.name );
+					if ( event.name == "cleanup" ) { continue; }
+					expect( event.details.runId ).toBe( events[ 1 ].details.runId );
+					expect( event.details.fiberId ).toBe( worker.id() );
+					if ( event.name == "effect:resumed" || event.name == "effect:suspended" ) {
+						expect( event.details.instruction ).toBe( "QueueTake" );
+					}
+					if ( event.name == "effect:resumed" || event.name == "fiber:interrupted" ) {
+						expect( event.details.durationMs ).toBeGT( 0 );
+					}
+				}
+				expect( names.filter( name => left( name, 6 ) != "scope:" ) ).toBe( [
+					"runtime:started", "fiber:started", "effect:suspended", "effect:resumed",
+					"cleanup", "fiber:interrupted", "runtime:completed"
+				] );
+				expect( worker.awaitSync().cause().isInterrupted() ).toBeTrue();
+			} );
+
+			it( "keeps child Fiber events in one run and reports a joined defect only if it escapes", () => {
+				var recorded = new java.util.concurrent.ConcurrentLinkedQueue();
+				var runtime = new EffectRuntime( {
+					observer: ( eventName, details ) => recorded.add( { name: eventName, details: details } )
+				} );
+				var joined = Effect::die( "broken" ).fork().flatMap( child => child.join() );
+				var program = Effect::all( [
+					joined.catchCause( failureCause => Effect::succeed( "recovered" ) ),
+					Effect::fromBoxFuture( () => futureNew( "ready" ) )
+				], { concurrency: 2 } );
+				var root = runtime.runFork( program );
+				expect( root.joinSync() ).toBe( [ "recovered", "ready" ] );
+				var events = recorded.toArray();
+				expect( countEvents( events, "defect:unhandled" ) ).toBe( 0 );
+				expect( countEvents( events, "runtime:started" ) ).toBe( 1 );
+				expect( countEvents( events, "runtime:completed" ) ).toBe( 1 );
+				expect( events[ 1 ].name ).toBe( "runtime:started" );
+				expect( events[ events.len() ].name ).toBe( "runtime:completed" );
+				var started = {};
+				for ( var event in events ) {
+					expect( event.details.runId ).toBe( events[ 1 ].details.runId );
+					if ( event.name == "fiber:started" ) { started[ event.details.fiberId ] = true; }
+					if ( event.name == "fiber:completed" ) {
+						expect( started ).toHaveKey( event.details.fiberId );
+						expect( event.details.durationMs ).toBeGT( 0 );
+						structDelete( started, event.details.fiberId );
+					}
+				}
+				expect( started ).toBeEmpty();
+				expect( countEvents( events, "fiber:completed" ) ).toBe( 4 );
+
+				recorded.clear();
+				expect( runtime.runFutureExit( joined ).get( 5000 ).cause().defect() ).toBe( "broken" );
+				expect( countEvents( recorded.toArray(), "defect:unhandled" ) ).toBe( 1 );
+			} );
+
+			it( "correlates each execution through asynchronous waits and cleanup with monotonic durations", () => {
+				var events = [];
+				var runtime = new EffectRuntime( {
+					observer: ( eventName, details ) => events.append( { name: eventName, details: details } )
+				} );
+				var program = Effect::fromBoxFuture( () => futureNew( 42 ) );
+				var ids = [];
+				for ( var start in [
+					() => runtime.runSync( program ),
+					() => runtime.runFuture( program ).get( 5000 ),
+					() => runtime.runFutureExit( program ).get( 5000 ).value()
+				] ) {
+					events.clear();
+					expect( start() ).toBe( 42 );
+					var id = events.first().details.runId;
+					expect( id ).notToBeEmpty();
+					expect( ids ).notToInclude( id );
+					ids.append( id );
+					for ( var event in events ) {
+						expect( event.details.runId ).toBe( id );
+						if ( listFind( "runtime:completed,scope:closed,effect:resumed", event.name ) ) {
+							expect( event.details.durationMs ).toBeGTE( 0 );
+							expect( event.details.durationMs ).toBeLTE( events.last().details.durationMs );
+						}
+					}
+					expect( events.last().details.durationMs ).toBeGT( 0 );
+				}
+			} );
+
+			it( "logs only diagnostic metadata even when a defect reaches the boundary", () => {
+				var logger = new RecordingLogger();
+				var observer = LoggingObserver::make( logger );
+				var runtime = new EffectRuntime( { observer: observer } );
+				var secret = { token: "private-order" };
+				runtime.runSync( Effect::succeed( secret ) );
+				runtime.runSyncExit( Effect::fail( secret ) );
+				runtime.runSyncExit( Effect::die( secret ) );
+				observer.onEvent( "runtime:completed", { value: secret, extra: secret } );
+
+				var messages = logger.entries().map( entry => entry.message ).toList();
+				expect( messages ).toInclude( "defect:unhandled" );
+				expect( messages ).notToInclude( "private-order" );
+				expect( messages ).notToInclude( '"exit"' );
+				expect( messages ).notToInclude( '"cause"' );
+			} );
 
 			it( "rejects invalid logging targets with an observability exception", () => {
 				expect( () => LoggingObserver::make( [] ) )

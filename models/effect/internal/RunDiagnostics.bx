@@ -1,0 +1,73 @@
+import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
+import java.lang.System;
+
+/**
+ * One observed execution. Each callback receives a fresh envelope so changes
+ * to its fields cannot affect subsequent events on this runtime.
+ */
+class {
+
+	/** A root allocates a run ID. A child inherits it and owns only its Fiber events. */
+	RunDiagnostics function init( required any observer, string fiberId = "", string runId = "", boolean announce = true ) {
+		variables.observer = arguments.observer;
+		variables.root = !len( arguments.runId );
+		variables.runId = variables.root ? createUUID() : arguments.runId;
+		variables.fiberId = arguments.fiberId;
+		variables.startedAt = System.nanoTime();
+		if ( variables.root && arguments.announce ) { emit( "runtime:started" ); }
+		if ( len( variables.fiberId ) ) { emit( "fiber:started" ); }
+		return this;
+	}
+
+	/** Start timing at admission so the lifetime includes executor queueing. */
+	RunDiagnostics function child( required string fiberId ) {
+		return new RunDiagnostics( variables.observer, arguments.fiberId, variables.runId );
+	}
+
+	/** Reports a wait just before entering the native operation. */
+	numeric function suspend( required string instruction ) {
+		return emit( "effect:suspended", { instruction: arguments.instruction } );
+	}
+
+	/** A failed future factory resumes without entering the wait. */
+	void function resume( required string instruction, any startedAt = null ) {
+		emit( "effect:resumed", { instruction: arguments.instruction, durationMs: 0 }, arguments.startedAt );
+	}
+
+	/** Includes cleanup in the total elapsed duration. */
+	void function complete( required any completedExit, boolean boundary = true ) {
+		if ( len( variables.fiberId ) ) {
+			var interrupted = arguments.completedExit.isFailure() && arguments.completedExit.cause().isInterrupted();
+			emit( interrupted ? "fiber:interrupted" : "fiber:completed", { exit: arguments.completedExit }, variables.startedAt );
+		}
+		if ( !variables.root ) { return; }
+		// Shared build failures can still be recovered by the owning run.
+		if ( arguments.boundary && arguments.completedExit.isFailure() && arguments.completedExit.cause().isDefect() ) {
+			emit( "defect:unhandled", {
+				cause: arguments.completedExit.cause(),
+				defects: arguments.completedExit.cause().defects()
+			} );
+		}
+		emit( "runtime:completed", { exit: arguments.completedExit }, variables.startedAt );
+	}
+
+	/** Returns the time after the callback so its own latency is excluded from a subsequent wait. */
+	numeric function emit( required string eventName, struct details = {}, any startedAt = null ) {
+		arguments.details.runId = variables.runId;
+		if ( len( variables.fiberId ) ) { arguments.details.fiberId = variables.fiberId; }
+		if ( !isNull( arguments.startedAt ) ) {
+			arguments.details.durationMs = ( System.nanoTime() - arguments.startedAt ) / 1000000;
+		}
+		try {
+			if ( isObject( variables.observer ) && structKeyExists( variables.observer, "onEvent" ) ) {
+				variables.observer.onEvent( arguments.eventName, arguments.details );
+			} else {
+				variables.observer( arguments.eventName, arguments.details );
+			}
+		} catch ( any observerError ) {
+			ThrowablePolicy::rethrowIfFatal( observerError );
+		}
+		return System.nanoTime();
+	}
+
+}

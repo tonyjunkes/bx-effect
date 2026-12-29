@@ -71,14 +71,17 @@ class {
 	}
 
 	/**
-	 * Serializes event data without letting serialization failure escape.
+	 * Only encode scalar runtime metadata. Exits, Causes, defects and unknown
+	 * fields can hold arbitrary application data, even on successful runs.
 	 */
 	private string function renderDetails( required struct details ) {
-		try {
-			return JSONSerialize( arguments.details );
-		} catch ( any ignored ) {
-			return "{details-unavailable}";
+		var metadata = {};
+		for ( var field in [ "runId", "fiberId", "instruction", "durationMs", "recurrence", "delay", "unit" ] ) {
+			if ( structKeyExists( arguments.details, field ) && isSimpleValue( arguments.details[ field ] ) ) {
+				metadata[ field ] = arguments.details[ field ];
+			}
 		}
+		return JSONSerialize( metadata );
 	}
 
 	/**
