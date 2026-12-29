@@ -7,34 +7,35 @@ are application code. Copy the recipes you need and adjust the imports.
 
 ## Import a file in batches
 
-Use the [line reader](#files) to open a file per consumption. In this
-example `validateRow`, `reportInvalid`, `fetchDetails` and `saveBatch` are
-application functions that return Effects. Validation uses expected
-failures for rejected rows. Only a transient transport failure of the
-read can trigger a retry.
+The [record import](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/ImportRecords.bx)
+reads one positive integer per line. It validates each line into a `Result`
+and reports rejected rows by line number. For each valid ID, the application
+fetches a JSON document with an integer `id` to insert into `records(id)`.
+Supply a file path, a configured datasource and the base URL for the lookup.
 
 ```boxlang
+import examples.native.FetchJson;
+import examples.native.ImportRecords;
 import examples.native.ReadLines;
 import models.effect.Effect@bxeffect;
-import models.effect.Schedule@bxeffect;
 
-readPolicy = Schedule::spaced( 250 )
-	.and( Schedule::recurs( 2 ) )
-	.whileInput( error => error._tag == "HttpTransportError" );
-
-importRows = ReadLines::from( path )
-	.mapEffect( line => validateRow( line ).result() )
-	.tap( row => row.isFailure() ? reportInvalid( row.error() ) : Effect::succeed( null ) )
-	.filter( row => row.isSuccess() )
-	.mapEffect( row => fetchDetails( row.value() ).retry( readPolicy ), { concurrency: 4 } )
-	.grouped( 100 )
-	.runForEach( batch => saveBatch( batch ) );
+importRows = ImportRecords::from(
+	lines: ReadLines::from( path ),
+	datasourceName: "applicationDB",
+	fetchRecord: id => FetchJson::get( baseUrl & "/" & id ),
+	reportInvalid: error => Effect::sync( () => println( "Rejected row " & error.rowNumber ) ),
+	concurrency: 4,
+	batchSize: 100
+);
 
 outcome = Effect::runSyncExit( importRows );
 ```
 
-Save each batch in one [synchronous transaction](#jdbc-and-transactions).
-Earlier committed batches survive a later failure. Cancellation stops admission
+At most four lookups run at once. Only `HttpTransportError` triggers a retry,
+with a 250 ms wait and up to two retries per lookup. The import preserves
+input order and saves each batch in one [synchronous transaction](#jdbc-and-transactions).
+Normal completion flushes the last partial batch. Earlier commits survive
+a later failure. Cancellation stops admission
 and awaits active work before closing the reader. If processing and close
 both fail, inspect `outcome.cause().reasons()` for both. For a live Queue,
 [batch by size or time](streams.md#batch-by-size-or-time).
@@ -310,10 +311,10 @@ Use thread-safe services when concurrent runs share them. Keep request values
 and request-scoped services out of application-lived Layers: build a fresh
 program for each request, as the injected
 [GreetingAction](https://github.com/tonyjunkes/bx-effect/blob/main/examples/wirebox/models/GreetingAction.bx)
-does. It returns an `Exit`, preserving input failures separately from defects.
-The stateless action is an injector singleton: it stores only that injector's
-runtime, while request data stays in method locals. This also avoids WireBox's
-request-local transient injection cache retaining an older injector's runtime.
+does. Its `program(name)` method returns a lazy Effect. The standalone job
+calls `runSyncExit` to inspect the outcome. The ColdBox handler maps success
+and `InvalidName` to HTTP responses before calling the injected runtime's
+`runSync` once. The singleton action keeps request data in method locals.
 For independent per-run Layers, an explicitly mapped `new EffectRuntime()` is
 also valid; use ManagedRuntime when service builds should be shared across runs.
 
