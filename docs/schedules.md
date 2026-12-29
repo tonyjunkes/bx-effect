@@ -82,8 +82,15 @@ The budget starts with the initial attempt and includes work and waits.
 Before sleeping, the runtime checks the final delay, including backoff,
 jitter and any server-requested wait. It skips a delay that would put the
 next start at or beyond the deadline. It checks again on waking in case the
-clock advanced further. At second 59 of a 60-second budget, a request to
-wait 120 seconds ends the retries immediately.
+clock advanced further. In either case, `retry` returns the last expected
+failure and `repeat` returns the last successful value. At second 59 of a
+60-second budget, a request to wait 120 seconds ends the retries immediately.
+
+The runtime uses the delay after **all** modifiers, including ones after
+`upTo`. A later `maxDelay` can shorten a wait enough to fit. A later
+`addDelay` can put it over budget. With `and`, the earlier deadline applies.
+With `or`, either continuing policy can permit a start. To limit the whole
+choice, put `upTo` after `or`.
 
 A running attempt may finish after the budget. Its value or failure still
 counts. To request interruption of an active attempt, add a timeout.
@@ -101,12 +108,15 @@ whole sequence.
 
 Custom drivers and tests can call `next` directly. Its optional fifth argument,
 `startedAt`, is the Clock time in milliseconds when the first run started. It
-defaults to `nowMillis`, so Schedules without budgets decide identically with or
-without it:
+defaults to `nowMillis`. The `continue` flag describes the policy at decision
+time. A budgeted decision also carries an absolute `deadline` in Clock
+milliseconds. A custom driver must check that the final delay fits strictly
+before that deadline and check the clock again on waking.
 
 ```boxlang
-decision = Schedule::during( 100 ).next( 0, null, 0, 120, 0 );
-// decision.continue is false: 120 ms have elapsed against a 100 ms budget
+decision = Schedule::spaced( 25 ).upTo( 100 ).next( 0, null, 0, 90, 0 );
+// The policy still continues at 90 ms, but a start at 115 ms is too late.
+canWait = decision.continue && 90 + decision.delay < decision.deadline;
 ```
 
 ## Cron-aligned waits
