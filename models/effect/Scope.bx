@@ -128,7 +128,7 @@ class {
 	Scope function interruptChildren() {
 		for ( var childFiber in variables.children ) {
 			if ( !childFiber.isDone() ) {
-				childFiber.interrupt();
+				childFiber.requestInterrupt();
 			}
 		}
 		return this;
@@ -166,7 +166,7 @@ class {
 
 		for ( var childFiber in childrenToStop ) {
 			if ( !childFiber.isDone() ) {
-				childFiber.interrupt();
+				childFiber.requestInterrupt();
 			}
 		}
 		for ( var childFiber in childrenToStop ) {

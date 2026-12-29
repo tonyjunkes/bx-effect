@@ -29,7 +29,7 @@ class extends="testbox.system.BaseSpec" {
 					.ensuring( Effect::fail( "release" ) ) );
 				Effect::runSync( ready.await() );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 
 				expect( describeReasons( AsyncTestSupport::awaitTermination( fiber ).cause() ) ).toBe( [ "Interrupt:interrupt:primary", "Fail:release:cleanup" ] );
 			} );

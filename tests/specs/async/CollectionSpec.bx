@@ -303,7 +303,7 @@ class extends="testbox.system.BaseSpec" {
 						} catch ( any error ) {
 							escapedError = error;
 						} finally {
-							fiber.interrupt();
+							fiber.requestInterrupt();
 							AsyncTestSupport::awaitTermination( fiber, 3000 );
 						}
 						expect( ThrowablePolicy::isFatal( escapedError ) ).toBeTrue(
@@ -445,7 +445,7 @@ class extends="testbox.system.BaseSpec" {
 				}, { mode: "accumulate" } ) );
 				try {
 					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					var outcome = AsyncTestSupport::awaitTermination( fiber, 3000 );
 					expect( outcome.cause().isInterrupted() ).toBeTrue();
 					expect( outcome.cause().isDefect() ).toBeFalse();
@@ -453,7 +453,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( mapped.get() ).toBe( 1 );
 					expect( released.get() ).toBe( 1 );
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( fiber, 3000 );
 				}
 			} );
@@ -472,7 +472,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( AsyncTestSupport::awaitTermination( fiber ).value() ).toBe( "fast" );
 					expect( slow.isCancelled() ).toBeTrue();
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( fiber );
 				}
 			} );
@@ -548,7 +548,7 @@ class extends="testbox.system.BaseSpec" {
 					pending.complete( "winner" );
 					expect( AsyncTestSupport::awaitTermination( fiber ).value() ).toBe( "winner" );
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( fiber );
 				}
 			} );
@@ -772,7 +772,7 @@ class extends="testbox.system.BaseSpec" {
 				] ) );
 
 				Effect::runSync( firstStarted.await() );
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 
 				expect( outcome.cause().kind() ).toBe( "Interrupt" );
@@ -935,7 +935,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = Effect::runFork( Effect::all( [ first, second ] ) );
 
 				Effect::runSync( firstStarted.await() );
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				var exit = AsyncTestSupport::awaitTermination( fiber );
 
 				expect( exit.cause().kind() ).toBe( "Interrupt" );
@@ -955,7 +955,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = Effect::runFork( Effect::all( [ first, second ] ) );
 
 				Effect::runSync( firstDone.await() );
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				proceed.countDown();
 				var exit = AsyncTestSupport::awaitTermination( fiber );
 
@@ -1001,7 +1001,7 @@ class extends="testbox.system.BaseSpec" {
 		var fiber = Effect::runFork( arguments.compose( [ first, second ] ) );
 
 		AsyncTestSupport::awaitCondition( () => started.get() == 2 );
-		fiber.interrupt();
+		fiber.requestInterrupt();
 		var interruptedExit = AsyncTestSupport::awaitTermination( fiber );
 
 		expect( interruptedExit.isFailure() ).toBeTrue();

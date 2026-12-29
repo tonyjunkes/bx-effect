@@ -39,7 +39,7 @@ class extends="testbox.system.BaseSpec" {
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 				expect( blockedOffer.isDone() ).toBeFalse();
 				expect( queueSource.poll().get() ).toBe( "first" );
-				blockedOffer.join();
+				blockedOffer.joinSync();
 				expect( Effect::runSync( queueSource.take() ) ).toBe( "second" );
 				expect( queueSource.poll().isPresent() ).toBeFalse();
 			} );
@@ -82,7 +82,7 @@ class extends="testbox.system.BaseSpec" {
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				Effect::runSync( queueSource.shutdown() );
-				var takeExit = waitingFiber.await();
+				var takeExit = waitingFiber.awaitSync();
 				expect( takeExit.isFailure() ).toBeTrue();
 				expect( takeExit.cause().kind() ).toBe( "Fail" );
 				expect( takeExit.cause().error()._tag ).toBe( "QueueShutdown" );
@@ -96,7 +96,7 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( () => queueSource.offer( "never" ) ) );
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
-				waitingFiber.interrupt();
+				waitingFiber.requestInterrupt();
 				var interruptionExit = AsyncTestSupport::awaitTermination( waitingFiber );
 				expect( interruptionExit.isFailure() ).toBeTrue();
 				expect( interruptionExit.cause().kind() ).toBe( "Interrupt" );
@@ -111,7 +111,7 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( () => queueSource.take() ) );
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
-				waitingFiber.interrupt();
+				waitingFiber.requestInterrupt();
 				var interruptionExit = AsyncTestSupport::awaitTermination( waitingFiber );
 				expect( interruptionExit.isFailure() ).toBeTrue();
 				expect( interruptionExit.cause().kind() ).toBe( "Interrupt" );

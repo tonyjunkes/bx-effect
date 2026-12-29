@@ -1,77 +1,80 @@
-# Getting Started
+# Your first workflow
 
-[Install](../README.md#installation) BX Effect as a BoxLang module; the selected
-runtime must register and activate it. Then import public classes from the
-module mapping:
+[Install BX Effect](../README.md#installation), then import the classes you
+use from the activated `bxeffect` module. A request can parse native JSON,
+validate the result and choose a response in one program.
 
 ```boxlang
 import models.effect.Effect@bxeffect;
-```
 
-The `@bxeffect` suffix resolves the class from the BX Effect module. The module
-creates no global `Effect` alias, so import the class in each source file that
-uses it; after import, static calls work as usual:
+function readProfile( body ) {
+	return Effect::try(
+		try: () => jsonDeserialize( body ),
+		catch: error => { _tag: "InvalidJSON" }
+	).flatMap( profile =>
+		isStruct( profile ) && structKeyExists( profile, "name" )
+			? Effect::succeed( profile.name )
+			: Effect::fail( { _tag: "MissingName" } )
+	);
+}
 
-```boxlang
-program = Effect::succeed( "ready" );
-value = Effect::runSync( program );
-```
-
-`Effect`, `Cause`, `Exit`, `Result`, `Schedule`, `Context`, and `Layer` are
-static/value APIs, not services for WireBox to instantiate. Applications may
-explicitly map a runtime instance and provide container-owned services through
-Layers. See the [WireBox and ColdBox recipes](native-integrations.md#wirebox-and-coldbox).
-
-Effects are lazy descriptions. Nothing runs until a runtime boundary such as
-`runSyncExit`:
-
-```boxlang
-program = Effect::try(
-	try: () => JSONDeserialize( '{"name":"Ada"}' ),
-	catch: error => { _tag: "InvalidUserData", message: error.message }
-);
+program = readProfile( '{"name":"Ada"}' )
+	.map( name => "Hello, " & name )
+	.catchTag( "MissingName", error => Effect::succeed( "Hello, guest" ) );
 
 outcome = Effect::runSyncExit( program );
 if ( outcome.isSuccess() ) {
-	println( outcome.value().name ); // Ada
+	println( outcome.value() );
 } else {
 	println( outcome.cause().pretty() );
 }
 ```
 
-Use `runSync` when a failed program should throw `bxeffect.EffectFailureException`. Use
-`runSyncExit` when both success and failure should remain values. For an async
-boundary, use `runFuture` or `runFutureExit`, both of which return a native
-BoxFuture.
+This prints `Hello, Ada`. Try `'{}'` for the greeting fallback and
+`'invalid'` for a failed Exit. Only the missing-name error matches that
+handler. [Errors and outcomes](error-model.md) explains how to handle
+expected errors while preserving defects, interruption and failed cleanup.
 
-For expected errors from native async work, use `tryBoxFuture`; for bounded
-collections, use `forEach(values, mapper, { concurrency: N })`. Streams also
-offer explicit concurrent `mapEffect`. Continue with the [error model](error-model.md),
-[concurrency](concurrency.md), or [stream guide](streams.md) for complete examples
-and ownership details.
+## Compose steps
+
+An Effect is an immutable description. Each call to a runtime executes it
+again. Keep ordinary data transformations in BoxLang functions.
+
+| Call | What happens on success |
+| --- | --- |
+| `program.map( fn )` | Return the value of `fn( value )`. |
+| `program.flatMap( fn )` | Run the Effect returned by `fn( value )` in the same workflow. |
+| `program.andThen( nextEffect )` | Run an independent Effect and return its result. |
+| `program.tap( fn )` | Run the Effect returned by `fn( value )` and keep the original value if it succeeds. |
+
+BoxLang evaluates arguments immediately. In `save.andThen( notify() )`,
+`notify()` must **build** an Effect. Defer a call that performs work with
+`Effect::sync( () => notify() )`, or use `Effect::suspend` to defer building
+a whole Effect. A failure skips subsequent success steps.
+
+## Run at the application boundary
+
+| Call | Result |
+| --- | --- |
+| `Effect::runSync( program )` | Value or a thrown `bxeffect.EffectFailureException` |
+| `Effect::runSyncExit( program )` | Exit containing the value or full Cause |
+| `Effect::runFuture( program )` | Native BoxFuture of the value, completed exceptionally on failure |
+| `Effect::runFutureExit( program )` | Native BoxFuture of an Exit |
+| `Effect::runFork( program )` | A [Fiber](concurrency.md) you can inspect, join or interrupt |
+
+Choose one boundary for the workflow. Calling a runner from a mapper creates
+a separate run with its own Scope. Use `flatMap` to keep the work together.
+An [EffectRuntime](public-api.md#execution) configures an executor, clock or
+observer. A [ManagedRuntime](managed-runtime.md) also shares application
+services across runs.
 
 ## Adopting incrementally
 
-Start at a boundary; an application does not need to be rewritten.
+Start with one unreliable operation. Wrap a native function with `Effect::try`
+or a BoxFuture factory with `Effect::tryBoxFuture`. Map errors where you can
+classify them. Retry only transient failures of operations safe to repeat.
+Keep deadlines on the native client.
 
-```boxlang
-// Before
-try {
-	return service.fetch( id );
-} catch ( any error ) {
-	return fallback;
-}
-
-// After
-return Effect::try(
-	try: () => service.fetch( id ),
-	catch: error => { _tag: "FetchFailed", cause: error }
-).orElse( Effect::succeed( fallback ) );
-```
-
-Wrap nullable APIs with native `Attempt` and `Effect::fromAttempt`, manual
-try/finally resources with `acquireRelease`, and existing BoxFuture pipelines
-with `fromBoxFuture`. Existing BoxLang caches, logging, schedulers, and
-executors remain the platform facilities to use.
-
-If you are upgrading from 1.x, follow the [migration guide](migrating-to-2.0.md).
+Use [collections](concurrency.md#collections) for a finite batch or a
+[Stream](streams.md) for a file or live feed. The [integration recipes](native-integrations.md)
+show how to keep existing database transactions, caches and application hooks.

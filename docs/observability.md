@@ -1,45 +1,34 @@
 # Runtime Observability
 
-A runtime reports diagnostic events to an optional observer. Observation is off
-by default and needs no module setting, interceptor, logger, or telemetry
-dependency.
+Use an observer to correlate events from one run, measure duration and
+identify waits. Observation is off by default. Pass a function receiving
+`(eventName, details)` or an object with `onEvent(eventName, details)` to
+`new EffectRuntime( { observer: listener } )` or
+`ManagedRuntime::make( live, { observer: listener } )`.
 
-Pass an observer when constructing an `EffectRuntime` or a `ManagedRuntime`
-(`ManagedRuntime::make( layer, { observer: ... } )`). It is either a function
-receiving `( eventName, details )` or an object with an
-`onEvent( eventName, details )` method:
+A custom observer can see application data in Exits and Causes. Select the
+metadata you need. For ordinary logging use the
+[native adapter](#native-logger-adapter).
 
-```boxlang
-import models.effect.EffectRuntime@bxeffect;
-
-runtime = new EffectRuntime( {
-	observer: ( eventName, details ) => writeLog(
-		text: "BX Effect event: #eventName#",
-		type: "information"
-	)
-} );
-```
-
-| Event | Details |
+| Event | What to inspect |
 | --- | --- |
-| `runtime:started` | Empty struct |
-| `effect:suspended` / `effect:resumed` | `instruction`: `AsyncFuture`, `TryFuture`, or `Sleep` |
+| `runtime:started` | Run identity for correlating later events |
+| `effect:suspended` / `effect:resumed` | Wait information, for example a native future or clock delay |
 | `fiber:started` | `fiberId` |
 | `fiber:completed` / `fiber:interrupted` | `fiberId`, terminal `exit` |
 | `retry:scheduled` | `recurrence`, `delay`, and `unit` |
 | `scope:closing` / `scope:closed` | `exit`: the outcome before cleanup at closing, including cleanup failures at closed |
 | `defect:unhandled` | Terminal `cause` and its `defects` |
-| `runtime:completed` | Final `exit` |
+| `runtime:completed` | Final `exit` and run duration |
 
-For one runtime execution, `runtime:started` occurs first; closing/closed scope
-events occur before `runtime:completed`. The observer receives diagnostic
-snapshots only. It cannot control scheduling or mutate runtime state.
+For a run, `runtime:started` occurs first. Scope closing and closed events
+precede `runtime:completed`. Compare the two Scope outcomes to identify
+failures during finalization. Use the run identifier to separate concurrent
+requests and the suspension and resumption events to investigate slow waits.
 
-Fiber terminal events apply to forked execution. `defect:unhandled` is emitted
-when a run or a Fiber ends with a Cause containing a defect; recovery inside that
-run or Fiber prevents the event. A forked Fiber's end is its own boundary, so a
-child that dies emits the event even if its parent later recovers the joined
-defect.
+Terminal Fiber events describe completed or interrupted work.
+`defect:unhandled` reports defects that reach a runtime boundary. A defect
+recovered before that boundary produces no unhandled-defect event there.
 
 Sequential `forEach` and `all` (concurrency 1, the default) run their items inline
 and emit no per-item Fiber events. Concurrent `forEach` and
@@ -49,15 +38,14 @@ and emit no per-item Fiber events. Concurrent `forEach` and
 reporting a Fiber terminal event. A defect recovered outside the local Scope
 remains recovered and is not reported as unhandled.
 
-Exceptions thrown by an observer are swallowed; only fatal throwables, such as
-`VirtualMachineError` or thread interruption, propagate. An observer therefore cannot change an Effect
-result or prevent finalizers.
+Ordinary observer failures cannot change the outcome or prevent cleanup.
 
 ## Native logger adapter
 
-`LoggingObserver::make( target, levels )` writes each event, with its details
-serialized as JSON, to an existing logger object (with `trace`, `debug`,
-`info`, `warn`, and `error` methods) or to a named BoxLang `writeLog` target:
+`LoggingObserver::make( target, levels )` writes event metadata by default.
+It omits application payloads, including success values and error contents.
+Supply an existing logger with `trace`, `debug`, `info`, `warn` and `error`
+methods or a named BoxLang `writeLog` target.
 
 ```boxlang
 import models.effect.EffectRuntime@bxeffect;
@@ -85,7 +73,7 @@ for logger ownership.
 
 ## Metrics counters
 
-[`examples/observability/MetricsObserver.bx`](../examples/observability/MetricsObserver.bx)
+[`examples/observability/MetricsObserver.bx`](https://github.com/tonyjunkes/bx-effect/blob/main/examples/observability/MetricsObserver.bx)
 shows an application-owned observer that counts terminal Fiber events as
 `bxeffect.fibers.completed`, `bxeffect.fibers.failed` (a completed Fiber whose
 Exit is a failure), and `bxeffect.fibers.interrupted`. The application supplies

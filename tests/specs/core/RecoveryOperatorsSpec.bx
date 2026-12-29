@@ -136,7 +136,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( attempts.get() ).toBe( 4 );
 					expect( seen ).toBe( [ "failure-4" ] );
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( fiber );
 				}
 			} );
@@ -256,7 +256,7 @@ class extends="testbox.system.BaseSpec" {
 					.as( "recovered" ) ) );
 				Effect::runSync( handlerStarted.await() );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( outcome.isFailure() ).toBeTrue();
