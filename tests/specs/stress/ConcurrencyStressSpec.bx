@@ -298,9 +298,7 @@ class extends="testbox.system.BaseSpec" {
 					var started = new AtomicInteger();
 					var stopped = new AtomicInteger();
 					var forked = new AtomicInteger();
-					var child = Effect::sync( () => started.incrementAndGet() )
-						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
-						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var child = countedWorker( started, stopped );
 					var forkDelay = randomizer.nextInt( 4 );
 					var program = Effect::scope().flatMap( ( outerScope ) => {
 						var forkForever = ( next ) => child.forkIn( outerScope )
@@ -327,9 +325,7 @@ class extends="testbox.system.BaseSpec" {
 					var started = new AtomicInteger();
 					var stopped = new AtomicInteger();
 					var handles = new java.util.concurrent.CopyOnWriteArrayList();
-					var child = Effect::sync( () => started.incrementAndGet() )
-						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
-						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var child = countedWorker( started, stopped );
 					var forkUntilRejected = ( next ) => child.forkIn( targetScope ).flatMap( ( childFiber ) => Effect::sync( () => {
 						handles.add( childFiber );
 						// Admitted children wait forever, so a finished child means admission was rejected or shutdown began.
@@ -427,9 +423,7 @@ class extends="testbox.system.BaseSpec" {
 						return null;
 					} ), Context::empty() );
 					var handles = new java.util.concurrent.CopyOnWriteArrayList();
-					var blocking = Effect::sync( () => started.incrementAndGet() )
-						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
-						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var blocking = countedWorker( started, stopped );
 					var quick = Effect::succeed( "delivered" );
 					var dispatchForever = ( next ) => workers.run( handles.size() % 3 == 0 ? quick : blocking )
 						.flatMap( ( member ) => Effect::sync( () => handles.add( member ) ) )
@@ -465,9 +459,7 @@ class extends="testbox.system.BaseSpec" {
 					var width = 9 + randomizer.nextInt( 8 );
 					var started = new AtomicInteger();
 					var stopped = new AtomicInteger();
-					var blocking = Effect::sync( () => started.incrementAndGet() )
-						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
-						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
+					var blocking = countedWorker( started, stopped );
 					var program = FiberSet::make().flatMap( ( workers ) => {
 						var churn = Effect::forEach( [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 ], ( index ) => workers.run( Effect::succeed( index ) ) );
 						var blockers = [];
@@ -605,6 +597,20 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 		} );
+	}
+
+	/**
+	 * Pairs a start with exactly one release even if interrupted before the wait.
+	 * An outer ensuring could run before the start instruction ever executes.
+	 */
+	private any function countedWorker( required any started, required any stopped ) {
+		var starts = arguments.started;
+		var stops = arguments.stopped;
+		return Effect::acquireUseRelease(
+			Effect::sync( () => starts.incrementAndGet() ),
+			workerId => Effect::fromBoxFuture( () => futureNew() ),
+			workerId => Effect::sync( () => stops.incrementAndGet() )
+		);
 	}
 
 	/**
