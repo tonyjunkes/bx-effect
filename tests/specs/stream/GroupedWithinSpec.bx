@@ -1,0 +1,180 @@
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import models.effect.Queue@bxeffect;
+import models.effect.Stream@bxeffect;
+import models.effect.testing.TestClock@bxeffect;
+import tests.resources.AsyncTestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Stream.groupedWithin", () => {
+
+			it( "starts a timer on the first item, emits a partial batch and leaves a borrowed Queue usable", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var inbox = Queue::unbounded();
+				var opened = futureNew();
+				var source = Stream::acquireRelease(
+					Effect::sync( () => opened.complete( true ) ), ignored => Effect::succeed( null ),
+					ignored => Stream::fromQueue( inbox )
+				).groupedWithin( 3, 5, "seconds" );
+				expect( opened.isDone() ).toBeFalse();
+				var running = runtime.runFork( source.take( 1 ).runCollect() );
+				try {
+					opened.get( 5000 );
+					expect( clock.advance( 20, "seconds" ) ).toBe( 0 );
+					runtime.runSync( inbox.offer( 1 ) );
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1, 5000 );
+					expect( clock.advance( 4999 ) ).toBe( 0 );
+					expect( running.isDone() ).toBeFalse();
+					expect( clock.advance( 1 ) ).toBe( 1 );
+					expect( AsyncTestSupport::awaitTermination( running ).value() ).toBe( [ [ 1 ] ] );
+					expect( clock.pendingCount() ).toBe( 0 );
+					runtime.runSync( inbox.offer( 2 ) );
+					expect( inbox.poll().get() ).toBe( 2 );
+				} finally {
+					running.requestInterrupt();
+					AsyncTestSupport::awaitTermination( running );
+				}
+			} );
+
+			it( "rejects invalid bounds and treats a zero delay as immediate single-item groups", () => {
+				var rows = Stream::fromArray( [ 1, 2, 3 ] );
+				expect( () => rows.groupedWithin( 0, 1 ) ).toThrow( "bxeffect.InvalidStreamCountException" );
+				expect( () => rows.groupedWithin( 1.5, 1 ) ).toThrow( "bxeffect.InvalidStreamCountException" );
+				expect( () => rows.groupedWithin( 2, -1 ) ).toThrow( "bxeffect.InvalidDurationException" );
+				expect( Effect::runSync( rows.groupedWithin( 2, 0 ).runCollect() ) ).toBe( [ [ 1 ], [ 2 ], [ 3 ] ] );
+			} );
+
+			it( "fills groups on demand, cancels each deadline and flushes only a nonempty final group", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var seen = [];
+				var source = Stream::fromArray( [ 1, 2, 3, 4, 5 ] )
+					.tap( row => Effect::sync( () => seen.append( row ) ) )
+					.groupedWithin( 2, 10 );
+				expect( runtime.runSync( source.take( 1 ).runCollect() ) ).toBe( [ [ 1, 2 ] ] );
+				expect( seen ).toBe( [ 1, 2 ] );
+				expect( clock.pendingCount() ).toBe( 0 );
+				expect( runtime.runSync( source.runCollect() ) ).toBe( [ [ 1, 2 ], [ 3, 4 ], [ 5 ] ] );
+				expect( runtime.runSync( Stream::empty().groupedWithin( 2, 10 ).runCollect() ) ).toBeEmpty();
+				expect( clock.pendingCount() ).toBe( 0 );
+			} );
+
+			it( "discards an incomplete group on failure and retains the release failure just once", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var seen = [];
+				var source = Stream::fromArray( [ 1, 2, 3 ] ).concat( Stream::fail( "source" ) )
+					.ensuring( Effect::fail( "close" ) ).groupedWithin( 2, 100 );
+				var outcome = runtime.runSyncExit( source.runForEach( group => Effect::sync( () => seen.append( group ) ) ) );
+				expect( seen ).toBe( [ [ 1, 2 ] ] );
+				expect( outcome.cause().failures() ).toBe( [ "source", "close" ] );
+				expect( outcome.cause().reasons()[ 2 ].isCleanup() ).toBeTrue();
+				expect( clock.pendingCount() ).toBe( 0 );
+			} );
+
+			it( "delivers every item exactly once when a pull and its deadline wake together", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var source = Stream::succeed( 1 )
+					.concat( Stream::fromEffect( Effect::sleep( 10 ).as( 2 ) ) )
+					.concat( Stream::succeed( 3 ) ).groupedWithin( 2, 10 );
+				var running = runtime.runFork( source.runCollect() );
+				try {
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 2, 5000 );
+					clock.advance( 10 );
+					var groups = AsyncTestSupport::awaitTermination( running ).value();
+					expect( groups.len() ).toBe( 2 );
+					var delivered = [];
+					for ( var group in groups ) {
+						expect( group.len() ).toBeGTE( 1 );
+						expect( group.len() ).toBeLTE( 2 );
+						delivered.append( group, true );
+					}
+					expect( delivered ).toBe( [ 1, 2, 3 ] );
+					expect( clock.pendingCount() ).toBe( 0 );
+				} finally {
+					running.requestInterrupt();
+					AsyncTestSupport::awaitTermination( running );
+				}
+			} );
+
+			it( "keeps only the pending pull when the deadline wins and downstream stalls", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var inbox = Queue::unbounded();
+				var stalled = futureNew();
+				var resume = futureNew();
+				var workers = new java.util.concurrent.CopyOnWriteArrayList();
+				var seen = [];
+				var source = Stream::fromQueue( inbox ).tap( value =>
+					value == 2 ? AsyncTestSupport::recordWorker( workers ) : Effect::succeed( null )
+				).groupedWithin( 2, 10 );
+				runtime.runSync( inbox.offer( 1 ) );
+				var running = runtime.runFork( source.take( 2 ).runForEach( group => Effect::fromBoxFuture( () => {
+					seen.append( group );
+					stalled.complete( true );
+					return resume;
+				} ) ) );
+				try {
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1, 5000 );
+					clock.advance( 10 );
+					stalled.get( 5000 );
+					for ( var value in [ 2, 3, 4 ] ) { runtime.runSync( inbox.offer( value ) ); }
+					AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
+					expect( inbox.size() ).toBe( 2 );
+					resume.complete( true );
+					expect( AsyncTestSupport::awaitTermination( running ).isSuccess() ).toBeTrue();
+					expect( seen ).toBe( [ [ 1 ], [ 2, 3 ] ] );
+					expect( inbox.poll().get() ).toBe( 4 );
+					expect( clock.pendingCount() ).toBe( 0 );
+				} finally {
+					resume.complete( true );
+					running.requestInterrupt();
+					AsyncTestSupport::awaitTermination( running );
+				}
+			} );
+
+			it( "awaits both an active deadline and pending pull cleanup before releasing the source on cancellation", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var pending = futureNew();
+				var started = futureNew();
+				var events = [];
+				var source = Stream::unfoldEffect( 1, state => state == 1
+					? Effect::succeed( attempt( { value: 1, state: 2 } ) )
+					: Effect::fromBoxFuture( () => {
+						started.complete( true );
+						return pending;
+					} ).ensuring( Effect::sync( () => events.append( "pull" ) ) )
+				).ensuring( Effect::sync( () => events.append( "close #clock.pendingCount()#" ) ) );
+				var running = runtime.runFork( source.groupedWithin( 2, 10 ).runDrain() );
+				try {
+					started.get( 5000 );
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1, 5000 );
+				} finally {
+					running.requestInterrupt();
+				}
+				var outcome = AsyncTestSupport::awaitTermination( running );
+				expect( outcome.cause().isInterrupted() ).toBeTrue();
+				expect( pending.isCancelled() ).toBeTrue();
+				expect( events ).toBe( [ "pull", "close 0" ] );
+				expect( clock.pendingCount() ).toBe( 0 );
+			} );
+
+			it( "passes a failed pull's unhandled cleanup to the parent without replaying its primary failure", () => {
+				var consume = Stream::fromEffect( Effect::fail( "read" ).ensuring( Effect::fail( "release" ) ) )
+					.groupedWithin( 2, 50 ).runDrain();
+				var parent = consume.fork().flatMap( child =>
+					Effect::fromBoxFuture( () => child.terminationFuture() ).as( "done" )
+				);
+				var outcome = AsyncTestSupport::awaitTermination( Effect::runFork( parent ) );
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.cause().failures() ).toBe( [ "release" ] );
+				expect( outcome.cause().isCleanup() ).toBeTrue();
+			} );
+		} );
+	}
+}

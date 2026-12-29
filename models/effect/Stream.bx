@@ -2,6 +2,8 @@ import bxModules.bxEffect.models.effect.Cause;
 import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.StreamCursor;
+import bxModules.bxEffect.models.effect.internal.StreamPump;
+import bxModules.bxEffect.models.effect.internal.GroupedWithinCursor;
 import bxModules.bxEffect.models.effect.internal.ConcurrentMapCursor;
 import bxModules.bxEffect.models.effect.internal.MergeCursor;
 
@@ -438,6 +440,23 @@ class {
 	}
 
 	/**
+	 * Emits a group when it fills or the duration from its first value elapses.
+	 * @size Maximum number of values per group.
+	 * @duration Delay from the first item, measured by the runtime Clock.
+	 * @unit Time unit for the delay.
+	 */
+	Stream function groupedWithin( required numeric size, required numeric duration, string unit = "milliseconds" ) {
+		var source = this;
+		var limit = arguments.size;
+		if ( limit < 1 || limit != fix( limit ) ) {
+			throw( type: "bxeffect.InvalidStreamCountException", message: "Stream.groupedWithin() requires a positive whole size" );
+		}
+		var delay = Effect::sleep( arguments.duration, arguments.unit );
+		if ( limit == 1 || arguments.duration == 0 ) { return grouped( 1 ); }
+		return new Stream( () => new GroupedWithinCursor( limit, delay ).open( source ) );
+	}
+
+	/**
 	 * Fills one bounded group across source batches without requesting the following group.
 	 *
 	 * @sourceCursor Private cursor supplying the source batches.
@@ -571,8 +590,10 @@ class {
 	Stream function provide( required any provisioning ) {
 		var sourceStream = this;
 		var provided = arguments.provisioning;
-		// Pull and close happen after the opening Effect has restored its Context,
-		// so each cursor operation needs its own provisioning boundary.
+		if ( isObject( provided ) && structKeyExists( provided, "identity" ) ) {
+			return new Stream( () => new StreamPump().open( sourceStream, provided ) );
+		}
+		// An existing Context only changes visible bindings.
 		return new Stream( () => sourceStream.openCursor().provide( provided ).map(
 			( sourceCursor ) => new StreamCursor(
 				( demand ) => sourceCursor.pull( demand ).provide( provided ),
