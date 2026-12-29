@@ -1,5 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
 import models.effect.Queue@bxeffect;
 import models.effect.Schedule@bxeffect;
 import models.effect.context.Layer@bxeffect;
@@ -13,6 +14,26 @@ class extends="testbox.system.BaseSpec" {
 
 	function run() {
 		describe( "Runtime observer boundary", () => {
+
+			it( "reports a failed managed build and its release defect together at the requesting boundary", () => {
+				var reports = new java.util.concurrent.ConcurrentLinkedQueue();
+				var managed = ManagedRuntime::make( Layer::merge( [
+					Layer::effect( ServiceTag::of( "observer/first" ), Effect::acquireRelease(
+						Effect::succeed( "first" ), resource => Effect::die( "release" )
+					) ),
+					Layer::effect( ServiceTag::of( "observer/second" ), Effect::die( "build" ) )
+				] ), { observer: ( eventName, details ) => {
+					if ( eventName == "defect:unhandled" ) { reports.add( details ); }
+				} } );
+				try {
+					var outcome = managed.runSyncExit( Effect::succeed( "unused" ) );
+					expect( outcome.cause().defects() ).toBe( [ "build", "release" ] );
+					expect( reports.size() ).toBe( 1 );
+					expect( reports.peek().defects ).toBe( [ "build", "release" ] );
+				} finally {
+					managed.close();
+				}
+			} );
 
 			it( "labels a shared Layer wait in metadata without logging the service", () => {
 				var logger = new RecordingLogger();

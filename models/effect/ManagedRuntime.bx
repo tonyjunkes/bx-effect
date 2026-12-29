@@ -260,7 +260,7 @@ class {
 		if ( buildExit.isFailure() ) {
 			// Cleanup precedes clearing buildOutcomeFuture so retry cannot overlap
 			// release of resources from the failed attempt.
-			var cleanupExit = variables.runtime.closeScopeWithExit( Exit::success( null ), arguments.buildScope );
+			var cleanupExit = variables.runtime.closeScopeWithExit( Exit::success( null ), arguments.buildScope, false );
 			if ( cleanupExit.isFailure() ) {
 				buildCleanup = cleanupExit.cause().asCleanup();
 				buildExit = Exit::failure( Cause::sequential( buildExit.cause(), buildCleanup ) );

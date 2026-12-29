@@ -1546,10 +1546,13 @@ class {
 	 *
 	 * @initialExit Program outcome before Scope cleanup is added.
 	 * @activeScope Scope whose child lifetime and finalizers are being completed.
+	 * @boundary False during partial build cleanup whose Cause still goes to the requesting run.
 	 */
-	any function closeScopeWithExit( required any initialExit, required Scope activeScope ) {
+	any function closeScopeWithExit( required any initialExit, required Scope activeScope, boolean boundary = true ) {
 		var diagnostics = isNull( variables.observer ) ? null : new RunDiagnostics( observer: variables.observer, announce: false );
-		return finishExit( arguments.initialExit, arguments.activeScope, true, null, diagnostics );
+		var completedExit = closeOwnedScope( arguments.initialExit, arguments.activeScope, null, diagnostics );
+		if ( !isNull( diagnostics ) ) { diagnostics.complete( completedExit, arguments.boundary ); }
+		return completedExit;
 	}
 
 	/**
