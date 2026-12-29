@@ -10,8 +10,8 @@ A failed Effect carries a `Cause` built from three kinds of leaf:
 - `Interrupt` records cancellation of a Fiber.
 
 Leaves compose sequentially and in parallel, so one Cause can hold several.
-`Cause::mapFailures( mapper )` transforms only expected errors and preserves
-the defect/interruption tree. An `Exit` is either a success value or a Cause.
+`failureCause.mapFailures( mapper )` transforms expected errors while
+preserving defects, interruptions and tree structure. An `Exit` is either a success value or a Cause.
 
 ```boxlang
 program = Effect::fail( { _tag: "UserNotFound", id: userId } )
@@ -69,7 +69,7 @@ compose them, and `catchDefect` applies its mirror image (see
   `Interrupt`; exhausted retries end with that `Fail` alone. A Cause with a
   defect or a retained cleanup failure is not retried.
 - `mapError` maps every `Fail`, primary and cleanup, in place through
-  `Cause::mapFailures`, keeping defects, interruptions, cleanup marks, and
+  `failureCause.mapFailures`, keeping defects, interruptions, cleanup marks, and
   order.
 
 `catchCause` is the explicit way to handle a complete Cause, including
@@ -137,8 +137,9 @@ audited = fetchProfile
 	} ) );
 ```
 
-`result()` is the building block for per-item outcomes in
-[streams](streams.md#bounded-concurrent-mapping).
+Use `result()` for per-item outcomes in [Streams](streams.md#bounded-concurrent-mapping).
+[Collection result mode](concurrency.md#collections) is stricter. It propagates
+a Cause containing both a Fail and an Interrupt intact at collection level.
 
 ## Inspecting a Cause
 
@@ -149,16 +150,15 @@ leaves in left-to-right order. It is a view over the same traversal as
 When cleanup fails after a primary outcome, BX Effect retains the cleanup
 failure in sequence after it. Each such leaf reports `isCleanup()`, and
 `cause.hasCleanup()` reports whether any leaf does. This covers finalizers,
-releases, losers of `race`, `raceAll`, `raceFirst`, and fail-fast `all`, a
+releases, losers of `race`, `raceAll`, `raceFirst`, `raceAllFirst` and fail-fast `all`, a
 `firstSuccessOf` alternative whose release fails, unjoined
 children at shutdown, ManagedRuntime builds and close, Stream cursor close, and
 concurrent `mapEffect` cleanup. The mark never changes `kind()`, the tree, or
 the values from `failures()` and `defects()`. It survives `mapFailures` (and so
 `mapError`), composition into larger Causes, and Exit round trips, and a
 mapped cleanup failure is still reported only once.
-Accumulated failures from `all( effects, { mode: "accumulate" } )` are all
-primary. Only the runtime marks cleanup leaves; application code reads the
-mark and never sets it.
+Accumulation preserves the distinction between primary failures and cleanup.
+Only the runtime marks cleanup leaves.
 
 A request logger or ColdBox error handler can write the ordered leaves of a
 failed run and list cleanup failures apart from the primary failure:
@@ -169,7 +169,7 @@ if ( outcome.isFailure() ) {
 	primary = [];
 	cleanup = [];
 	for ( reason in outcome.cause().reasons() ) {
-		entry = { kind: reason.kind(), error: reason.error(), defect: reason.defect(), fiberId: reason.fiberId() };
+		entry = { kind: reason.kind() };
 		if ( reason.isCleanup() ) {
 			cleanup.append( entry );
 		} else {
@@ -242,7 +242,7 @@ BX Effect throws custom exception types of the form
 | --- | --- |
 | Core and shared exceptions | `bxeffect.InvalidDeferredOutcomeException`, `bxeffect.EffectFailureException`, `bxeffect.ScopeClosedException` |
 | Invalid Ref updates | `bxeffect.InvalidRefModificationException` when a `modify` or `modifyEffect` function does not produce `[ result, next ]`, raised lazily as a defect |
-| Empty racing arrays | `bxeffect.EmptyRaceException`, `bxeffect.EmptyRaceAllException`, `bxeffect.EmptyRaceFirstException`, `bxeffect.EmptyFirstSuccessException`, thrown when the program is built |
+| Empty racing arrays | `bxeffect.EmptyRaceAllException`, `bxeffect.EmptyRaceAllFirstException`, `bxeffect.EmptyFirstSuccessException`, thrown when the program is built |
 | Invalid messages | `bxeffect.InvalidQueueValueException`, `bxeffect.InvalidPubSubValueException` for null writes, raised lazily as defects |
 | Durations and time units | `bxeffect.InvalidDurationException`, `bxeffect.InvalidTimeUnitException`, also thrown by `TestClock` |
 | Context and service tags | `bxeffect.context.MissingServiceException`, `bxeffect.context.InvalidServiceTagException` |

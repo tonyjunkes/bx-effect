@@ -1,0 +1,108 @@
+import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Queue;
+
+/**
+ * One consumer's source lifetime. The pump opens once and accepts one request
+ * per pull, keeping the source's bindings and resources on its own Fiber.
+ */
+class {
+
+	variables.requests = Queue::unbounded();
+	variables.events = null;
+	variables.worker = null;
+	variables.closed = new java.util.concurrent.atomic.AtomicBoolean( false );
+
+	/**
+	 * @events Optional inbox shared with the consumer's timer notifications.
+	 */
+	StreamPump function init( any events = null ) {
+		variables.events = isNull( arguments.events ) ? Queue::unbounded() : arguments.events;
+		return this;
+	}
+
+	/**
+	 * Waits for acquisition before exposing this cursor, even for take(0).
+	 * @source Stream whose open, pulls and close belong to the supplied Layer.
+	 * @provided Layer recipe for this consumption.
+	 */
+	Effect function open( required any source, required any provided ) {
+		var program = Effect::acquireUseRelease(
+			arguments.source.openCursor(),
+			cursor => variables.events.offer( { kind: "open" } ).flatMap( () => serve( cursor ) ),
+			cursor => cursor.close()
+		).provide( arguments.provided );
+		return Effect::scope().flatMap( owner =>
+			Effect::forkInScopeInstruction( program, owner, false, start => {
+				// Install the handle inside admission, before interruption can win.
+				variables.worker = start();
+				return variables.worker;
+			} )
+		).flatMap( child => {
+			var notifications = variables.events;
+			child.terminationFuture().then( outcome => {
+				notifications.offerNative( { kind: "end", outcome: outcome } );
+				return null;
+			} );
+			return variables.events.take().flatMap( event => accept( event ) ).as( this );
+		} ).catchCause( failureCause => Effect::failCause( failureCause ).ensuring( close() ) );
+	}
+
+	/**
+	 * Runs only the requested pull and waits for the consumer before advancing.
+	 * @cursor Open upstream cursor.
+	 */
+	private Effect function serve( required any cursor ) {
+		var upstream = arguments.cursor;
+		return variables.requests.take().flatMap( demand =>
+			// Let the consumer close even a failed cursor. It must distinguish
+			// a recoverable pull from a failed close that prevents replacement.
+			upstream.pull( demand ).exit().flatMap( outcome =>
+				// Transfer cleanup through the worker's terminal Exit so its owner
+				// can still claim an unobserved failure, even during cancellation.
+				outcome.isFailure() && ( outcome.cause().isInterrupted() || outcome.cause().hasCleanup() )
+					? Effect::fromExit( outcome )
+					: variables.events.offer( { kind: "batch", outcome: outcome } )
+			)
+		).flatMap( () => serve( upstream ) );
+	}
+
+	/**
+	 * Forwards demand unchanged, including single-value requests.
+	 * @demand Maximum upstream batch size.
+	 */
+	Effect function pull( numeric demand = 2147483647 ) {
+		return requestBatch( arguments.demand ).flatMap( () => variables.events.take() ).flatMap( event => accept( event ) );
+	}
+
+	/**
+	 * Issues one request whose result can race a deadline in the shared inbox.
+	 * @demand Maximum upstream batch size.
+	 */
+	Effect function requestBatch( required numeric demand ) {
+		return variables.requests.offer( arguments.demand );
+	}
+
+	/**
+	 * Transfers terminal cleanup claims before propagating an upstream failure.
+	 * @event Open, batch or termination notification.
+	 */
+	Effect function accept( required struct event ) {
+		if ( arguments.event.kind == "open" ) { return Effect::succeed( null ); }
+		return arguments.event.kind == "end"
+			? Effect::adoptFiberExitInstruction( variables.worker, arguments.event.outcome )
+			: Effect::fromExit( arguments.event.outcome );
+	}
+
+	/** Stops a blocked pull or idle request wait and awaits source and service cleanup. */
+	Effect function close() {
+		return Effect::suspend( () => {
+			if ( !variables.closed.compareAndSet( false, true ) || isNull( variables.worker ) ) {
+				return Effect::succeed( null );
+			}
+			variables.worker.requestInterrupt();
+			variables.worker.awaitTermination();
+			var cleanup = variables.worker.takeCleanupFailure();
+			return isNull( cleanup ) ? Effect::succeed( null ) : Effect::failCause( cleanup );
+		} );
+	}
+}

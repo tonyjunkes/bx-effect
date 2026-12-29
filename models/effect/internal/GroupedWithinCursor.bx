@@ -1,0 +1,121 @@
+import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Queue;
+import bxModules.bxEffect.models.effect.context.Layer;
+import bxModules.bxEffect.models.effect.internal.StreamPump;
+
+/**
+ * One group, one deadline, and at most one outstanding source pull.
+ * Notifications share an inbox so a deadline never cancels or loses a value.
+ */
+class {
+
+	variables.events = Queue::unbounded();
+	variables.pump = null;
+	variables.limit = 0;
+	variables.delay = null;
+	variables.timer = null;
+	variables.group = [];
+	variables.pending = false;
+	variables.done = false;
+
+	/**
+	 * @size Maximum group size.
+	 * @delay Reusable sleep description, started only for a partial group.
+	 */
+	GroupedWithinCursor function init( required numeric size, required Effect delay ) {
+		variables.limit = arguments.size;
+		variables.delay = arguments.delay;
+		variables.pump = new StreamPump( variables.events );
+		return this;
+	}
+
+	/**
+	 * Opens the source without pulling or scheduling a timer.
+	 * @source Upstream Stream for this consumption.
+	 */
+	Effect function open( required any source ) {
+		// An empty Layer owns the pull lifetime without adding bindings or
+		// hiding builds inherited from the consumer behind a fresh memo.
+		return variables.pump.open( arguments.source, Layer::merge( [] ) ).as( this );
+	}
+
+	/**
+	 * Emits at most one group, leaving any already requested item for the next pull.
+	 * @demand Maximum number of groups requested.
+	 */
+	Effect function pull( numeric demand = 2147483647 ) {
+		if ( arguments.demand <= 0 ) { return Effect::succeed( attempt() ); }
+		return Effect::suspend( () => nextItem() );
+	}
+
+	/** Requests one item unless a previous deadline won with a pull still outstanding. */
+	private Effect function nextItem() {
+		if ( variables.done ) { return Effect::succeed( attempt() ); }
+		if ( variables.pending ) { return receive(); }
+		variables.pending = true;
+		return variables.pump.requestBatch( 1 ).flatMap( () => receive() );
+	}
+
+	/** A timeout leaves the request in flight, including a reply already queued behind it. */
+	private Effect function receive() {
+		return variables.events.take().flatMap( event => {
+			if ( event.kind == "timer" ) {
+				if ( isNull( variables.timer ) || event.id != variables.timer.id() ) { return receive(); }
+				variables.timer = null;
+				return Effect::fromExit( event.outcome ).flatMap( () => emit() );
+			}
+			variables.pending = false;
+			return variables.pump.accept( event ).flatMap( batch => {
+				if ( !batch.isPresent() ) {
+					variables.done = true;
+					return emit();
+				}
+				variables.group.append( batch.get(), true );
+				if ( variables.group.len() == variables.limit ) { return emit(); }
+				if ( variables.group.len() > 0 && isNull( variables.timer ) ) {
+					return startTimer().flatMap( () => nextItem() );
+				}
+				return nextItem();
+			} );
+		} );
+	}
+
+	/** Registers one timer under the consuming Scope before admitting the next pull. */
+	private Effect function startTimer() {
+		return Effect::scope().flatMap( owner =>
+			Effect::forkInScopeInstruction( variables.delay, owner, false, start => {
+				variables.timer = start();
+				return variables.timer;
+			} )
+		).map( child => {
+			var notifications = variables.events;
+			var timerId = child.id();
+			child.terminationFuture().then( outcome => {
+				notifications.offerNative( { kind: "timer", id: timerId, outcome: outcome } );
+				return null;
+			} );
+			return null;
+		} );
+	}
+
+	/** Cancels a losing timer before the consumer sees this group. */
+	private Effect function emit() {
+		stopTimer();
+		var values = variables.group;
+		variables.group = [];
+		return Effect::succeed( values.len() == 0 ? attempt() : attempt( [ values ] ) );
+	}
+
+	/** A late timer notification carries its original identity and cannot flush a later group. */
+	private void function stopTimer() {
+		if ( isNull( variables.timer ) ) { return; }
+		variables.timer.requestInterrupt();
+		variables.timer.awaitTermination();
+		variables.timer = null;
+	}
+
+	/** Stops the deadline before awaiting in-flight source work and release. */
+	Effect function close() {
+		return Effect::sync( () => stopTimer() ).ensuring( variables.pump.close() );
+	}
+}
