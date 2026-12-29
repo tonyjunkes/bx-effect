@@ -355,22 +355,23 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
-			it( "owns or immediately interrupts every detached Fiber while its ManagedRuntime closes concurrently", () => {
+			it( "awaits admitted workers and rejects late submissions when runFork races shutdown", () => {
 				var randomizer = new Random( 1102026 );
 				for ( var iteration = 1; iteration <= 12; iteration++ ) {
-					var detachedTag = ServiceTag::of( "stress/DetachedService" );
+					var workerTag = ServiceTag::of( "stress/WorkerService" );
 					var released = new AtomicInteger();
 					var started = new AtomicInteger();
 					var stopped = new AtomicInteger();
 					var stoppedAfterRelease = new AtomicInteger();
-					var handles = new java.util.concurrent.CopyOnWriteArrayList();
-					var managed = ManagedRuntime::make( Layer::scoped( detachedTag, Effect::acquireRelease(
+					var ready = new CountDownLatch( 1 );
+					var race = new CountDownLatch( 1 );
+					var managed = ManagedRuntime::make( Layer::effect( workerTag, Effect::acquireRelease(
 						Effect::succeed( "service" ),
 						( value ) => Effect::sync( () => released.incrementAndGet() )
 					) ) );
 					// Acquisition registers its release atomically, so every started worker is stopped exactly once.
 					var worker = Effect::acquireRelease(
-						Effect::service( detachedTag ).flatMap( () => Effect::sync( () => started.incrementAndGet() ) ),
+						Effect::service( workerTag ).flatMap( () => Effect::sync( () => started.incrementAndGet() ) ),
 						( value ) => Effect::sync( () => {
 							if ( released.get() > 0 ) {
 								stoppedAfterRelease.incrementAndGet();
@@ -378,25 +379,38 @@ class extends="testbox.system.BaseSpec" {
 							return stopped.incrementAndGet();
 						} )
 					).flatMap( () => Effect::fromBoxFuture( () => futureNew() ) );
-					var detachUntilRejected = ( next ) => worker.forkDetach().flatMap( ( detached ) => Effect::sync( () => {
-						handles.add( detached );
-						// Admitted workers wait forever, so a finished one means the runtime stopped admitting.
-						return !detached.isDone();
-					} ) ).flatMap( ( keepGoing ) => keepGoing ? Effect::suspend( () => next( next ) ) : Effect::succeed( handles.size() ) );
-					var forker = managed.runFork( detachUntilRejected( detachUntilRejected ) );
-					AsyncTestSupport::awaitCondition( () => handles.size() > 0, 5000 );
-					sleep( randomizer.nextInt( 4 ) );
-
-					var closeExit = managed.close();
-					expect( closeExit.isSuccess() ).toBeTrue();
+					var first = managed.runFork( worker );
+					AsyncTestSupport::awaitCondition( () => started.get() == 1, 5000 );
+					// Keep the submitter outside the runtime so close cannot interrupt the race itself.
+					var width = 9 + randomizer.nextInt( 8 );
+					var submissions = futureNew( () => {
+						var handles = [ managed.runFork( worker ) ];
+						ready.countDown();
+						awaitGate( race );
+						for ( var index = 1; index <= width; index++ ) {
+							handles.append( managed.runFork( worker ) );
+						}
+						return handles;
+					}, new EffectRuntime().executor() );
+					awaitGate( ready );
+					race.countDown();
+					var closing = managed.closeFuture();
+					var late = managed.runFork( worker );
+					var handles = submissions.get( 5000 );
+					expect( closing.get( 5000 ).isSuccess() ).toBeTrue();
 					expect( released.get() ).toBe( 1 );
-					AsyncTestSupport::awaitTermination( forker );
-					for ( var detached in handles ) {
-						expect( AsyncTestSupport::isTerminated( detached ) ).toBeTrue();
-						expect( detached.awaitSync().cause().isInterrupted() ).toBeTrue();
-					}
 					expect( stopped.get() ).toBe( started.get() );
 					expect( stoppedAfterRelease.get() ).toBe( 0 );
+					expect( first.awaitSync().cause().isInterrupted() ).toBeTrue();
+					expect( late.awaitSync().cause().error()._tag ).toBe( "ManagedRuntimeClosed" );
+					for ( var handle in handles ) {
+						AsyncTestSupport::awaitCondition( () => handle.isDone(), 5000 );
+						var failureCause = handle.awaitSync().cause();
+						if ( !failureCause.isInterrupted() ) {
+							expect( failureCause.kind() ).toBe( "Fail" );
+							expect( failureCause.error()._tag ).toBe( "ManagedRuntimeClosed" );
+						}
+					}
 				}
 			} );
 
