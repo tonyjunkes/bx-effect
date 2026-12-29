@@ -74,7 +74,7 @@ class {
 	}
 
 	/**
-	 * Starts a managed run and blocks on its public Fiber completion.
+	 * Waits for the run's terminal Exit, including cleanup if shutdown interrupts it.
 	 */
 	any function runSyncExit( required Effect program ) {
 		return runFork( arguments.program ).awaitSync();

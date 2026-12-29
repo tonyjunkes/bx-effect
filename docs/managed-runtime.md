@@ -57,6 +57,8 @@ Exit. Once closing begins, new runs do not execute user work and fail with the
 tagged expected error `ManagedRuntimeClosed`. Close requests interruption of
 active runs, waits for their Scope cleanup, then releases managed Layer
 resources once in LIFO order. Concurrent close calls share one completion.
+If shutdown interrupts a `runSyncExit()` call, the caller waits for that
+run's finalizers and receives its terminal Exit, including cleanup failures.
 Failed cleanup from runs interrupted by close is retained, marked as cleanup,
 before managed-service cleanup in the closing Exit, as are release failures
 from an application Layer build that close interrupted. Runs that completed

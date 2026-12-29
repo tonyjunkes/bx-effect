@@ -48,8 +48,8 @@ workloads, not arbitrary HTTP latency.
 
 The interruption and stalled mapping probes use the internal
 `fiber.terminationFuture().get( 30000 )` to bound the wait and include cleanup.
-Public completion through `awaitSync()` can precede finalization after
-cancellation. The stalled merge probe uses it for a normal drain.
+The stalled merge probe uses `awaitSync()` for a normal drain. It also waits
+through finalization after cancellation, with no built-in timeout.
 
 ## Application comparison
 

@@ -44,9 +44,14 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "succeeds join once every member has ended without failure, ignoring interrupted members", () => {
+				var waiting = new CopyOnWriteArrayList();
+				var blockedMember = AsyncTestSupport::recordWorker( waiting ).andThen( Effect::fromBoxFuture( () => futureNew() ) );
 				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::succeed( 1 ) )
-					.flatMap( () => workers.run( Effect::fromBoxFuture( () => futureNew() ) ) )
-					.flatMap( ( blocked ) => blocked.interrupt() )
+					.flatMap( () => workers.run( blockedMember ) )
+					.flatMap( ( blocked ) => {
+						AsyncTestSupport::awaitBlockedWorkers( waiting, 1 );
+						return blocked.interrupt();
+					} )
 					.flatMap( () => workers.join() )
 					.flatMap( () => workers.size() ) );
 				expect( Effect::runSync( program ) ).toBe( 0 );

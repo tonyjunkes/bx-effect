@@ -162,6 +162,7 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "does not cancel the shared run when the caller that started it is interrupted", () => {
+				var waiting = new CopyOnWriteArrayList();
 				var calls = new AtomicInteger( 0 );
 				var events = new CopyOnWriteArrayList();
 				var gate = Deferred::make();
@@ -170,10 +171,12 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( ( count ) => gate.await().as( count ) )
 					.onInterrupt( Effect::sync( () => events.add( "source:interrupted" ) ) );
 				var program = source.cached().flatMap( ( memo ) =>
-					memo.fork().flatMap( ( starter ) => started.await().flatMap( () => memo.fork().flatMap( ( waiter ) =>
-						starter.interrupt().tap( () => gate.succeed( true ) )
-							.flatMap( ( stopped ) => waiter.join().map( ( value ) => [ stopped.cause().isInterrupted(), value ] ) )
-					) ) )
+					memo.fork().flatMap( starter => started.await().andThen( AsyncTestSupport::recordWorker( waiting ).andThen( memo ).fork() )
+						.flatMap( waiter => {
+							AsyncTestSupport::awaitBlockedWorkers( waiting, 1 );
+							return starter.interrupt().tap( () => gate.succeed( true ) )
+								.flatMap( stopped => waiter.join().map( value => [ stopped.cause().isInterrupted(), value ] ) );
+						} ) )
 				);
 				expect( Effect::runSync( program ) ).toBe( [ true, 1 ] );
 				expect( calls.get() ).toBe( 1 );
@@ -181,16 +184,19 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "does not cancel the shared run when another waiter is interrupted", () => {
+				var waiting = new CopyOnWriteArrayList();
 				var calls = new AtomicInteger( 0 );
 				var gate = Deferred::make();
 				var started = Deferred::make();
 				var source = Effect::sync( () => calls.incrementAndGet() ).tap( () => started.succeed( true ) )
 					.flatMap( ( count ) => gate.await().as( count ) );
 				var program = source.cached().flatMap( ( memo ) =>
-					memo.fork().flatMap( ( starter ) => started.await().flatMap( () => memo.fork().flatMap( ( waiter ) =>
-						waiter.interrupt().tap( () => gate.succeed( true ) )
-							.flatMap( ( stopped ) => starter.join().map( ( value ) => [ stopped.cause().isInterrupted(), value ] ) )
-					) ) )
+					memo.fork().flatMap( starter => started.await().andThen( AsyncTestSupport::recordWorker( waiting ).andThen( memo ).fork() )
+						.flatMap( waiter => {
+							AsyncTestSupport::awaitBlockedWorkers( waiting, 1 );
+							return waiter.interrupt().tap( () => gate.succeed( true ) )
+								.flatMap( stopped => starter.join().map( value => [ stopped.cause().isInterrupted(), value ] ) );
+						} ) )
 				);
 				expect( Effect::runSync( program ) ).toBe( [ true, 1 ] );
 				expect( calls.get() ).toBe( 1 );
