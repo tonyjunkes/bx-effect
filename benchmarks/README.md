@@ -1,8 +1,9 @@
 # Benchmarks
 
 The benchmark scripts are local comparison tools with correctness checks. They
-are not CI timing gates. Each benchmark measures one subsystem through
-`BenchmarkSupport::measure()`: one warmup, then five timed samples, reporting
+are not CI timing gates. Start with the [application comparison](#application-comparison)
+to measure complete operations. The focused benchmarks below use
+`BenchmarkSupport::measure()` with one warmup and five timed samples, reporting
 minimum and median elapsed milliseconds. Checks that count side effects (Layer
 builds, Scope releases) derive their expected totals from the configured warmup
 and sample counts, and every benchmark prints the executor the runtime resolved.
@@ -45,10 +46,85 @@ full-GC requests make the readings indicative, not allocation profiles or
 byte-size guarantees for arbitrary sources. These timings describe those
 workloads, not arbitrary HTTP latency.
 
-Both Stream benchmarks wait with `fiber.terminationFuture().get( 30000 )`, a
-non-public Fiber method, on purpose: `fiber.await()` returns at public
-completion, before finalization finishes, so only the termination future makes
-the timing include cleanup and lets `drainedHeap` be read after finalization.
+The interruption and stalled mapping probes use the internal
+`fiber.terminationFuture().get( 30000 )` to bound the wait and include cleanup.
+Public completion through `awaitSync()` can precede finalization after
+cancellation. The stalled merge probe uses it for a normal drain.
+
+## Application comparison
+
+Use a quiet machine, Git, Python 3.9+ (standard library only), a Java 21+
+HotSpot JDK and a standalone BoxLang CLI JAR. Run from the repository root.
+The candidate defaults to the committed `HEAD`. Pass a commit or branch to
+`--candidate` to select another revision. Uncommitted module edits are excluded.
+
+```bash
+python benchmarks/compare.py /path/to/boxlang-1.20.1.jar
+python benchmarks/compare.py /path/to/boxlang-1.20.1.jar --candidate b8f9ded --pairs 3
+```
+
+The second command measures host variation with the same 2.0 code on both
+sides. Both commands require the 2.0 commit
+`b8f9ded3404ca132b2c170b6c98bedba07e33aa4` in local Git history.
+`compare.py` extracts only `models/`, `ModuleConfig.bx` and `box.json` with
+`git archive` into separate module directories in the printed, ignored
+`.boxlang/bench-*/` folder. It copies the same local `applicationBench.bxs`
+and `BenchmarkSupport.bx` to each side and disables coverage. Each JVM has a
+new home and class cache. The default three pairs alternate which side goes
+first (AB, BA, AB). Increase `--pairs` to repeat a noisy comparison.
+
+The runner verifies the loaded module paths, Java and BoxLang versions,
+resolved executor and work counts. Every JVM has a 180-second timeout.
+Check the numbered logs on failure. Each successful JVM saves its own JSON
+with raw batch `ns` and `bytes` plus operation and correctness counts. Keep
+these files, the host details, the scripts and `summary.json` with any
+performance conclusion. For a single checkout smoke run including local edits,
+use the prepared test home described [below](#running).
+
+```bash
+java -jar /path/to/boxlang-1.20.1.jar --bx-home .boxlang/test --bx-config tests/boxlang.json benchmarks/applicationBench.bxs
+```
+
+### What each operation includes
+
+| Scenario | Timed work and checks |
+| --- | --- |
+| `native.success`, `native.failure` | Read one order, parse JSON, price it or report invalid input, and close the reader in `finally`. |
+| `construct.*`, `request.fresh.*`, `request.reuse.*` | Build a scoped order description, build and run it, or run a prebuilt description. Each batch checks 32 totals or typed failures and 32 releases. Construction runs its checks after timing. |
+| `request.observed.*` | Reuse the same program with a counting observer. Compare with `request.reuse.*` for the default disabled path. |
+| `native.early`, `stream.early` | Read three JSON rows from a fresh reader and close it. Eight consumptions must stop before the invalid fourth row. |
+| `native.delayed`, `bounded.delayed` | One import of 12 ordered calls with 3 ms simulated I/O each. A latch fills the first window. Check actual peak four, all results and all slot releases. Native BoxFutures run in fixed groups of four. Bounded `forEach` can refill a slot as soon as it becomes free. |
+| `service.local` | Provide a pricing Layer for one quote, including build and release. |
+| `managed.cold`, `managed.warm` | Create a ManagedRuntime and obtain its first quote, or issue eight quotes after startup. Verify one build and one release per runtime. Close outside timing. Cold refers to application startup within a warmed JVM. |
+| `managed.shutdown` | Close while two runs using the same client are waiting on native futures. Check interruption, both finalizers before the single client release, and rejection after close. Worker startup and checks are outside timing. |
+
+Readers use in-memory strings so the import and order comparisons exclude
+disk and network variability. Native controls have no structured cancellation,
+Cause tracking or managed service ownership. Use `nativeStreamBench.bxs` for
+actual file reads and `effectRuntimeBench.bxs` for deep composition.
+
+### Interpreting results
+
+Two warmup batches and five measured batches per scenario all undergo the
+same checks. Elapsed time comes from `System.nanoTime()`. Allocation deltas
+come from HotSpot's `ThreadMXBean.getTotalThreadAllocatedBytes()` and include
+worker threads, harness overhead and background JVM activity. Treat them as
+samples. Use the JFR procedure below to investigate allocation sources.
+
+The console shows median nanoseconds per operation for both sides and
+candidate operations per second. Each side uses the median of its per-JVM
+medians. The summary also gives throughput for both sides and pooled p50
+and p90 of the five batch averages per JVM. These describe variation across
+batches. Individual request latency can vary within a batch.
+
+The change columns use the median percentage change across matched JVM
+pairs. A positive change means
+more time or more allocated bytes per operation. `REVIEW` marks an increase
+above 10% in at least three pairs with a median paired increase above 10%.
+`REPEAT` marks less consistent increases over 10%. Repeat on an idle host,
+check native controls, investigate repeatable regressions and record the
+evidence for accepting any trade-off. Timing flags never change the exit
+code. Failed correctness checks invalidate the comparison.
 
 ## Running
 
