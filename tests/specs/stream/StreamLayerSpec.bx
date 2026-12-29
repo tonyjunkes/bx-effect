@@ -1,0 +1,143 @@
+import models.effect.Effect@bxeffect;
+import models.effect.Stream@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import tests.resources.AsyncTestSupport;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Stream Layer lifetime", () => {
+
+			it( "shares one live reader across opening, pulls and close, isolated from downstream and sibling consumers", () => {
+				var readerTag = ServiceTag::of( "stream/Reader" );
+				var events = [];
+				var builds = 0;
+				var live = Layer::effect( readerTag, Effect::acquireRelease(
+					Effect::sync( () => {
+						builds++;
+						return { id: builds, open: true };
+					} ),
+					reader => Effect::sync( () => {
+						reader.open = false;
+						events.append( "release #reader.id#" );
+					} )
+				) );
+				var source = Stream::acquireRelease(
+					Effect::service( readerTag ),
+					reader => Effect::service( readerTag ).map( current =>
+						events.append( "close #reader.id# #current.id# #reader.open#" )
+					),
+					reader => Stream::fromArray( [ 1, 2, 3 ] ).mapEffect( row =>
+						Effect::service( readerTag ).map( current => "#reader.id# #current.id# #reader.open#" )
+					)
+				).provide( live ).take( 2 );
+				var consume = source.runForEach( row => Effect::service( readerTag ).map( outer =>
+					events.append( "#row# #outer#" )
+				) );
+				expect( builds ).toBe( 0 );
+				Effect::runSync( consume.flatMap( () => consume ).provideService( readerTag, "outer" ) );
+				expect( builds ).toBe( 2 );
+				expect( events ).toBe( [
+					"1 1 true outer", "1 1 true outer", "close 1 1 true", "release 1",
+					"2 2 true outer", "2 2 true outer", "close 2 2 true", "release 2"
+				] );
+			} );
+
+			it( "keeps a failed pull and both release failures when close prevents recovery", () => {
+				var readerTag = ServiceTag::of( "stream/Reader" );
+				var live = Layer::effect( readerTag, Effect::acquireRelease(
+					Effect::succeed( "reader" ), reader => Effect::fail( "service" )
+				) );
+				var source = Stream::acquireRelease(
+					Effect::service( readerTag ), reader => Effect::fail( "close" ),
+					reader => Stream::fail( "pull" )
+				).provide( live ).catchCause( failureCause => Stream::succeed( "recovered" ) );
+				var outcome = Effect::runSyncExit( source.runCollect() );
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.cause().failures() ).toBe( [ "pull", "close", "service" ] );
+				expect( outcome.cause().reasons().map( reason => reason.isCleanup() ) ).toBe( [ false, true, true ] );
+			} );
+
+			it( "awaits an interrupted pull and preserves its cleanup before releasing the service", () => {
+				var readerTag = ServiceTag::of( "stream/Reader" );
+				var events = [];
+				var waiting = futureNew();
+				var pending = futureNew();
+				var live = Layer::effect( readerTag, Effect::acquireRelease(
+					Effect::succeed( "reader" ), reader => Effect::sync( () => events.append( "service" ) )
+				) );
+				var source = Stream::fromEffect( Effect::fromBoxFuture( () => {
+					waiting.complete( true );
+					return pending;
+				} ).ensuring( Effect::fail( "pull cleanup" ) ) ).ensuring(
+					Effect::service( readerTag ).map( reader => events.append( reader ) )
+				).provide( live );
+				var running = Effect::runFork( source.runDrain() );
+				try {
+					waiting.get( 5000 );
+				} finally {
+					running.requestInterrupt();
+				}
+				var outcome = AsyncTestSupport::awaitTermination( running );
+				expect( outcome.cause().isInterrupted() ).toBeTrue();
+				expect( pending.isCancelled() ).toBeTrue();
+				expect( events ).toBe( [ "reader", "service" ] );
+				expect( outcome.cause().failures() ).toBe( [ "pull cleanup" ] );
+			} );
+
+			it( "borrows an enclosing build without closing or rebuilding it inside the source", () => {
+				var readerTag = ServiceTag::of( "stream/Shared" );
+				var builds = 0;
+				var releases = 0;
+				var live = Layer::effect( readerTag, Effect::acquireRelease(
+					Effect::sync( () => ++builds ), reader => Effect::sync( () => releases++ )
+				) );
+				var source = Stream::fromEffect( Effect::service( readerTag ).provide( live ) ).provide( live );
+				var program = source.runCollect().flatMap( rows =>
+					Effect::service( readerTag ).map( outer => [ rows, outer, releases ] )
+				).provide( live );
+				expect( Effect::runSync( program ) ).toBe( [ [ 1 ], 1, 0 ] );
+				expect( releases ).toBe( 1 );
+			} );
+
+			it( "preserves enclosing Layer reuse when grouping a supplied source", () => {
+				var readerTag = ServiceTag::of( "stream/Grouped" );
+				var builds = 0;
+				var live = Layer::effect( readerTag, Effect::sync( () => ++builds ) );
+				var source = Stream::fromEffect( Effect::service( readerTag ) ).provide( live );
+				var rows = source.groupedWithin( 2, 10, "seconds" ).runCollect().provide( live );
+				expect( Effect::runSync( rows ) ).toBe( [ [ 1 ] ] );
+				expect( builds ).toBe( 1 );
+			} );
+
+			it( "closes the service once when interruption prevents the source from finishing opening", () => {
+				var readerTag = ServiceTag::of( "stream/Opening" );
+				var releases = [];
+				var opening = futureNew();
+				var pending = futureNew();
+				var live = Layer::effect( readerTag, Effect::acquireRelease(
+					Effect::succeed( "reader" ), reader => Effect::sync( () => releases.append( reader ) )
+				) );
+				var source = Stream::acquireRelease(
+					Effect::fromBoxFuture( () => {
+						opening.complete( true );
+						return pending;
+					} ),
+					resource => Effect::sync( () => releases.append( "unacquired" ) ),
+					resource => Stream::empty()
+				).provide( live );
+				var running = Effect::runFork( source.runDrain() );
+				try {
+					opening.get( 5000 );
+				} finally {
+					running.requestInterrupt();
+				}
+				expect( AsyncTestSupport::awaitTermination( running ).cause().isInterrupted() ).toBeTrue();
+				expect( pending.isCancelled() ).toBeTrue();
+				expect( releases ).toBe( [ "reader" ] );
+			} );
+		} );
+	}
+
+}

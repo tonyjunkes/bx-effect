@@ -1,6 +1,6 @@
 {
     "name":"BX Effect",
-    "version":"2.0.0",
+    "version":"3.0.0",
     "location":"",
     "author":"Tony Junkes",
     "homepage":"https://github.com/tonyjunkes/bx-effect",
@@ -22,7 +22,7 @@
         "functional-programming"
     ],
     "boxlang":{
-        "minimumVersion":"1.18.0",
+        "minimumVersion":"1.20.1",
         "moduleName":"bxeffect"
     },
     "private":false,
@@ -33,12 +33,13 @@
         }
     ],
     "scripts":{
+        "coverage":"boxlang cli --bx-home .boxlang/coverage --bx-config tests/boxlang.coverage.json tests/Coverage.bx",
         "test:prepare":"boxlang cli --bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/PrepareFrameworks.bx",
         "test":"boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json testbox/system/runners/BoxLangRunner.bx --directory=tests.specs --stream --write-report=false --properties-summary=false --stacktrace=short",
         "test:frameworks":"boxlang cli --bx-home .boxlang/framework-runner --bx-config tests/boxlang.json tests/RunFrameworks.bx"
     },
     "devDependencies":{
-        "testbox":"^7.2.2+23",
+        "testbox":"7.3.1",
         "bx-derby":"1.1.0+5",
         "bx-coldbox":"8.3.0+36"
     },
@@ -57,6 +58,8 @@
         "benchmarks/**",
         "AGENTS.md",
         "CODING_STANDARDS.md",
+        "CONTRIBUTING.md",
+        "GLOSSARY.md",
         "docs/agents/**",
         "docs/adr/**"
     ]

@@ -2,6 +2,23 @@
 
 All notable changes to BX Effect are documented here.
 
+## 3.0.0
+
+Read the [migration guide](docs/migrating-to-3.0.md) before upgrading. BX Effect
+now requires BoxLang 1.20.1 or later and Java 21 or later.
+
+- Fiber `join()`, `await()` and `interrupt()` return lazy Effects. Use the
+  `Sync` variants at blocking boundaries. Start application workers with
+  `ManagedRuntime.runFork()` in place of `forkDetach()`.
+- A provided Layer outlives its workflow's children and local resources.
+  Streams share one provision per consumption. Use `Layer::effect` in place
+  of `Layer::scoped`.
+- Use `andThen` to sequence independent steps, named Effects with `all`, and
+  result mode to keep per-item expected failures. Pair races take two Effects.
+  Use `raceAll` or `raceAllFirst` for collections.
+- Retry budgets limit new attempts. `groupedWithin` batches Stream items by
+  size or time. Runtime diagnostics include run identifiers, timings and waits.
+
 ## 2.0.0 - 11-28-2026
 
 BX Effect 2.0 changes typed recovery, racing, `all`'s default and Layer sharing,

@@ -224,7 +224,7 @@ class extends="testbox.system.BaseSpec" {
 					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
 				).flatMap( ( ignored ) => Effect::sleep( 100 ).as( "slow" ) );
 				var winner = Effect::sleep( 10 ).as( "winner" );
-				var fiber = runtime.runFork( Effect::race( [ slow, winner ] ) );
+				var fiber = runtime.runFork( Effect::race( slow, winner ) );
 
 				awaitClockPending( clock, 2 );
 				clock.advance( 10 );

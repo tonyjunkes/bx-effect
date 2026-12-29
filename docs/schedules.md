@@ -1,7 +1,7 @@
 # Retry, Repeat, and Timeout
 
-`Schedule` is an in-process recurrence policy, not a replacement for BoxLang
-Scheduler or Scheduled Tasks.
+Use `Schedule` to control attempts within one run. Let the BoxLang Scheduler
+start recurring jobs. Durations default to milliseconds.
 
 ```boxlang
 request.retry( Schedule::recurs( 3 ) );
@@ -78,16 +78,15 @@ policy = Schedule::exponential( 250 )
 retried = oneAttempt.retry( policy );
 ```
 
-Elapsed time starts when the retry or repeat begins and reads the same runtime
-Clock as the delays, so time spent running attempts counts, and `TestClock` proves
-the behavior without sleeping. The budget is checked only when the next recurrence
-is decided, after the previous attempt completes. A decision made at 29.9 seconds
-still permits one more attempt, which may run past the budget.
+The budget starts with the initial attempt and includes work and waits.
+Before sleeping, the runtime checks the final delay, including backoff,
+jitter and any server-requested wait. It skips a delay that would put the
+next start at or beyond the deadline. It checks again on waking in case the
+clock advanced further. At second 59 of a 60-second budget, a request to
+wait 120 seconds ends the retries immediately.
 
-`upTo` is not `timeout`. A budget **stops scheduling new attempts** and never
-interrupts one that is running; the attempt finishes and its failure or value is
-returned. `timeout` is a hard deadline for the whole effect that requests
-interruption of the in-flight attempt. Combine them when both limits matter:
+A running attempt may finish after the budget. Its value or failure still
+counts. To request interruption of an active attempt, add a timeout.
 
 ```boxlang
 guarded = oneAttempt
@@ -95,9 +94,10 @@ guarded = oneAttempt
 	.retry( Schedule::spaced( 1, "seconds" ).upTo( 30, "seconds" ) );
 ```
 
-Here each attempt is cut off after five seconds, and no new attempt starts once 30
-seconds have elapsed. The native alternatives cover different jobs: BoxFuture
-`orTimeout` bounds one future, and the BoxLang Scheduler is calendar-only.
+Here each attempt gets its own five-second timer. If it expires, the runtime
+requests interruption and awaits cleanup. No retry starts at or after 30
+seconds. Putting `timeout` outside `retry` instead starts one timer for the
+whole sequence.
 
 Custom drivers and tests can call `next` directly. Its optional fifth argument,
 `startedAt`, is the Clock time in milliseconds when the first run started. It
@@ -231,12 +231,9 @@ recommendations = Effect::tryBoxFuture(
 page = recommendations.map( panel => renderPage( panel.isPresent() ? panel.get() : "" ) );
 ```
 
-The slow panel is simply absent past its deadline and the page renders without
-it. Past the deadline the pending native future is cancelled, which is
-interruption, so the outcome is an empty `Attempt` rather than a transport
-error. BoxFuture's `completeOnTimeout` supplies a fallback value but neither
-interrupts the Effect nor runs its finalizers; `timeoutOption` interrupts the
-source and awaits them.
+If the timer wins and cleanup succeeds, the page receives an empty Attempt.
+The runtime requests cancellation of the active future. The HTTP client
+determines how far cancellation reaches. A failed release still propagates.
 
 Timeouts are **cooperative**. The runtime interrupts and awaits the losing
 Fiber, including its finalizers, before returning. Synchronous user code that
@@ -254,25 +251,21 @@ created, so wall-clock adjustments do not change recurrence delays. It is an
 elapsed-time clock, not an authoritative timestamp source; use native BoxLang
 date/time APIs for calendar timestamps.
 
-For deterministic TestBox coverage, supply a `TestClock` when constructing a
-runtime and advance it explicitly. Every Schedule, `sleep`, and `timeout` then
-runs on simulated time without wall-clock waiting:
+Supply a `TestClock` to test time without TestBox or a real delay. This
+example registers a wait directly before advancing the clock.
 
 ```boxlang
 import models.effect.EffectRuntime@bxeffect;
 import models.effect.testing.TestClock@bxeffect;
 
-clock = new TestClock();
-runtime = new EffectRuntime( { clock: clock } );
-fiber = runtime.runFork( Effect::sleep( 5, "seconds" ) );
-
-clock.advance( 5, "seconds" );
-fiber.join();
+testTime = new TestClock();
+runtime = new EffectRuntime( { clock: testTime } );
+pending = runtime.clock().sleep( 5, "seconds" );
+println( testTime.pendingCount() ); // 1
+testTime.advance( 5, "seconds" );
+println( testTime.pendingCount() ); // 0
 ```
 
-`TestClock` is published test support for applications and modules that use BX
-Effect. It does not depend on TestBox, replace BoxLang Scheduled Tasks, or
-create an application scheduler.
-
-A zero-duration TestClock sleep completes immediately, so count-only recurrence
-needs no explicit clock advancement.
+When testing a program started with `runFork`, wait for `pendingCount()`
+to show that the Fiber registered its sleep before advancing time. Bound
+that wait in your test harness. Zero-duration sleeps complete immediately.
