@@ -89,7 +89,11 @@ class {
 	 */
 	void function attachProducer( required any fiber ) {
 		variables.producer = arguments.fiber;
-		publishOnCompletion( arguments.fiber, "producer", 0 );
+		var owner = arguments.fiber;
+		owner.completionFuture().handle( ( outcome, error ) => {
+			variables.events.offerNative( { kind: "producer", fiber: owner, outcome: outcome, error: error } );
+			return null;
+		} );
 	}
 
 	/** Acquires admission before each sequential source pull and forks one scoped mapper. */
@@ -101,29 +105,34 @@ class {
 			var value = batch.get()[ 1 ];
 			var index = variables.nextInput++;
 			return Effect::forkInScopeInstruction(
-				Effect::scoped( Effect::suspend( () => variables.mapper( value ) ) ), variables.mapperScope
-			).flatMap( fiber => {
-				publishOnCompletion( fiber, "mapped", index );
-				return Effect::suspend( () => produce() );
-			} );
+				Effect::scoped( Effect::suspend( () => variables.mapper( value ) ) ),
+				variables.mapperScope, false, start => trackMapper( start(), index )
+			).flatMap( () => produce() );
 		} );
 	}
 
 	/**
-	 * Publishes native outcomes without creating another task or replacing throwable identity.
-	 * @fiber Child whose public completion includes its local Scope cleanup.
-	 * @kind Producer or mapped-value event discriminator.
-	 * @index Mapping input position; unused for producer completion.
+	 * Makes publication part of the lifetime awaited by the producer. A source
+	 * failure can cancel public completion after a mapper has already failed,
+	 * so publish the terminal Exit before shutdown can report the source failure.
+	 * @fiber Mapper admitted under the mapper Scope lock.
+	 * @index Mapping input position.
 	 */
-	private void function publishOnCompletion( required any fiber, required string kind, required numeric index ) {
+	private any function trackMapper( required any fiber, required numeric index ) {
 		var owner = arguments.fiber;
-		var eventKind = arguments.kind;
 		var inputIndex = arguments.index;
-		var notifications = variables.events;
-		owner.completionFuture().handle( ( outcome, error ) => {
-			notifications.offerNative( { kind: eventKind, index: inputIndex, fiber: owner, outcome: outcome, error: error } );
-			return null;
+		var published = owner.terminationFuture().then( outcome => {
+			// Only suppress the interruption sent to this mapper during shutdown.
+			// Close still claims its cleanup. Other interruptions belong to the mapper's Cause.
+			if ( !variables.mapperScope.isAdmitting() && outcome.isFailure() && outcome.cause().reasons().some(
+				reason => reason.kind() == "Interrupt" && !reason.isCleanup() && reason.fiberId() == owner.id()
+			) ) {
+				return outcome;
+			}
+			variables.events.offerNative( { kind: "mapped", index: inputIndex, fiber: owner, outcome: outcome } );
+			return outcome;
 		} );
+		return owner.withTerminationFuture( published );
 	}
 
 	/** Drains observed failures before delivering a ready value or awaiting another event. */
