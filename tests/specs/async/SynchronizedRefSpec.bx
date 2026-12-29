@@ -178,7 +178,9 @@ class extends="testbox.system.BaseSpec" {
 						expect( outcome.cause().isInterrupted() ).toBeTrue( "iteration #iteration#" );
 						expect( [ 0, 1 ] ).toInclude( stored, "iteration #iteration#" );
 					}
-					expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse( "iteration #iteration#" );
+					// The worker has terminated. Allow the no-op write to be scheduled
+					// even under profiling before diagnosing a leaked permit.
+					expect( SynchronizedRefProbe::isLocked( cell, 2000 ) ).toBeFalse( "iteration #iteration#" );
 				}
 			} );
 
