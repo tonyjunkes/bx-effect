@@ -1,0 +1,26 @@
+import models.effect.Effect@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+
+/** Serve a cached value and return the application-owned refresh Fiber for observation. */
+class {
+
+	/**
+	 * Reads with the request's client and starts the refresh only after a successful read.
+	 * @managed Application runtime whose owner calls close() and inspects the shutdown Exit.
+	 * @clientTag Client with a synchronous read(key) and a refresh(key) returning a BoxFuture.
+	 * @cacheKey Durable key that can outlive this request.
+	 */
+	static Effect function read( required ManagedRuntime managed, required ServiceTag clientTag, required string cacheKey ) {
+		var owner = arguments.managed;
+		var key = arguments.cacheKey;
+		// Resolve the client again in the worker so it never captures a request override.
+		var refresh = Effect::service( arguments.clientTag ).flatMap( client =>
+			Effect::fromBoxFuture( () => client.refresh( key ) )
+		);
+		return Effect::service( arguments.clientTag )
+			.map( client => client.read( key ) )
+			.map( value => { value: value, refresh: owner.runFork( refresh ) } );
+	}
+
+}

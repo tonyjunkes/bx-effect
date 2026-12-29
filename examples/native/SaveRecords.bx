@@ -4,12 +4,13 @@ import models.effect.Effect@bxeffect;
 class {
 
 	/**
-	 * Writes two records atomically, mapping native database exceptions to an expected failure.
+	 * Writes one batch atomically, mapping native database exceptions to an expected failure.
 	 * @datasourceName Configured native datasource whose records table has an integer primary key.
+	 * @ids Record identifiers to insert in this transaction.
 	 */
-	static Effect function write( required string datasourceName, required numeric firstId, required numeric secondId ) {
+	static Effect function write( required string datasourceName, required array ids ) {
 		var nameToUse = arguments.datasourceName;
-		var identifiers = [ arguments.firstId, arguments.secondId ];
+		var identifiers = arguments.ids;
 		return Effect::suspend( () => {
 			try {
 				transaction datasource=nameToUse {
