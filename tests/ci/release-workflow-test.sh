@@ -127,20 +127,31 @@ framework_preparation() {
 }
 verification_matrix() {
   local version
-  for version in "          - '1.18.0'" '          - latest' '          - snapshot'; do
+  triggers "$pr" | grep -Fxq '      - bx-effect-3.0'
+  grep -Fxq "          version: '1.20.1'" "$windows"
+  jq -e '.boxlang.minimumVersion == "1.20.1" and .devDependencies.testbox == "7.3.1" and ((.dependencies // {}) | length) == 0' "$root/box.json"
+  for version in "          - '1.20.1'" '          - latest' '          - snapshot'; do
     grep -Fxq "$version" "$verify"
   done
   grep -Fxq '      fail-fast: false' "$verify"
 }
 # Latest-only checks, including packaging, so PRs surface packaging regressions before merge.
 latest_leg_checks() {
-  local name
-  for name in 'Verify release automation' 'Verify ColdBox HTTP integration' 'Inspect package metadata' 'Verify installed consumer'; do
+  local name file
+  for name in 'Verify release automation' 'Verify ColdBox HTTP integration' 'Inspect package metadata' 'Verify installed consumer' 'Verify coverage parity' 'Upload coverage reports'; do
     step "$name" "$verify" | grep -Fxq "        if: matrix.boxlang-version == 'latest'"
   done
   step 'Verify release automation' "$verify" | grep -Fq 'bash tests/ci/release-workflow-test.sh'
   step 'Inspect package metadata' "$verify" | grep -Fxq '        run: box package show'
-  step 'Verify installed consumer' "$verify" | grep -Fq 'smoke.bxs'
+  step 'Verify coverage parity' "$verify" | grep -Fq 'tests/Coverage.bx --baseline="$RUNNER_TEMP/tests/report.json"'
+  step 'Verify coverage parity' "$verify" | grep -Fq 'summary.md >> "$GITHUB_STEP_SUMMARY"'
+  step 'Upload coverage reports' "$verify" | grep -Fq 'uses: actions/upload-artifact@'
+  step 'Upload coverage reports' "$verify" | grep -Fq 'if-no-files-found: error'
+  jq -e '.scripts.coverage | contains("tests/Coverage.bx")' "$root/box.json"
+  for file in "$verify" "$windows"; do
+    grep -Fq 'tests/consumer/check.ps1' "$file"
+    [[ "$(grep -n 'tests/consumer/check.ps1' "$file" | cut -d: -f1)" -lt "$(grep -n 'name: Install development dependencies' "$file" | cut -d: -f1)" ]]
+  done
   [[ "$(grep -c 'box package show' "$verify")" == 1 ]]
   expect_failure grep -q 'box package show' "$pr" "$workflow"
 }
@@ -152,6 +163,8 @@ testbox_gates() {
     step "$name" "$verify" | grep -Fq "jq -e '.totalFail == 0 and .totalError == 0 and .totalPass > 0'"
   done
   step 'Run TestBox' "$verify" | grep -Fq -- '--directory=tests.specs '
+  step 'Run TestBox' "$verify" | grep -Fq 'tests.specs.frameworks.coldbox.ColdBoxSpec'
+  step 'Verify module setting override' "$verify" | grep -Fq '.totalSkipped == 0'
   step 'Verify module setting override' "$verify" | grep -Fq 'tests/boxlang.executor-override.json'
 }
 pinned_actions() {
