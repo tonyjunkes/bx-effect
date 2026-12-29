@@ -4,6 +4,18 @@ import benchmarks.BenchmarkSupport;
 delayMs = 20;
 sizes = [ 1, 8, 64, 256 ];
 
+joinsPerSample = 128;
+joined = Effect::succeed( "ready" ).fork().flatMap( child => child.join().as( child ) );
+joins = BenchmarkSupport::measure( () => {
+	for ( var index = 1; index <= joinsPerSample; index++ ) {
+		var child = Effect::runSync( joined );
+		if ( !child.isDone() || child.joinSync() != "ready" ) {
+			throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Joined child lost its terminal value" );
+		}
+	}
+} );
+writeOutput( "executor=#BenchmarkSupport::executor()# joins=#joinsPerSample# samples=#joins.sampleCount# minimumMs=#joins.minimumMs# medianMs=#joins.medianMs# " );
+
 for ( size in sizes ) {
 	programs = [];
 	for ( index = 1; index <= size; index++ ) {
