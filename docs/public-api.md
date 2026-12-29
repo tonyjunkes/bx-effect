@@ -102,7 +102,10 @@ instances. Each takes one program and starts a run with its own root Scope.
 
 - `models.effect.EffectRuntime@bxeffect` supports `new EffectRuntime(options)`,
   the five runners, `executor()` and `clock()`. Options are `executor`, `clock`
-  and `observer`. The module setting `defaultExecutor` defaults to `io-tasks`.
+  and `observer`. An [observer](observability.md) receives `(eventName, details)`
+  directly or through `onEvent`. Events share a `runId` across child Fibers,
+  identify waits by `instruction` and report elapsed time in `durationMs`.
+  The module setting `defaultExecutor` defaults to `io-tasks`.
   BoxLang owns the executor.
 - `models.effect.ManagedRuntime@bxeffect` supports `make(layer, options)`,
   the five runners, `close()`, `closeFuture()` and `isClosed()`. A
