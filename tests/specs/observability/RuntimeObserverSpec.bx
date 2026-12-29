@@ -2,6 +2,8 @@ import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
 import models.effect.Queue@bxeffect;
 import models.effect.Schedule@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
 import models.effect.observability.LoggingObserver@bxeffect;
 import java.util.concurrent.atomic.AtomicBoolean;
 import tests.resources.AsyncTestSupport;
@@ -11,6 +13,85 @@ class extends="testbox.system.BaseSpec" {
 
 	function run() {
 		describe( "Runtime observer boundary", () => {
+
+			it( "labels a shared Layer wait in metadata without logging the service", () => {
+				var logger = new RecordingLogger();
+				var runtime = new EffectRuntime( { observer: LoggingObserver::make( logger ) } );
+				var token = ServiceTag::of( "private-client" );
+				var live = Layer::succeed( token, "private-service" );
+				expect( runtime.runSync( Effect::service( token ).provide( live ).provide( live ) ) ).toBe( "private-service" );
+
+				var messages = logger.entries().map( entry => entry.message ).toList();
+				expect( messages ).toInclude( "AwaitLayerBuild" );
+				expect( messages ).toInclude( "durationMs" );
+				expect( messages ).toInclude( "runId" );
+				expect( messages ).notToInclude( "private-" );
+			} );
+
+			it( "distinguishes a collection waiting for a child from an overlapping run", () => {
+				var recorded = new java.util.concurrent.ConcurrentLinkedQueue();
+				var waiting = new AtomicBoolean( false );
+				var runtime = new EffectRuntime( { observer: ( eventName, details ) => {
+					recorded.add( { name: eventName, details: details } );
+					if ( eventName == "effect:suspended" && details.instruction == "AwaitCompletion" ) {
+						waiting.set( true );
+					}
+				} } );
+				var gate = futureNew();
+				var pending = runtime.runFuture( Effect::all( [
+					Effect::fromBoxFuture( () => gate ), Effect::succeed( 2 )
+				], { concurrency: 2 } ) );
+				try {
+					AsyncTestSupport::awaitCondition( () => waiting.get(), 5000 );
+					expect( runtime.runSync( Effect::succeed( "other" ) ) ).toBe( "other" );
+				} finally {
+					gate.complete( 1 );
+				}
+				expect( pending.get( 5000 ) ).toBe( [ 1, 2 ] );
+				var events = recorded.toArray();
+				var firstId = events[ 1 ].details.runId;
+				var otherId = "";
+				var resumes = [];
+				for ( var event in events ) {
+					if ( event.name == "runtime:completed" && event.details.exit.value() == "other" ) {
+						otherId = event.details.runId;
+					} else if ( event.name == "effect:resumed" ) {
+						expect( event.details.runId ).toBe( firstId );
+						resumes.append( event.details.instruction );
+					}
+				}
+				expect( otherId ).notToBeEmpty();
+				expect( otherId ).notToBe( firstId );
+				expect( events[ events.len() ].details.runId ).toBe( firstId );
+				expect( resumes ).toInclude( "AwaitCompletion" );
+				expect( resumes ).toInclude( "AsyncFuture" );
+			} );
+
+			it( "keeps cleanup waits in the same run while retaining failures through a broken observer", () => {
+				var recorded = [];
+				var runtime = new EffectRuntime( { observer: ( eventName, details ) => {
+					recorded.append( { name: eventName, details: details } );
+					throw( type: "bxeffect.testing.ObserverFailureException", message: "observer failed" );
+				} } );
+				var released = [];
+				var release = name => Effect::fromBoxFuture( () => {
+					released.append( name );
+					return futureNew( "closed" );
+				} );
+				var program = Effect::acquireRelease( Effect::succeed( "reader" ), release )
+					.andThen( Effect::fail( "read" ) )
+					.ensuring( release( "buffer" ).andThen( Effect::die( "flush" ) ) );
+				var outcome = runtime.runSyncExit( program );
+				expect( released ).toBe( [ "buffer", "reader" ] );
+				expect( outcome.cause().failures() ).toBe( [ "read" ] );
+				expect( outcome.cause().defects() ).toBe( [ "flush" ] );
+				expect( countEvents( recorded, "effect:resumed" ) ).toBe( 2 );
+				expect( countEvents( recorded, "runtime:completed" ) ).toBe( 1 );
+				expect( countEvents( recorded, "defect:unhandled" ) ).toBe( 1 );
+				for ( var event in recorded ) {
+					expect( event.details.runId ).toBe( recorded.first().details.runId );
+				}
+			} );
 
 			it( "identifies an interrupted Queue wait even when the observer throws on every event", () => {
 				var recorded = new java.util.concurrent.ConcurrentLinkedQueue();

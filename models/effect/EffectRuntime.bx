@@ -224,7 +224,8 @@ class {
 		any controlState = null,
 		any sharedScope = null,
 		any sharedLayerMemo = null,
-		any executionDiagnostics = null
+		any executionDiagnostics = null,
+		boolean finalizing = false
 	) {
 		var diagnostics = arguments.executionDiagnostics;
 		if ( isNull( diagnostics ) && !isNull( variables.observer ) ) {
@@ -264,7 +265,7 @@ class {
 			switch ( current.kind ) {
 				case "Succeed":
 					if ( continuations.isEmpty() ) {
-						return finishExit( Exit::success( current.value ), state.scope, ownsScope, arguments.controlState, diagnostics );
+						return finishExit( Exit::success( current.value ), state.scope, ownsScope, arguments.controlState, diagnostics, arguments.finalizing );
 					}
 					var successFrame = continuations.removeLast();
 					try {
@@ -317,7 +318,7 @@ class {
 					var unwound = unwindFailure( current, state, continuations, arguments.controlState );
 					current = unwound.current;
 					if ( !unwound.recovered ) {
-						return finishExit( Exit::failure( current.cause ), state.scope, ownsScope, arguments.controlState, diagnostics );
+						return finishExit( Exit::failure( current.cause ), state.scope, ownsScope, arguments.controlState, diagnostics, arguments.finalizing );
 					}
 					break;
 
@@ -475,7 +476,7 @@ class {
 				// release here and retain both registration and cleanup failures.
 				var releaseExit = executeFrameFinalizer(
 					resourceReleaseHandler( releaseFunction, acquiredResource ),
-					Exit::failure( registrationCause ), state.context
+					Exit::failure( registrationCause ), state.context, state.diagnostics
 				);
 				current = haltInstruction( releaseExit.isFailure()
 					? Cause::sequential( registrationCause, retainCleanup( releaseExit.cause(), arguments.controlState ) )
@@ -512,7 +513,7 @@ class {
 			var finalizerExit = executeFrameFinalizer(
 				successFrame.handler,
 				Exit::success( current.value ),
-				state.context
+				state.context, state.diagnostics
 			);
 			if ( finalizerExit.isFailure() ) {
 				current = haltInstruction( retainCleanup( finalizerExit.cause(), arguments.controlState ) );
@@ -640,7 +641,7 @@ class {
 				var cleanupExit = executeFrameFinalizer(
 					failureFrame.handler,
 					Exit::failure( current.cause ),
-					state.context
+					state.context, state.diagnostics
 				);
 				if ( cleanupExit.isFailure() ) {
 					current = haltInstruction(
@@ -1072,12 +1073,14 @@ class {
 
 			case "AwaitLayerBuild":
 				var waiterFuture = null;
+				var waitStarted = null;
 				try {
 					waiterFuture = current.outcomeFuture.then( ( outcome ) => outcome );
 					// Cancel this dependent waiter, never the shared build future.
 					if ( !isNull( arguments.controlState ) ) {
 						arguments.controlState.setActiveFuture( waiterFuture );
 					}
+					if ( !isNull( state.diagnostics ) ) { waitStarted = state.diagnostics.suspend( "AwaitLayerBuild" ); }
 					var layerOutcome = waiterFuture.get();
 					current = layerOutcome.isSuccess()
 						? { kind: "Succeed", value: current.baseContext.merge( layerOutcome.value() ) }
@@ -1088,6 +1091,7 @@ class {
 					if ( !isNull( waiterFuture ) && !isNull( arguments.controlState ) ) {
 						arguments.controlState.clearActiveFuture( waiterFuture );
 					}
+					if ( !isNull( waitStarted ) ) { state.diagnostics.resume( "AwaitLayerBuild", waitStarted ); }
 				}
 				break;
 
@@ -1447,16 +1451,17 @@ class {
 		required Scope activeScope,
 		boolean closeScope = true,
 		any controlState = null,
-		any diagnostics = null
+		any diagnostics = null,
+		boolean finalizing = false
 	) {
 		var completedExit = arguments.initialExit;
 		if ( arguments.closeScope ) {
-			completedExit = closeOwnedScope( completedExit, arguments.activeScope, arguments.controlState, diagnostics );
+			completedExit = closeOwnedScope( completedExit, arguments.activeScope, arguments.controlState, diagnostics, !arguments.finalizing );
 		}
 		if ( !isNull( arguments.controlState ) ) {
 			arguments.controlState.completeCleanup( completedExit );
 		}
-		if ( !isNull( diagnostics ) ) { diagnostics.complete( completedExit, arguments.closeScope ); }
+		if ( !isNull( diagnostics ) && !arguments.finalizing ) { diagnostics.complete( completedExit, arguments.closeScope ); }
 		return completedExit;
 	}
 
@@ -1467,18 +1472,24 @@ class {
 	 * @activeScope Root or local Scope whose work must finish before its resources are released.
 	 * @controlState Optional Fiber control for cleanup provenance, not finalizer cancellation.
 	 */
-	private any function closeOwnedScope( required any initialExit, required Scope activeScope, any controlState = null, any diagnostics = null ) {
+	private any function closeOwnedScope(
+		required any initialExit,
+		required Scope activeScope,
+		any controlState = null,
+		any diagnostics = null,
+		boolean reportScope = true
+	) {
 		var completedExit = arguments.initialExit;
-		var closingAt = isNull( diagnostics ) ? null : diagnostics.emit( "scope:closing", { exit: completedExit } );
+		var closingAt = !arguments.reportScope || isNull( diagnostics ) ? null : diagnostics.emit( "scope:closing", { exit: completedExit } );
 		completedExit = appendCleanup( completedExit, arguments.activeScope.shutdownChildren(), arguments.controlState );
 		// Children may still use this lifetime's resources during finalization.
 		for ( var finalizerEntry in arguments.activeScope.close() ) {
-			var finalizerExit = runFinalizerEntry( finalizerEntry );
+			var finalizerExit = runFinalizerEntry( finalizerEntry, diagnostics );
 			if ( finalizerExit.isFailure() ) {
 				completedExit = appendCleanup( completedExit, finalizerExit.cause(), arguments.controlState );
 			}
 		}
-		if ( !isNull( diagnostics ) ) { diagnostics.emit( "scope:closed", { exit: completedExit }, closingAt ); }
+		if ( !isNull( closingAt ) ) { diagnostics.emit( "scope:closed", { exit: completedExit }, closingAt ); }
 		return completedExit;
 	}
 
@@ -1550,28 +1561,17 @@ class {
 	private any function executeFrameFinalizer(
 		required function handler,
 		required any completedExit,
-		required Context finalizerContext
+		required Context finalizerContext,
+		any diagnostics = null
 	) {
-		var exitHandler = arguments.handler;
-		var exitValue = arguments.completedExit;
-		var contextToUse = arguments.finalizerContext;
-		return runFinalizer(
-			() => exitHandler( exitValue ),
-			contextToUse
-		);
-	}
-
-	/**
-	 * Runs a finalizer in a fresh runtime without inheriting the interrupted Fiber control.
-	 *
-	 * @finalizer Zero-argument callback returning the cleanup Effect.
-	 * @finalizerContext Context captured at the cleanup boundary or registration site.
-	 */
-	private any function runFinalizer( required function finalizer, required Context finalizerContext ) {
 		try {
-			return finalizerRuntime().runSyncExitWithContext(
-				arguments.finalizer(),
-				arguments.finalizerContext
+			// A fresh Scope and no cancellation control isolate cleanup. Its
+			// waits and children still belong to the same observed execution.
+			return runSyncExitWithContext(
+				program: arguments.handler( arguments.completedExit ),
+				initialContext: arguments.finalizerContext,
+				executionDiagnostics: diagnostics,
+				finalizing: true
 			);
 		} catch ( any error ) {
 			ThrowablePolicy::rethrowIfFatal( error );
@@ -1580,25 +1580,20 @@ class {
 	}
 
 	/**
-	 * Creates a runtime for one finalizer that keeps this runtime's executor and Clock.
-	 */
-	private EffectRuntime function finalizerRuntime() {
-		return new EffectRuntime( { executor: executor(), clock: variables.clock } );
-	}
-
-	/**
 	 * Executes a stored release or finalizer with its registration Context.
 	 *
 	 * @finalizerEntry Stored callback/resource entry with its captured Context.
 	 */
-	private any function runFinalizerEntry( required struct finalizerEntry ) {
+	private any function runFinalizerEntry( required struct finalizerEntry, any diagnostics = null ) {
 		try {
 			var finalizerProgram = structKeyExists( arguments.finalizerEntry, "kind" )
 				? arguments.finalizerEntry.release( arguments.finalizerEntry.resource )
 				: arguments.finalizerEntry.finalizer();
-			return finalizerRuntime().runSyncExitWithContext(
-				finalizerProgram,
-				arguments.finalizerEntry.context
+			return runSyncExitWithContext(
+				program: finalizerProgram,
+				initialContext: arguments.finalizerEntry.context,
+				executionDiagnostics: diagnostics,
+				finalizing: true
 			);
 		} catch ( any error ) {
 			ThrowablePolicy::rethrowIfFatal( error );
@@ -1831,6 +1826,7 @@ class {
 			if ( !isNull( arguments.controlState ) ) {
 				arguments.controlState.setActiveFuture( wakeup );
 			}
+			var waitStarted = isNull( state.diagnostics ) ? null : state.diagnostics.suspend( "AwaitCompletion" );
 			try {
 				wakeup.get();
 			} catch ( any error ) {
@@ -1841,6 +1837,7 @@ class {
 				if ( !isNull( arguments.controlState ) ) {
 					arguments.controlState.clearActiveFuture( wakeup );
 				}
+				if ( !isNull( state.diagnostics ) ) { state.diagnostics.resume( "AwaitCompletion", waitStarted ); }
 			}
 		}
 	}
