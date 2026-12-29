@@ -51,6 +51,68 @@ The interruption and stalled mapping probes use the internal
 Public completion through `awaitSync()` can precede finalization after
 cancellation. The stalled merge probe uses it for a normal drain.
 
+## Race completion comparison
+
+From a prepared checkout, run the following commands with Python 3.9+, local
+Git history and a standalone BoxLang 1.20.1 JAR. Repeat the Java command in
+three fresh JVMs and retain the output, including raw nanosecond deltas.
+
+```bash
+python benchmarks/prepareRace.py
+java -jar /path/to/boxlang-1.20.1.jar --bx-home .boxlang/test --bx-config tests/boxlang.json benchmarks/raceBench.bxs
+```
+
+`prepareRace.py` reads the scanning interpreter from commit `c57bd02`, which
+already uses immediate Fiber interruption. It stages a renamed class under
+ignored `benchmarks/build/` and updates the internal Scope type. Use it only
+for this benchmark. Both interpreters use the checkout's Effect, Fiber,
+Cause, Scope implementation and executor. This compares two interpreter
+revisions on the same race, so differences can include other dispatch costs.
+
+`raceBench.bxs` prebuilds one first-success race of 128 immediate Effects
+per scenario. Only input 1 succeeds, only input 128 succeeds, or every
+input fails. Position is input order, independent of notification order.
+Within one JVM the interpreters alternate which runs first. Each gets three
+warmups and five timed `runSyncExit` calls per scenario, including admission
+and loser shutdown. Construction and correctness checks are outside the
+`System.nanoTime()` interval. The driver checks the winner or the ordered
+failure values after every call and rejects profiling or mismatched executors.
+
+### Why queue notifications
+
+The scan rebuilt a pending list and called `asyncAny` again after each failed
+contender. In an all-failed race that visits a quadratic number of entries.
+BoxLang 1.20.1's `BoxFuture` extends `CompletableFuture`. Its inherited
+[`handle`](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CompletableFuture.html#handle(java.util.function.BiFunction))
+receives either the value or the original rejection, including failures that
+`asyncAny` can expose as diagnostic structs. The runtime installs one handler
+per child. A lock protects the completion queue and installation of a
+cancellable `futureNew()` wakeup when empty. Producers signal outside the lock.
+The parent still interrupts and awaits children through termination before
+releasing resources. The queue avoids repeated scans and preserves fatal
+rejections without another task per child.
+
+### Recorded samples
+
+The original three matched sessions used `io-tasks` for both sides. The
+table shows per-JVM medians in milliseconds, in run order. The original
+driver checked the failure count. Its temporary scan source was unavailable
+for verification, so the reproducible driver above pins a local Git revision
+and checks every failure value.
+
+| Successful input | Scan | Queue |
+| --- | --- | --- |
+| 1 | 210.16, 108.68, 155.38 | 159.76, 197.74, 153.56 |
+| 128 | 206.80, 244.64, 234.46 | 120.56, 82.89, 113.56 |
+| None | 177.93, 256.51, 205.24 | 156.80, 130.89, 161.39 |
+
+The last-position and all-failed scenarios favored the queue in every pair.
+The first-position result varied from a gain to a substantial slowdown.
+There is little scanning to avoid when the first available success wins
+immediately, and callbacks still cost work for every contender. These
+samples support removing repeated scans. They do not establish a general
+speedup or a timing threshold.
+
 ## Application comparison
 
 Use a quiet machine, Git, Python 3.9+ (standard library only), a Java 21+

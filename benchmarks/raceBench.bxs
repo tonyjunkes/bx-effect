@@ -1,0 +1,40 @@
+import java.lang.System;
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import benchmarks.build.ReferenceRaceRuntime;
+
+// See benchmarks/README.md for the Git revision providing the scan implementation.
+runtimes = { scan: new ReferenceRaceRuntime(), queued: new EffectRuntime() };
+if ( getBoxRuntime().getConfiguration().codeProfilerEnabled || runtimes.scan.executor() != runtimes.queued.executor() ) {
+	throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Disable coverage and use matching executors" );
+}
+println( "java=#System.getProperty( 'java.version' )# boxlang=#server.boxlang.version# executor=#runtimes.queued.executor()#" );
+
+width = 128;
+for ( winner in [ 1, width, 0 ] ) {
+	branches = [];
+	expected = [];
+	for ( index = 1; index <= width; index++ ) {
+		branches.append( index == winner ? Effect::succeed( index ) : Effect::fail( index ) );
+		expected.append( index );
+	}
+	program = Effect::raceAll( branches );
+	samples = { scan: [], queued: [] };
+	for ( iteration = 1; iteration <= 8; iteration++ ) {
+		for ( variant in ( iteration % 2 ? [ "scan", "queued" ] : [ "queued", "scan" ] ) ) {
+			runtime = runtimes[ variant ];
+			startedAt = System.nanoTime();
+			outcome = runtime.runSyncExit( program );
+			elapsed = System.nanoTime() - startedAt;
+			if ( winner > 0 ? outcome.value() != winner : outcome.cause().failures() != expected ) {
+				throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Incorrect #variant# race with winner #winner#" );
+			}
+			if ( iteration > 3 ) { samples[ variant ].append( elapsed ); }
+		}
+	}
+	for ( variant in [ "scan", "queued" ] ) {
+		raw = jsonSerialize( samples[ variant ] );
+		medianMs = samples[ variant ].sort( "numeric" )[ 3 ] / 1000000;
+		println( "winner=#winner# #variant# ns=#raw# medianMs=#medianMs#" );
+	}
+}
