@@ -144,7 +144,11 @@ class {
 			// either already finalized or included in the shutdown wait.
 			var runsToStop = [];
 			for ( var activeFiber in variables.activeRuns.values() ) {
-				runsToStop.append( activeFiber );
+				// Terminal waits can return before the registry removal callback runs.
+				// A cancelled run still belongs here until its cleanup actually finishes.
+				if ( !activeFiber.isTerminated() ) {
+					runsToStop.append( activeFiber );
+				}
 			}
 			var buildToStop = variables.buildFiber;
 			var buildToAwait = variables.buildOutcomeFuture;

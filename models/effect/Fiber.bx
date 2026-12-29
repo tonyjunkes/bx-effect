@@ -167,6 +167,13 @@ class {
 	}
 
 	/**
+	 * Internal: checks finalization without treating public cancellation as termination.
+	 */
+	boolean function isTerminated() {
+		return variables.terminationFuture.isDone();
+	}
+
+	/**
 	 * Blocks until interpreter finalization has finished, even after public cancellation.
 	 */
 	Fiber function awaitTermination() {
