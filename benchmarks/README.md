@@ -46,10 +46,10 @@ full-GC requests make the readings indicative, not allocation profiles or
 byte-size guarantees for arbitrary sources. These timings describe those
 workloads, not arbitrary HTTP latency.
 
-Both Stream benchmarks wait with `fiber.terminationFuture().get( 30000 )`, a
-non-public Fiber method, on purpose: `fiber.await()` returns at public
-completion, before finalization finishes, so only the termination future makes
-the timing include cleanup and lets `drainedHeap` be read after finalization.
+The interruption and stalled mapping probes use the internal
+`fiber.terminationFuture().get( 30000 )` to bound the wait and include cleanup.
+Public completion through `awaitSync()` can precede finalization after
+cancellation. The stalled merge probe uses it for a normal drain.
 
 ## Application comparison
 
