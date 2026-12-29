@@ -107,4 +107,5 @@ defaults. For agent-assisted application development, copy [SKILL.md](SKILL.md)
 to `bx-effect/SKILL.md` in your agent's skills directory.
 
 BX Effect takes inspiration from [Effect](https://effect.website/).
-See [Contributing](CONTRIBUTING.md) to report a bug or contribute a change.
+See [Contributing](https://github.com/tonyjunkes/bx-effect/blob/main/CONTRIBUTING.md)
+to report a bug or contribute a change.
