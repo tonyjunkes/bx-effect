@@ -21,7 +21,7 @@ class {
 	/**
 	 * Creates a run's root Scope, or a Scope that belongs to an existing run.
 	 *
-	 * @runRoot Internal: root Scope of the run this Scope belongs to; null makes this Scope a run root.
+	 * @runRoot Root target containing the run identity and bindings. Omit for a new run.
 	 */
 	ScopeState function init( any runRoot = null ) {
 		variables.runRoot = arguments.runRoot;
@@ -82,6 +82,9 @@ class {
 	 *
 	 * Its owning Fiber is already tracked by the enclosing Scope. The interpreter
 	 * closes this local Scope before its owner terminates.
+	 *
+	 * @bindings Context visible immediately before entering this lifetime.
+	 * @layerMemo Build memo available at the enclosing lifetime.
 	 */
 	ScopeState function openLocalScope( required Context bindings, required any layerMemo ) {
 		// Remember this branch's root bindings before crossing the first lifetime

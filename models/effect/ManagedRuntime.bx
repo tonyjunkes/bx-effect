@@ -42,7 +42,7 @@ class {
 	ManagedRuntime function init( required any applicationLayer, struct options = {} ) {
 		if (
 			!isObject( arguments.applicationLayer )
-			|| !structKeyExists( arguments.applicationLayer, "build" )
+			|| !structKeyExists( arguments.applicationLayer, "internalRecipe" )
 			|| !structKeyExists( arguments.applicationLayer, "identity" )
 		) {
 			throw(

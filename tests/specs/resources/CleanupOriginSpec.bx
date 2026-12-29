@@ -133,7 +133,7 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "marks managed service release failures at ManagedRuntime close", () => {
 				var managedTag = ServiceTag::of( "cleanupOrigin/Managed" );
-				var managed = ManagedRuntime::make( Layer::scoped( managedTag, Effect::acquireRelease(
+				var managed = ManagedRuntime::make( Layer::effect( managedTag, Effect::acquireRelease(
 					Effect::succeed( "service" ),
 					( resource ) => Effect::fail( "service-release" )
 				) ) );
@@ -146,7 +146,7 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "marks partial-build release failures after a failed ManagedRuntime build", () => {
 				var managed = ManagedRuntime::make( Layer::merge( [
-					Layer::scoped( ServiceTag::of( "cleanupOrigin/First" ), Effect::acquireRelease(
+					Layer::effect( ServiceTag::of( "cleanupOrigin/First" ), Effect::acquireRelease(
 						Effect::succeed( "first" ),
 						( resource ) => Effect::fail( "first-release" )
 					) ),

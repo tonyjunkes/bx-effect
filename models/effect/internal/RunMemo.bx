@@ -45,7 +45,7 @@ class {
 	/**
 	 * Describes joining, or electing, the shared execution of one run.
 	 *
-	 * @runRoot Root Scope identifying the caller's run.
+	 * @runRoot Root target identifying the caller's run and the bindings for fallback.
 	 */
 	private Effect function awaitRun( required struct runRoot ) {
 		var root = arguments.runRoot;
@@ -139,7 +139,7 @@ class {
 	 * Returns the run's entry, creating one owned by an admitting Scope; null when the run admits no work.
 	 * The run's root Scope removes the entry when it closes.
 	 *
-	 * @runRoot Root Scope identifying the run.
+	 * @runRoot Root target of the calling branch.
 	 */
 	private any function entryFor( required struct runRoot ) {
 		var memoRun = arguments.runRoot.scope;

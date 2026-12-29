@@ -122,8 +122,10 @@ without running the child. Interrupting the forking Fiber after `forkIn` starts
 never leaves a child outside its Scope; the target still interrupts and awaits
 it. A worker targeting an enclosing Scope sees services available to that
 owner. If a temporary Layer replaced a client, the worker gets the outer
-binding or a missing-service defect. The same rule applies to members of an
-outer FiberSet. A closure can still capture a handle directly. Pass durable
+binding or a missing-service defect. Capture the target where the
+worker's services are visible. A worker submitted by another Fiber still
+uses that target's bindings. The same rule applies to members of an
+outer FiberSet and shared cached work. A closure can still capture a handle directly. Pass durable
 data such as page keys and resolve the client inside the worker.
 
 Starting a native future directly does not register it as a child. Use

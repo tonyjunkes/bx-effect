@@ -70,12 +70,12 @@ class extends="testbox.system.BaseSpec" {
 					var ready = new CountDownLatch( 16 );
 					var workers = new java.util.concurrent.CopyOnWriteArrayList();
 					var pending = futureNew();
-					var shared = Layer::scoped( tag, Effect::acquireRelease(
+					var shared = Layer::effect( tag, Effect::acquireRelease(
 						Effect::fromBoxFuture( () => { builds.incrementAndGet(); entered.countDown(); return pending; } ),
 						( resource ) => Effect::sync( () => releases.incrementAndGet() ) ) );
 					var branch = Effect::sync( () => { workers.add( java.lang.Thread::currentThread() ); ready.countDown(); } )
 						// Root-level build requests contend in one memo; sibling provides would build privately.
-						.flatMap( () => Layer::merge( [ shared ] ).build( Context::empty() ) )
+						.flatMap( () => Effect::buildLayerInstruction( shared, Context::empty() ) )
 						.map( ( builtContext ) => builtContext.get( tag ) );
 					var branches = [];
 					for ( var index = 1; index <= 16; index++ ) { branches.append( branch ); }

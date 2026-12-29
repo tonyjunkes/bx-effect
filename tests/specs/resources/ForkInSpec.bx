@@ -79,7 +79,7 @@ class extends="testbox.system.BaseSpec" {
 				var tag = ServiceTag::of( "forkIn/Provided" );
 				var builds = new AtomicInteger( 0 );
 				var released = new CopyOnWriteArrayList();
-				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
+				var serviceLayer = Layer::effect( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
 					( value ) => Effect::sync( () => released.add( value ) ) ) );
 				var childProvided = new CountDownLatch( 1 );
 				var provideExited = new CountDownLatch( 1 );
@@ -104,7 +104,7 @@ class extends="testbox.system.BaseSpec" {
 				var tag = ServiceTag::of( "forkIn/Service" );
 				var builds = new AtomicInteger( 0 );
 				var released = new CopyOnWriteArrayList();
-				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
+				var serviceLayer = Layer::effect( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
 					( value ) => Effect::sync( () => released.add( value ) ) ) );
 				var innerClosed = new CountDownLatch( 1 );
 				var child = Effect::sync( () => awaitLatch( innerClosed ) )
