@@ -18,6 +18,74 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "Effect collections", () => {
 
+			it( "keeps distinct case-sensitive names and uses their encounter order for accumulated Causes", () => {
+				var branches = structNew( "ordered-casesensitive" );
+				branches[ "row" ] = Effect::succeed( 1 );
+				branches[ "Row" ] = Effect::succeed( 2 );
+				var values = Effect::runSync( Effect::all( branches, { concurrency: 2 } ) );
+				expect( values[ "row" ] ).toBe( 1 );
+				expect( values[ "Row" ] ).toBe( 2 );
+
+				branches[ "row" ] = Effect::fail( "first" );
+				branches[ "Row" ] = Effect::fail( "second" );
+				var outcome = Effect::runSyncExit( Effect::all( branches, { concurrency: 2, mode: "accumulate" } ) );
+				expect( outcome.cause().failures() ).toBe( [ "first", "second" ] );
+			} );
+
+			it( "stops admission on parent cancellation and awaits the first child's cleanup", () => {
+				for ( var compose in [
+					( programs ) => Effect::all( programs, { concurrency: 3 } ),
+					( programs ) => Effect::raceAll( programs ),
+					( programs ) => Effect::raceAllFirst( programs )
+				] ) {
+					var admissions = new AtomicInteger();
+					var firstStarted = new CountDownLatch( 1 );
+					var secondAdmitting = new CountDownLatch( 1 );
+					var resume = new CountDownLatch( 1 );
+					var runtime = new EffectRuntime( {
+						observer: ( eventName, details ) => {
+							// The parent and first child have started. Hold the second admission open.
+							if ( eventName == "fiber:started" && admissions.incrementAndGet() == 3 ) {
+								secondAdmitting.countDown();
+								resume.await( 5, TimeUnit::SECONDS );
+							}
+						}
+					} );
+					var first = Effect::sync( () => firstStarted.countDown() )
+						.flatMap( () => Effect::sleep( 10000 ) ).ensuring( Effect::fail( "release" ) );
+					var parent = runtime.runFork( compose( [ first, Effect::succeed( 2 ), Effect::succeed( 3 ) ] ) );
+					try {
+						expect( secondAdmitting.await( 3, TimeUnit::SECONDS ) ).toBeTrue();
+						expect( firstStarted.await( 3, TimeUnit::SECONDS ) ).toBeTrue();
+					} finally {
+						parent.interrupt();
+						resume.countDown();
+						var outcome = AsyncTestSupport::awaitTermination( parent );
+					}
+					expect( admissions.get() ).toBe( 3 );
+					expect( outcome.cause().isInterrupted() ).toBeTrue();
+					expect( outcome.cause().failures() ).toBe( [ "release" ] );
+				}
+			} );
+
+			it( "awaits nested children and reports failed cleanup before continuing after a race", () => {
+				for ( var compose in [
+					( programs ) => Effect::all( programs, { concurrency: 2, mode: "result" } ),
+					( programs ) => Effect::raceAll( programs ),
+					( programs ) => Effect::raceAllFirst( programs )
+				] ) {
+					var started = new CountDownLatch( 2 );
+					var pending = Effect::sync( () => started.countDown() ).flatMap( () => Effect::sleep( 10000 ) );
+					var inner = compose( [ pending.ensuring( Effect::fail( "close" ) ), pending ] );
+					var winner = Effect::sync( () => started.await( 3, TimeUnit::SECONDS ) );
+					var outcome = Effect::runSyncExit( Effect::raceFirst( inner, winner ).exit() );
+
+					expect( outcome.isSuccess() ).toBeTrue();
+					expect( outcome.value().cause().failures() ).toBe( [ "close" ] );
+					expect( outcome.value().cause().isInterrupted() ).toBeFalse();
+				}
+			} );
+
 			it( "checks for failure before filling the remaining slots during initial admission", () => {
 				var admissions = new AtomicInteger();
 				var secondSlot = new CountDownLatch( 1 );
@@ -371,10 +439,10 @@ class extends="testbox.system.BaseSpec" {
 				var entered = new CountDownLatch( 2 );
 				var fast = futureNew();
 				var slow = futureNew();
-				var fiber = Effect::runFork( Effect::raceFirst( [
+				var fiber = Effect::runFork( Effect::raceFirst(
 					Effect::fromBoxFuture( () => { entered.countDown(); return slow; } ),
 					Effect::fromBoxFuture( () => { entered.countDown(); return fast; } )
-				] ) );
+				) );
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
 					fast.complete( "fast" );
@@ -391,19 +459,27 @@ class extends="testbox.system.BaseSpec" {
 					sleep( 100 );
 					return "late";
 				} ) );
-				var exit = Effect::runSyncExit( Effect::raceFirst( [
-					Effect::fail( "winner" ),
-					slow
-				] ) );
+				var exit = Effect::runSyncExit( Effect::raceFirst( Effect::fail( "winner" ), slow ) );
 
 				expect( exit.isFailure() ).toBeTrue();
 				expect( exit.cause().error() ).toBe( "winner" );
 			} );
 
+			it( "raceAllFirst returns a failure before either pending success and awaits both releases", () => {
+				var ready = new CountDownLatch( 2 );
+				var releases = new AtomicInteger();
+				var pending = Effect::sync( () => ready.countDown() ).flatMap( () => Effect::sleep( 10000 ) )
+					.ensuring( Effect::sync( () => releases.incrementAndGet() ) );
+				var winner = Effect::sync( () => ready.await( 3, TimeUnit::SECONDS ) )
+					.flatMap( ( started ) => Effect::fail( started ? "first" : "timed out" ) );
+				var outcome = Effect::runSyncExit( Effect::raceAllFirst( [ pending, pending, winner ] ) );
+				expect( outcome.cause().error() ).toBe( "first" );
+				expect( releases.get() ).toBe( 2 );
+			} );
+
 			it( "rejects empty racing arrays at construction with one exception type per constructor", () => {
-				expect( () => Effect::race( [] ) ).toThrow( type: "bxeffect.EmptyRaceException" );
 				expect( () => Effect::raceAll( [] ) ).toThrow( type: "bxeffect.EmptyRaceAllException" );
-				expect( () => Effect::raceFirst( [] ) ).toThrow( type: "bxeffect.EmptyRaceFirstException" );
+				expect( () => Effect::raceAllFirst( [] ) ).toThrow( type: "bxeffect.EmptyRaceAllFirstException" );
 				expect( () => Effect::firstSuccessOf( [] ) ).toThrow( type: "bxeffect.EmptyFirstSuccessException" );
 			} );
 
@@ -411,7 +487,7 @@ class extends="testbox.system.BaseSpec" {
 				var ready = Deferred::make();
 				var loser = ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) )
 					.ensuring( Effect::fail( "release" ) );
-				var outcome = Effect::runSyncExit( Effect::raceFirst( [ loser, ready.await().as( "winner" ) ] ) );
+				var outcome = Effect::runSyncExit( Effect::raceFirst( loser, ready.await().as( "winner" ) ) );
 				expect( outcome.cause().failures() ).toBe( [ "release" ] );
 				expect( outcome.cause().isInterrupted() ).toBeFalse();
 			} );
@@ -419,7 +495,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "raceFirst preserves nested aggregate cleanup once at the outer ownership boundary", () => {
 				var ready = Deferred::make();
 				var inner = Effect::all( [ ready.succeed( true ).flatMap( () => Effect::sleep( 10000 ) ).ensuring( Effect::fail( "inner-release" ) ) ] );
-				var outcome = Effect::runSyncExit( Effect::raceFirst( [ inner, ready.await().as( "winner" ) ] ) );
+				var outcome = Effect::runSyncExit( Effect::raceFirst( inner, ready.await().as( "winner" ) ) );
 				expect( outcome.cause().failures() ).toBe( [ "inner-release" ] );
 				expect( outcome.cause().isInterrupted() ).toBeFalse();
 			} );
@@ -434,7 +510,7 @@ class extends="testbox.system.BaseSpec" {
 						return releases.incrementAndGet();
 					} )
 				);
-				expect( Effect::runSync( Effect::raceFirst( [ loser, ready.await().as( "winner" ) ] ) ) ).toBe( "winner" );
+				expect( Effect::runSync( Effect::raceFirst( loser, ready.await().as( "winner" ) ) ) ).toBe( "winner" );
 				expect( releases.get() ).toBe( 1 );
 			} );
 
@@ -473,9 +549,10 @@ class extends="testbox.system.BaseSpec" {
 			it( "preserves parent interruption and cleanup across concurrency operators", () => {
 				var operators = [
 					( programs ) => Effect::all( programs, { concurrency: "unbounded" } ),
-					( programs ) => Effect::race( programs ),
+					( programs ) => Effect::race( programs[ 1 ], programs[ 2 ] ),
 					( programs ) => Effect::raceAll( programs ),
-					( programs ) => Effect::raceFirst( programs )
+					( programs ) => Effect::raceFirst( programs[ 1 ], programs[ 2 ] ),
+					( programs ) => Effect::raceAllFirst( programs )
 				];
 				for ( var compose in operators ) {
 					assertConcurrentInterruption( compose );
@@ -870,7 +947,7 @@ class extends="testbox.system.BaseSpec" {
 	/** The two first-success racers, which share one contract. */
 	private array function firstSuccessRacers() {
 		return [
-			( programs ) => Effect::race( programs ),
+			( programs ) => Effect::race( programs[ 1 ], programs[ 2 ] ),
 			( programs ) => Effect::raceAll( programs )
 		];
 	}

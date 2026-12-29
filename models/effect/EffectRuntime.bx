@@ -1678,23 +1678,20 @@ class {
 			? arguments.programs.len()
 			: arguments.options.concurrency;
 		var nextIndex = 1;
-		// Native notifications avoid rebuilding and scanning the active future set.
-		var completions = {
-			lock: new java.util.concurrent.locks.ReentrantLock(),
-			queue: new ArrayDeque(),
-			signal: futureNew()
-		};
+		var completions = completionQueue();
 		var running = structNew( "ordered" );
 		var exitsByIndex = {};
+		var earlierCleanup = null;
 
 		while ( nextIndex <= arguments.programs.len() || running.count() > 0 ) {
-			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				return { isSuccess: false, cause: Cause::interrupt( arguments.controlState.fiberId() ) };
-			}
 			// Drain published failures before admitting more work, including the initial window.
 			var canAdmit = nextIndex <= arguments.programs.len() && running.count() < concurrencyLimit;
 			var completedResult = canAdmit && ( running.isEmpty() || arguments.options.mode == "accumulate" )
 				? null : awaitCompletion( completions, arguments.controlState, !canAdmit );
+			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
+				var cancelled = cancelCollection( running, earlierCleanup, arguments.controlState );
+				return { isSuccess: false, cause: cancelled.cause() };
+			}
 			if ( isNull( completedResult ) ) {
 				running[ nextIndex ] = startQueuedChild(
 					arguments.programs[ nextIndex ],
@@ -1708,16 +1705,17 @@ class {
 				continue;
 			}
 			var completedExit = arguments.options.mode == "result" ? collectionResult( completedResult.exit ) : completedResult.exit;
-			observeChildCleanup( completedResult.fiber, arguments.controlState );
+			var observedCleanup = observeChildCleanup( completedResult.fiber, arguments.controlState );
 			structDelete( running, completedResult.index );
 
 			if ( completedExit.isFailure() && arguments.options.mode != "accumulate" ) {
-				var failedExit = appendCleanup( completedExit, interruptIndexedFibers(
-					running.valueArray()
-				), arguments.controlState );
+				var failedExit = appendCleanup( completedExit, interruptFibers( running.valueArray() ), arguments.controlState );
 				return { isSuccess: false, cause: failedExit.cause() };
 			}
 
+			if ( !isNull( observedCleanup ) ) {
+				earlierCleanup = isNull( earlierCleanup ) ? observedCleanup : Cause::sequential( earlierCleanup, observedCleanup );
+			}
 			if ( !discardResults || completedExit.isFailure() ) {
 				exitsByIndex[ completedResult.index ] = completedExit;
 			}
@@ -1757,9 +1755,16 @@ class {
 	}
 
 	/**
+	 * Creates a private queue for one concurrent collection or race.
+	 */
+	private struct function completionQueue() {
+		return { lock: new java.util.concurrent.locks.ReentrantLock(), queue: new ArrayDeque(), signal: null };
+	}
+
+	/**
 	 * Publishes a native future completion and wakes the current collection waiter outside the lock.
 	 *
-	 * @state Queue and wakeup state private to one all operation.
+	 * @state Queue and wakeup state private to this operation.
 	 * @notification Indexed child outcome supplied by the native BoxFuture callback.
 	 */
 	private any function publishCompletion( required struct state, required struct notification ) {
@@ -1768,18 +1773,20 @@ class {
 		try {
 			arguments.state.queue.addLast( arguments.notification );
 			wakeup = arguments.state.signal;
+			arguments.state.signal = null;
 		} finally {
 			arguments.state.lock.unlock();
 		}
-		wakeup.complete( null );
+		if ( !isNull( wakeup ) ) { wakeup.complete( null ); }
 		return null;
 	}
 
 	/**
 	 * Drains one completed child, waiting on a cancelable BoxFuture only when the queue is empty.
 	 *
-	 * @state Queue and wakeup state private to one all operation.
+	 * @state Queue and wakeup state private to this operation.
 	 * @controlState Optional FiberControl tracking cancellation of the native wait.
+	 * @waitForItem False polls for a completion before admitting another child.
 	 */
 	private any function awaitCompletion( required struct state, any controlState = null, boolean waitForItem = true ) {
 		while ( true ) {
@@ -1806,6 +1813,10 @@ class {
 			}
 			try {
 				wakeup.get();
+			} catch ( any error ) {
+				// The caller still owns the running children and must await their cleanup.
+				if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) { return null; }
+				rethrow;
 			} finally {
 				if ( !isNull( arguments.controlState ) ) {
 					arguments.controlState.clearActiveFuture( wakeup );
@@ -1828,16 +1839,10 @@ class {
 		required LayerMemo sharedLayerMemo,
 		any controlState = null
 	) {
-		var childFibers = forkChildren(
-			arguments.programs,
-			arguments.inheritedContext,
-			arguments.parentScope,
-			arguments.sharedLayerMemo
+		return awaitRace(
+			arguments.programs, arguments.inheritedContext, arguments.parentScope,
+			arguments.sharedLayerMemo, false, arguments.controlState
 		);
-		var completedResult = awaitOne( awaitFactories( childFibers ), arguments.controlState );
-		var winnerExit = completedResult.exit;
-		observeChildCleanup( completedResult.fiber, arguments.controlState );
-		return appendCleanup( winnerExit, interruptFibers( childFibers ), arguments.controlState );
 	}
 
 	/**
@@ -1854,58 +1859,78 @@ class {
 		required LayerMemo sharedLayerMemo,
 		any controlState = null
 	) {
-		var pendingFibers = [];
+		return awaitRace(
+			arguments.programs, arguments.inheritedContext, arguments.parentScope,
+			arguments.sharedLayerMemo, true, arguments.controlState
+		);
+	}
+
+	/**
+	 * Observes each contender once, in notification order. Failed contenders in a
+	 * success race retain their input positions in case nobody succeeds.
+	 *
+	 * @firstSuccess Whether failures leave the race open for a later success.
+	 */
+	private any function awaitRace(
+		required array programs,
+		required Context inheritedContext,
+		required Scope parentScope,
+		required LayerMemo sharedLayerMemo,
+		required boolean firstSuccess,
+		any controlState = null
+	) {
+		var completions = completionQueue();
+		var running = structNew( "ordered" );
 		for ( var index = 1; index <= arguments.programs.len(); index++ ) {
-			pendingFibers.append( startIndexedChild(
-				arguments.programs[ index ],
-				index,
-				arguments.inheritedContext,
-				arguments.parentScope,
-				arguments.sharedLayerMemo
-			) );
+			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
+				return cancelCollection( running, null, arguments.controlState );
+			}
+			running[ index ] = startQueuedChild(
+				arguments.programs[ index ], index, arguments.inheritedContext,
+				arguments.parentScope, arguments.sharedLayerMemo, completions
+			);
 		}
 		var failuresByIndex = {};
 		var earlierCleanup = null;
 
-		while ( pendingFibers.len() > 0 ) {
-			var completedResult = awaitOne( awaitIndexedFactories( pendingFibers ), arguments.controlState );
-			var completedExit = completedResult.exit;
-			var observedCleanup = observeChildCleanup( completedResult.fiber, arguments.controlState );
-			pendingFibers = removeIndexedFiber( pendingFibers, completedResult.fiberId );
-
-			if ( completedExit.isSuccess() ) {
+		while ( running.count() > 0 ) {
+			var completed = awaitCompletion( completions, arguments.controlState );
+			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
+				return cancelCollection( running, earlierCleanup, arguments.controlState );
+			}
+			structDelete( running, completed.index );
+			var observedCleanup = observeChildCleanup( completed.fiber, arguments.controlState );
+			if ( !arguments.firstSuccess || completed.exit.isSuccess() ) {
 				return appendCleanup(
-					appendCleanup( completedExit, earlierCleanup, arguments.controlState ),
-					interruptIndexedFibers( pendingFibers ), arguments.controlState
+					appendCleanup( completed.exit, earlierCleanup, arguments.controlState ),
+					interruptFibers( running.valueArray() ), arguments.controlState
 				);
 			}
 			if ( !isNull( observedCleanup ) ) {
 				earlierCleanup = isNull( earlierCleanup ) ? observedCleanup : Cause::sequential( earlierCleanup, observedCleanup );
 			}
-			failuresByIndex[ completedResult.index ] = completedExit.cause();
+			failuresByIndex[ completed.index ] = completed.exit.cause();
 		}
 
-		var combinedCause = null;
-		for ( var index = 1; index <= arguments.programs.len(); index++ ) {
-			combinedCause = isNull( combinedCause )
-				? failuresByIndex[ index ]
-				: Cause::parallel( combinedCause, failuresByIndex[ index ] );
+		var combinedCause = failuresByIndex[ 1 ];
+		for ( var index = 2; index <= arguments.programs.len(); index++ ) {
+			combinedCause = Cause::parallel( combinedCause, failuresByIndex[ index ] );
 		}
 		return Exit::failure( combinedCause );
 	}
 
 	/**
-	 * Atomically admits a child to the parent Scope and attaches input-order metadata.
-	 *
-	 * @index One-based input position retained across asynchronous completion.
-	 * @inheritedContext Service bindings inherited by each child Fiber.
+	 * Admits a child under the Scope lock and publishes one indexed notification.
+	 * BoxFuture inherits handle() from CompletableFuture, preserving native
+	 * rejection identity alongside successful completion without polling children.
 	 */
-	private struct function startIndexedChild(
+	private Fiber function startQueuedChild(
 		required Effect program,
 		required numeric index,
 		required Context inheritedContext,
 		required Scope parentScope,
-		required LayerMemo sharedLayerMemo
+		required LayerMemo sharedLayerMemo,
+		required struct completionState
 	) {
 		var programToRun = arguments.program;
 		var contextToUse = arguments.inheritedContext;
@@ -1917,79 +1942,27 @@ class {
 			scopeToUse,
 			layerMemoToUse
 		) );
-		var childIndex = arguments.index;
-		var childId = childFiber.id();
-		return {
-			index : childIndex,
-			fiber : childFiber,
-			completion : childFiber.completionFuture().then( ( completedExit ) => {
-				index : childIndex,
-				fiber : childFiber,
-				fiberId : childId,
-				exit : completedExit
-			} )
-		};
-	}
-
-	/**
-	 * Attaches operation-local success and rejection notifications to an admitted child.
-	 *
-	 * @index Input position retained for ordered outcomes.
-	 * @parentScope Scope owning the child lifetime.
-	 * @sharedLayerMemo Runtime-local Layer build memo shared with the child.
-	 * @completionState Queue and wakeup state owned by this collection.
-	 */
-	private struct function startQueuedChild(
-		required Effect program,
-		required numeric index,
-		required Context inheritedContext,
-		required Scope parentScope,
-		required LayerMemo sharedLayerMemo,
-		required struct completionState
-	) {
-		var admitted = startIndexedChild(
-			arguments.program,
-			arguments.index,
-			arguments.inheritedContext,
-			arguments.parentScope,
-			arguments.sharedLayerMemo
-		);
 		var notifications = arguments.completionState;
 		var childIndex = arguments.index;
-		// Native handle() retains throwable identity before asyncAny's diagnostic conversion.
-		admitted.completion.handle( ( notification, error ) => {
-			publishCompletion( notifications, isNull( error ) ? notification : { index: childIndex, waitError: error } );
+		childFiber.completionFuture().handle( ( completedExit, error ) => {
+			publishCompletion( notifications, isNull( error )
+				? { index: childIndex, fiber: childFiber, exit: completedExit }
+				: { index: childIndex, waitError: error } );
 			return null;
 		} );
-		return admitted;
+		return childFiber;
 	}
 
 	/**
-	 * Removes a completed child from the local waiting set without mutating the supplied array.
-	 *
-	 * @indexedFibers Child records containing their input index, Fiber, and completion future.
+	 * Cancels admitted work even when the enclosing Scope outlives this operation.
+	 * Include cleanup already claimed from earlier completed children.
 	 */
-	private array function removeIndexedFiber( required array indexedFibers, required string fiberId ) {
-		var remaining = [];
-		for ( var indexedFiber in arguments.indexedFibers ) {
-			if ( indexedFiber.fiber.id() != arguments.fiberId ) {
-				remaining.append( indexedFiber );
-			}
-		}
-		return remaining;
-	}
-
-	/**
-	 * Requests interruption for all pending indexed children before waiting for each to terminate.
-	 *
-	 * @indexedFibers Child records containing their input index, Fiber, and completion future.
-	 */
-	private any function interruptIndexedFibers( required array indexedFibers ) {
-		var childFibers = [];
-		for ( var indexedFiber in arguments.indexedFibers ) {
-			childFibers.append( indexedFiber.fiber );
-		}
-		return interruptFibers( childFibers );
+	private any function cancelCollection( required struct running, any earlierCleanup, required FiberControl controlState ) {
+		var interrupted = Exit::failure( Cause::interrupt( arguments.controlState.fiberId() ) );
+		return appendCleanup(
+			appendCleanup( interrupted, arguments.earlierCleanup, arguments.controlState ),
+			interruptFibers( arguments.running.valueArray() ), arguments.controlState
+		);
 	}
 
 	/**
@@ -2010,101 +1983,6 @@ class {
 			}
 		}
 		return cleanupCause;
-	}
-
-	/**
-	 * Starts children with inherited Context, admitted to and owned by the given Scope.
-	 *
-	 * @programs Child Effects in input order.
-	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 */
-	private array function forkChildren(
-		required array programs,
-		required Context inheritedContext,
-		required Scope parentScope,
-		required LayerMemo sharedLayerMemo
-	) {
-		var children = [];
-		for ( var childProgram in arguments.programs ) {
-			var programToRun = childProgram;
-			var contextToUse = arguments.inheritedContext;
-			var scopeToUse = arguments.parentScope;
-			var layerMemoToUse = arguments.sharedLayerMemo;
-			var childFiber = arguments.parentScope.forkChild( () => runForkWithContext(
-				programToRun,
-				contextToUse,
-				scopeToUse,
-				layerMemoToUse
-			) );
-			children.append( childFiber );
-		}
-		return children;
-	}
-
-	/**
-	 * Builds completion views carrying each child's identity.
-	 */
-	private array function awaitFactories( required array childFibers ) {
-		var factories = [];
-		for ( var childFiber in arguments.childFibers ) {
-			factories.append( completionForFiber( childFiber ) );
-		}
-		return factories;
-	}
-
-	/**
-	 * Attaches logical identity to a dependent completion view.
-	 */
-	private BoxFuture function completionForFiber( required Fiber childFiber ) {
-		var fiberToAwait = arguments.childFiber;
-		var fiberId = fiberToAwait.id();
-		return fiberToAwait.completionFuture().then( ( completedExit ) => {
-			fiber : fiberToAwait,
-			fiberId : fiberId,
-			exit : completedExit
-		} );
-	}
-
-	/**
-	 * Selects completion futures from indexed child records.
-	 *
-	 * @indexedFibers Child records containing their input index, Fiber, and completion future.
-	 */
-	private array function awaitIndexedFactories( required array indexedFibers ) {
-		var factories = [];
-		for ( var indexedFiber in arguments.indexedFibers ) {
-			factories.append( indexedFiber.completion );
-		}
-		return factories;
-	}
-
-	/**
-	 * Waits on native asyncAny while registering its future for cancellation.
-	 *
-	 * @completions Native completion futures supplied to asyncAny.
-	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
-	 */
-	private any function awaitOne( required array completions, any controlState = null ) {
-		var completionFuture = asyncAny( arguments.completions );
-		if ( !isNull( arguments.controlState ) ) {
-			arguments.controlState.setActiveFuture( completionFuture );
-		}
-		try {
-			var completed = completionFuture.get();
-			if ( !structKeyExists( completed, "exit" ) ) {
-				// asyncAny can turn native rejection into a diagnostic struct.
-				// Recover the original throwable from the rejected dependent view
-				// instead of losing fatal-error identity in that conversion.
-				for ( var candidate in arguments.completions ) {
-					if ( candidate.isCompletedExceptionally() ) { candidate.get(); }
-				}
-			}
-			return completed;
-		} finally {
-			if ( !isNull( arguments.controlState ) ) {
-				arguments.controlState.clearActiveFuture( completionFuture );
-			}
-		}
 	}
 
 	/**
