@@ -1,0 +1,290 @@
+import benchmarks.BenchmarkSupport;
+import models.effect.Stream@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
+import java.lang.System;
+import java.lang.management.ManagementFactory;
+
+function check( required boolean valid, required string message ) {
+	if ( !valid ) {
+		throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: message );
+	}
+}
+
+// Time only the batch. Retain its results until validation, including during warmup.
+function measure( name, operations, operation, verify, prepare ) {
+	var samples = [];
+	for ( var roundNumber = 1; roundNumber <= 7; roundNumber++ ) {
+		if ( !isNull( prepare ) ) { prepare(); }
+		var results = [];
+		var before = allocator.getTotalThreadAllocatedBytes();
+		var started = System.nanoTime();
+		for ( var i = 1; i <= operations; i++ ) {
+			results.append( operation() );
+		}
+		var elapsed = System.nanoTime() - started;
+		var allocated = allocator.getTotalThreadAllocatedBytes() - before;
+		var counts = verify( results );
+		check( elapsed > 0 && allocated > 0, name & " invalid time or allocation sample" );
+		if ( roundNumber > 2 ) {
+			counts.ns = elapsed;
+			counts.bytes = allocated;
+			counts.operations = operations;
+			samples.append( counts );
+		}
+	}
+	report.samples[ name ] = samples;
+}
+
+check( !getBoxRuntime().getConfiguration().codeProfilerEnabled, "Disable coverage for comparisons" );
+allocator = ManagementFactory::getThreadMXBean();
+report = {
+	java: System.getProperty( "java.version" ),
+	boxlang: server.boxlang.version,
+	executor: BenchmarkSupport::executor(),
+	module: getBoxRuntime().getModuleService().getModuleRecord( "bxEffect" ).physicalPath.toRealPath().toString(),
+	samples: {}
+};
+
+function requests( label, body, expected ) {
+	var releases = 0;
+	var events = 0;
+	var runtime = new EffectRuntime();
+	var observed = new EffectRuntime( { observer: ( eventName, details ) => {
+		if ( eventName == "runtime:completed" ) { events++; }
+	} } );
+	var acquire = () => new java.io.BufferedReader( new java.io.StringReader( body ) );
+	var release = reader => {
+		reader.close();
+		releases++;
+	};
+	var build = () => Effect::scoped( Effect::acquireRelease(
+		Effect::sync( acquire ),
+		reader => Effect::sync( () => release( reader ) )
+	).flatMap( reader => Effect::try(
+		try: () => jsonDeserialize( reader.readLine() ),
+		catch: error => "InvalidOrder"
+	) ).map( order => order.quantity * order.price ) );
+
+	var nativeRequest = () => {
+		var reader = acquire();
+		try {
+			var order = jsonDeserialize( reader.readLine() );
+			return order.quantity * order.price;
+		} catch ( any error ) {
+			return "InvalidOrder";
+		} finally {
+			release( reader );
+		}
+	};
+	var verifyReleases = results => {
+		check( releases == results.len(), label & " order releases" );
+		var counts = { releases: releases, completed: results.len(), events: events };
+		releases = 0;
+		events = 0;
+		return counts;
+	};
+	var verify = results => {
+		for ( var outcome in results ) {
+			if ( label == "success" ) {
+				check( outcome.isSuccess() && outcome.value() == expected, "Order total" );
+			} else {
+				check( outcome.isFailure() && outcome.cause().kind() == "Fail"
+					&& outcome.cause().error() == expected && !outcome.cause().isCleanup(), "Expected invalid order" );
+			}
+		}
+		return verifyReleases( results );
+	};
+
+	var batch = 32;
+	var program = build();
+	measure( "native." & label, batch, nativeRequest, results => {
+		for ( var value in results ) { check( value == expected, "Native order" ); }
+		return verifyReleases( results );
+	} );
+	measure( "construct." & label, batch, build, programs => {
+		check( releases == 0, "Eager order execution" );
+		verify( programs.map( item => runtime.runSyncExit( item ) ) );
+		return { completed: programs.len(), releases: 0 };
+	} );
+	measure( "request.fresh." & label, batch, () => runtime.runSyncExit( build() ), verify );
+	measure( "request.reuse." & label, batch, () => runtime.runSyncExit( program ), verify );
+	measure( "request.observed." & label, batch, () => observed.runSyncExit( program ), results => {
+		check( events == results.len(), "Observer missed a completion" );
+		return verify( results );
+	} );
+}
+
+requests( "success", '{"quantity":6,"price":7}', 42 );
+requests( "failure", '{', "InvalidOrder" );
+
+function earlyStop() {
+	var pulls = 0;
+	var releases = 0;
+	var lines = arrayToList( [ '{"id":11}', '{"id":12}', '{"id":13}', 'invalid' ], char( 10 ) );
+	var open = () => new java.io.BufferedReader( new java.io.StringReader( lines ) );
+	var read = reader => {
+		pulls++;
+		return jsonDeserialize( reader.readLine() ).id;
+	};
+	var close = reader => {
+		reader.close();
+		releases++;
+	};
+	var verify = results => {
+		for ( var ids in results ) { check( ids == [ 11, 12, 13 ], "Import order" ); }
+		check( pulls == 3 * results.len() && releases == results.len(), "Import demand or release" );
+		var counts = { pulls: pulls, releases: releases, completed: results.len() };
+		pulls = 0;
+		releases = 0;
+		return counts;
+	};
+	measure( "native.early", 8, () => {
+		var reader = open();
+		try {
+			return [ read( reader ), read( reader ), read( reader ) ];
+		} finally {
+			close( reader );
+		}
+	}, verify );
+	var program = Stream::acquireRelease(
+		Effect::sync( open ),
+		reader => Effect::sync( () => close( reader ) ),
+		reader => Stream::unfoldEffect( 1, index => Effect::sync( () =>
+			attempt( { value: read( reader ), state: index + 1 } )
+		) )
+	).take( 3 ).runCollect();
+	measure( "stream.early", 8, () => Effect::runSync( program ), verify );
+}
+
+earlyStop();
+
+function delayedImport() {
+	var ids = [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 ];
+	var width = 4;
+	var active = new AtomicInteger();
+	var releases = new AtomicInteger();
+	var entered = new CountDownLatch( width );
+	var send = id => {
+		var concurrent = active.incrementAndGet();
+		try {
+			entered.countDown();
+			check( entered.await( 10, TimeUnit::SECONDS ), "Import failed to fill its window" );
+			sleep( 3 );
+			return { id: id, concurrent: concurrent };
+		} finally {
+			active.decrementAndGet();
+			releases.incrementAndGet();
+		}
+	};
+	var verify = results => {
+		var rows = results[ 1 ];
+		var peak = 0;
+		check( rows.len() == ids.len() && active.get() == 0 && releases.get() == ids.len(), "Incomplete import" );
+		for ( var i = 1; i <= rows.len(); i++ ) {
+			check( rows[ i ].id == i, "Reordered import" );
+			peak = max( peak, rows[ i ].concurrent );
+		}
+		check( peak == width, "Import concurrency " & peak );
+		entered = new CountDownLatch( width );
+		return { completed: rows.len(), peak: peak, releases: releases.getAndSet( 0 ) };
+	};
+	var submit = id => futureNew( () => send( id ), report.executor );
+	measure( "native.delayed", 1, () => {
+		var rows = [];
+		for ( var offset = 1; offset <= ids.len(); offset += width ) {
+			var tasks = ids.slice( offset, width ).map( submit );
+			for ( var task in tasks ) { rows.append( task.get( 15000 ) ); }
+		}
+		return rows;
+	}, verify );
+	var program = Effect::forEach( ids, id => Effect::sync( () => send( id ) ), { concurrency: width } );
+	measure( "bounded.delayed", 1, () => Effect::runSync( program ), verify );
+}
+
+delayedImport();
+
+function serviceLifetime() {
+	var builds = new AtomicInteger();
+	var releases = new AtomicInteger();
+	var tag = ServiceTag::of( "benchmark/Pricing" );
+	var pricing = Layer::effect( tag, Effect::acquireRelease(
+		Effect::sync( () => {
+			builds.incrementAndGet();
+			return { quote: quantity => quantity * 7 };
+		} ),
+		client => Effect::sync( () => releases.incrementAndGet() )
+	) );
+	var price = Effect::service( tag ).map( client => client.quote( 6 ) );
+	var provided = price.provide( pricing );
+	var managed = null;
+	var verify = results => {
+		if ( !isNull( managed ) ) {
+			check( releases.get() == 0, "Premature service release" );
+			check( managed.closeFuture().get( 15000 ).isSuccess(), "Service close" );
+		}
+		for ( var value in results ) { check( value == 42, "Service quote" ); }
+		check( builds.get() == 1 && releases.get() == 1, "Service ownership" );
+		return { builds: builds.getAndSet( 0 ), releases: releases.getAndSet( 0 ), completed: results.len() };
+	};
+	var start = () => {
+		managed = ManagedRuntime::make( pricing );
+		return managed.runSync( price );
+	};
+	measure( "service.local", 1, () => Effect::runSync( provided ), verify );
+	measure( "managed.cold", 1, start, verify );
+	measure( "managed.warm", 8, () => managed.runSync( price ), verify, () => {
+		check( start() == 42, "Managed startup" );
+	} );
+}
+
+serviceLifetime();
+
+function shutdown() {
+	var tag = ServiceTag::of( "benchmark/Client" );
+	var finalized = new AtomicInteger();
+	var releases = new AtomicInteger();
+	var clientLayer = Layer::effect( tag, Effect::acquireRelease(
+		Effect::succeed( "connected" ),
+		client => Effect::sync( () => {
+			check( finalized.get() == 2, "Client released before workers finalized" );
+			releases.incrementAndGet();
+		} )
+	) );
+	var managed = null;
+	var runs = [];
+	var prepare = () => {
+		managed = ManagedRuntime::make( clientLayer );
+		var entered = new CountDownLatch( 2 );
+		var worker = Effect::service( tag ).flatMap( client => Effect::fromBoxFuture( () => {
+			check( client == "connected", "Missing client" );
+			entered.countDown();
+			return futureNew();
+		} ) ).ensuring( Effect::sync( () => finalized.incrementAndGet() ) );
+		runs = [ managed.runFork( worker ), managed.runFork( worker ) ];
+		if ( !entered.await( 10, TimeUnit::SECONDS ) ) {
+			managed.closeFuture().get( 15000 );
+			check( false, "Workers did not start" );
+		}
+	};
+	measure( "managed.shutdown", 1, () => managed.closeFuture().get( 15000 ), results => {
+		check( results[ 1 ].isSuccess() && managed.isClosed(), "Shutdown failed" );
+		for ( var run in runs ) {
+			var outcome = run.poll().get();
+			check( outcome.isFailure() && outcome.cause().kind() == "Interrupt", "Worker did not stop cleanly" );
+		}
+		check( finalized.get() == 2 && releases.get() == 1, "Shutdown cleanup" );
+		var rejected = managed.runFutureExit( Effect::succeed( 1 ) ).get( 15000 );
+		check( rejected.cause().error()._tag == "ManagedRuntimeClosed", "Admission after shutdown" );
+		return { completed: runs.len(), finalized: finalized.getAndSet( 0 ), releases: releases.getAndSet( 0 ) };
+	}, prepare );
+}
+
+shutdown();
+println( "REPORT " & jsonSerialize( report ) );
