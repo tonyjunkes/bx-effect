@@ -1,0 +1,266 @@
+import models.effect.Effect@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Application workers submitted with ManagedRuntime.runFork", () => {
+			it( "resolves only application bindings after the submitting request releases its override", () => {
+				var tag = ServiceTag::of( "worker/Client" );
+				var requestTag = ServiceTag::of( "worker/RequestOnly" );
+				var managed = ManagedRuntime::make( Layer::succeed( tag, "application" ) );
+				var released = new AtomicInteger();
+				var localLayer = Layer::effect( tag, Effect::acquireRelease(
+					Effect::succeed( "request" ), value => Effect::sync( () => released.incrementAndGet() )
+				) );
+				var proceed = futureNew();
+				var worker = Effect::fromBoxFuture( () => proceed )
+					.flatMap( () => Effect::service( tag ).zip( Effect::service( requestTag ).exit() ) );
+				var requestProgram = Effect::service( tag )
+					.map( client => { client: client, worker: managed.runFork( worker ) } )
+					.provideService( requestTag, "private" )
+					.provide( localLayer );
+				try {
+					var response = managed.runSync( requestProgram );
+					expect( response.client ).toBe( "request" );
+					expect( released.get() ).toBe( 1 );
+					expect( response.worker.isDone() ).toBeFalse();
+					proceed.complete( true );
+					var bindings = response.worker.joinSync();
+					expect( bindings[ 1 ] ).toBe( "application" );
+					expect( bindings[ 2 ].cause().defect().type ).toBe( "bxeffect.context.MissingServiceException" );
+				} finally {
+					proceed.complete( true );
+					managed.close();
+				}
+			} );
+
+			it( "keeps completed workers' failures, defects and cleanup failures on their Fibers", () => {
+				var managed = ManagedRuntime::make( Layer::succeed( ServiceTag::of( "worker/Failure" ), true ) );
+				var submit = program => managed.runSync( Effect::sync( () => managed.runFork( program ) ) );
+				try {
+					expect( submit( Effect::fail( "worker-error" ) ).awaitSync().cause().failures() ).toBe( [ "worker-error" ] );
+					expect( submit( Effect::die( "worker-defect" ) ).awaitSync().cause().isDefect() ).toBeTrue();
+					var leaking = submit( Effect::succeed( "done" ).ensuring( Effect::fail( "worker-release" ) ) );
+					var leakingExit = leaking.awaitSync();
+					expect( leakingExit.cause().failures() ).toBe( [ "worker-release" ] );
+					expect( leakingExit.cause().reasons().map( reason => reason.isCleanup() ) ).toBe( [ true ] );
+				} finally {
+					expect( managed.close().isSuccess() ).toBeTrue();
+				}
+			} );
+
+			it( "leaves the worker running when the submitting request is interrupted", () => {
+				var managed = ManagedRuntime::make( Layer::succeed( ServiceTag::of( "worker/Independent" ), true ) );
+				var events = new CopyOnWriteArrayList();
+				var started = new CountDownLatch( 1 );
+				var worker = Effect::sync( () => started.countDown() ).flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "worker:stopped" ) ) );
+				var submitted = futureNew();
+				var requestFiber = managed.runFork( Effect::sync( () => submitted.complete( managed.runFork( worker ) ) )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "request:stopped" ) ) ) );
+				try {
+					var handle = submitted.get( 5000 );
+					awaitLatch( started );
+					expect( requestFiber.interruptSync().cause().isInterrupted() ).toBeTrue();
+					expect( handle.isDone() ).toBeFalse();
+					expect( handle.interruptSync().cause().isInterrupted() ).toBeTrue();
+					expect( events.toArray() ).toBe( [ "request:stopped", "worker:stopped" ] );
+				} finally {
+					managed.close();
+				}
+			} );
+
+			it( "builds its own Layers instead of reusing a provide that ends before it does", () => {
+				var tag = ServiceTag::of( "worker/ProvideOwned" );
+				var managed = ManagedRuntime::make( Layer::succeed( ServiceTag::of( "worker/Base" ), true ) );
+				var builds = new AtomicInteger( 0 );
+				var released = new CopyOnWriteArrayList();
+				var serviceLayer = Layer::effect( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
+					( value ) => Effect::sync( () => released.add( value ) ) ) );
+				var resolved = new CountDownLatch( 1 );
+				var regionClosed = new CountDownLatch( 1 );
+				// Both runs provide the same recipe while the request still owns its build.
+				var worker = Effect::service( tag )
+					.tap( () => Effect::sync( () => { resolved.countDown(); awaitLatch( regionClosed ); return null; } ) )
+					.map( ( value ) => { value: value, releasedBeforeUse: released.contains( value ) } )
+					.provide( serviceLayer );
+				try {
+					var handle = managed.runSync( Effect::service( tag )
+						.map( () => managed.runFork( worker ) )
+						.tap( () => Effect::sync( () => awaitLatch( resolved ) ) )
+						.provide( serviceLayer ) );
+					expect( released.toArray() ).toBe( [ 1 ] );
+					regionClosed.countDown();
+					expect( handle.joinSync() ).toBe( { value: 2, releasedBeforeUse: false } );
+				} finally {
+					regionClosed.countDown();
+					managed.close();
+				}
+				expect( builds.get() ).toBe( 2 );
+				expect( released.toArray() ).toBe( [ 1, 2 ] );
+			} );
+
+			for ( var closeMode in [ "close", "closeFuture" ] ) {
+				it( title: "interrupts and awaits a consumer through #closeMode# before releasing the datasource once", data: { closeMode: closeMode }, body: ( data ) => {
+					var events = new CopyOnWriteArrayList();
+					var started = new CountDownLatch( 1 );
+					var datasourceTag = ServiceTag::of( "worker/Datasource" );
+					var managed = ManagedRuntime::make( Layer::effect(
+						datasourceTag,
+						Effect::acquireRelease( Effect::succeed( "dsn" ), ( value ) => Effect::sync( () => events.add( "datasource:released" ) ) )
+					) );
+					var consumer = Effect::service( datasourceTag )
+						.flatMap( ( dsn ) => Effect::sync( () => { events.add( "consumer:started:" & dsn ); started.countDown(); return null; } ) )
+						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+						.ensuring( Effect::service( datasourceTag ).flatMap( ( dsn ) => Effect::sync( () => events.add( "consumer:flushed:" & dsn ) ) ) );
+					var handle = managed.runFork( consumer );
+					awaitLatch( started );
+					expect( handle.isDone() ).toBeFalse();
+
+					var closeExit = data.closeMode == "close" ? managed.close() : managed.closeFuture().get( 5000 );
+					expect( closeExit.isSuccess() ).toBeTrue();
+					expect( handle.isDone() ).toBeTrue();
+					expect( handle.awaitSync().cause().isInterrupted() ).toBeTrue();
+					expect( events.toArray() ).toBe( [ "consumer:started:dsn", "consumer:flushed:dsn", "datasource:released" ] );
+					expect( managed.close().isSuccess() ).toBeTrue();
+					expect( events.toArray() ).toBe( [ "consumer:started:dsn", "consumer:flushed:dsn", "datasource:released" ] );
+				} );
+			}
+
+			it( "keeps application services and builds available to a worker after the request ends", () => {
+				var builds = new AtomicInteger( 0 );
+				var released = new AtomicInteger( 0 );
+				var applicationTag = ServiceTag::of( "worker/Application" );
+				var applicationLayer = Layer::effect( applicationTag, Effect::acquireRelease(
+					Effect::sync( () => builds.incrementAndGet() ),
+					( value ) => Effect::sync( () => released.incrementAndGet() )
+				) );
+				var managed = ManagedRuntime::make( applicationLayer );
+				var runEnded = new CountDownLatch( 1 );
+				var worker = Effect::sync( () => awaitLatch( runEnded ) )
+					.flatMap( () => Effect::all( [
+						Effect::service( applicationTag ),
+						Effect::service( applicationTag ).provide( applicationLayer )
+					] ) )
+					.map( ( values ) => values.append( released.get() ) );
+				var handle = managed.runSync( Effect::sync( () => managed.runFork( worker ) ) );
+				runEnded.countDown();
+				expect( handle.joinSync() ).toBe( [ 1, 1, 0 ] );
+				expect( builds.get() ).toBe( 1 );
+				expect( managed.close().isSuccess() ).toBeTrue();
+				expect( released.get() ).toBe( 1 );
+			} );
+
+			it( "rejects worker submissions while shutdown awaits a run's finalizer", () => {
+				var started = new CountDownLatch( 1 );
+				var calls = new AtomicInteger();
+				var submitted = futureNew();
+				var finish = futureNew();
+				var managed = ManagedRuntime::make( Layer::succeed( ServiceTag::of( "worker/Closing" ), true ) );
+				var worker = Effect::sync( () => calls.incrementAndGet() );
+				managed.runFork( Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::fromBoxFuture( () => {
+						submitted.complete( managed.runFork( worker ) );
+						return finish;
+					} ) ) );
+				try {
+					awaitLatch( started );
+					var closing = managed.closeFuture();
+					var rejected = submitted.get( 5000 ).awaitSync();
+					expect( rejected.cause().kind() ).toBe( "Fail" );
+					expect( rejected.cause().error()._tag ).toBe( "ManagedRuntimeClosed" );
+					expect( managed.runFork( worker ).awaitSync().cause().error()._tag ).toBe( "ManagedRuntimeClosed" );
+					expect( closing.isDone() ).toBeFalse();
+					finish.complete( true );
+					expect( closing.get( 5000 ).isSuccess() ).toBeTrue();
+					expect( calls.get() ).toBe( 0 );
+				} finally {
+					finish.complete( true );
+					managed.close();
+				}
+			} );
+
+			it( "retains each interrupted run's cleanup failure once before the application release failure", () => {
+				var started = new CountDownLatch( 2 );
+				var managed = ManagedRuntime::make( Layer::effect( ServiceTag::of( "worker/FailedRelease" ),
+					Effect::acquireRelease( Effect::succeed( true ), ( value ) => Effect::fail( "service-release" ) ) ) );
+				var blockUntilInterrupted = ( string label ) => Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::fail( label & "-release" ) );
+				var worker = managed.runFork( blockUntilInterrupted( "worker" ) );
+				var run = managed.runFork( blockUntilInterrupted( "run" ) );
+				awaitLatch( started );
+
+				var closeExit = managed.close();
+				var failures = closeExit.cause().failures();
+				expect( failures.len() ).toBe( 3 );
+				expect( failures ).toInclude( "run-release" );
+				expect( failures ).toInclude( "worker-release" );
+				expect( failures.last() ).toBe( "service-release" );
+				expect( closeExit.cause().reasons().map( ( reason ) => reason.isCleanup() ) ).toBe( [ true, true, true ] );
+				expect( closeExit.cause().isInterrupted() ).toBeFalse();
+				expect( worker.awaitSync().cause().isInterrupted() ).toBeTrue();
+				expect( run.awaitSync().cause().isInterrupted() ).toBeTrue();
+			} );
+
+			it( "owns a worker submitted from a run's finalizer while the runtime is open", () => {
+				var events = new CopyOnWriteArrayList();
+				var started = new CountDownLatch( 1 );
+				var managed = ManagedRuntime::make( Layer::effect( ServiceTag::of( "worker/FinalizerOwned" ),
+					Effect::acquireRelease( Effect::succeed( true ), ( value ) => Effect::sync( () => events.add( "service:released" ) ) ) ) );
+				var worker = Effect::sync( () => started.countDown() )
+					.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
+					.ensuring( Effect::sync( () => events.add( "worker:stopped" ) ) );
+				managed.runSync( Effect::succeed( "done" ).ensuring( Effect::sync( () => managed.runFork( worker ) ) ) );
+				awaitLatch( started );
+
+				expect( managed.close().isSuccess() ).toBeTrue();
+				expect( events.toArray() ).toBe( [ "worker:stopped", "service:released" ] );
+			} );
+
+			it( "reports observer terminal events for application workers", () => {
+				var events = new CopyOnWriteArrayList();
+				var managed = ManagedRuntime::make(
+					Layer::succeed( ServiceTag::of( "worker/Observed" ), true ),
+					{ observer: ( eventName, details ) => events.add( { name: eventName, fiberId: details.fiberId ?: "" } ) }
+				);
+				var completed = managed.runFork( Effect::succeed( "done" ) );
+				expect( completed.awaitSync().value() ).toBe( "done" );
+				var blocked = managed.runFork( Effect::fromBoxFuture( () => futureNew() ) );
+				AsyncTestSupport::awaitCondition( () => hasEvent( events, "fiber:started", blocked.id() ) );
+				managed.close();
+
+				expect( hasEvent( events, "fiber:started", completed.id() ) ).toBeTrue();
+				expect( hasEvent( events, "fiber:completed", completed.id() ) ).toBeTrue();
+				expect( hasEvent( events, "fiber:interrupted", blocked.id() ) ).toBeTrue();
+				expect( hasEvent( events, "fiber:completed", blocked.id() ) ).toBeFalse();
+			} );
+		} );
+	}
+
+	private boolean function hasEvent( required any events, required string eventName, required string fiberId ) {
+		for ( var event in arguments.events ) {
+			if ( event.name == arguments.eventName && event.fiberId == arguments.fiberId ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void function awaitLatch( required any latch ) {
+		if ( !arguments.latch.await( 5, TimeUnit::SECONDS ) ) {
+			throw( type: "bxeffect.testing.LatchTimeoutException", message: "Timed out waiting for latch" );
+		}
+	}
+
+}
