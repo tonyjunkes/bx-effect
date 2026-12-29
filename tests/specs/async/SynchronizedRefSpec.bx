@@ -134,7 +134,7 @@ class extends="testbox.system.BaseSpec" {
 
 				expect( Effect::runSync( started.await() ) ).toBeTrue();
 				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeTrue();
-				fiber.interrupt();
+				fiber.requestInterrupt();
 
 				expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
 				expect( Effect::runSync( cell.get() ) ).toBe( 1 );
@@ -147,7 +147,7 @@ class extends="testbox.system.BaseSpec" {
 				var ready = Deferred::make();
 				var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
 				var selfInterrupting = ( value ) => {
-					holder.fiber.interrupt();
+					holder.fiber.requestInterrupt();
 					return value + 1;
 				};
 				holder.fiber = Effect::runFork( ready.await().flatMap( () => cell.update( selfInterrupting ) ) );
@@ -167,7 +167,7 @@ class extends="testbox.system.BaseSpec" {
 					while ( System::nanoTime() < spinUntil ) {
 						// Busy-wait so the interrupt lands at a seeded point of the update.
 					}
-					fiber.interrupt();
+					fiber.requestInterrupt();
 
 					var outcome = AsyncTestSupport::awaitTermination( fiber );
 					var stored = Effect::runSync( cell.get() );
@@ -203,12 +203,12 @@ class extends="testbox.system.BaseSpec" {
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 				expect( waiter.isDone() ).toBeFalse();
 
-				waiter.interrupt();
+				waiter.requestInterrupt();
 
 				expect( AsyncTestSupport::awaitTermination( waiter ).cause().kind() ).toBe( "Interrupt" );
 				expect( waiterRan.get() ).toBe( 0 );
 				Effect::runSync( release.succeed( true ) );
-				holder.join();
+				holder.joinSync();
 				expect( Effect::runSync( cell.get() ) ).toBe( 11 );
 				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse();
 			} );

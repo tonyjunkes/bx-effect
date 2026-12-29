@@ -159,7 +159,7 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					awaitGate( entered );
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 				}
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
@@ -279,7 +279,7 @@ class extends="testbox.system.BaseSpec" {
 	}
 
 	private void function stopFiber( required any fiber ) {
-		arguments.fiber.interrupt();
+		arguments.fiber.requestInterrupt();
 		AsyncTestSupport::awaitTermination( arguments.fiber );
 	}
 

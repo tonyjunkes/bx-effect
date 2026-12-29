@@ -64,7 +64,7 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( ( count ) => gate.await().as( count ) );
 				var program = source.cached().flatMap( ( memo ) =>
 					memo.fork().flatMap( ( a ) => started.await().flatMap( () => memo.fork().flatMap( ( b ) => memo.fork().flatMap( ( c ) =>
-						gate.succeed( true ).flatMap( () => Effect::sync( () => [ a.join(), b.join(), c.join() ] ) )
+						gate.succeed( true ).flatMap( () => Effect::all( [ a.join(), b.join(), c.join() ] ) )
 					) ) ) )
 				);
 				expect( Effect::runSync( program ) ).toBe( [ 1, 1, 1 ] );
@@ -79,7 +79,7 @@ class extends="testbox.system.BaseSpec" {
 					var fibers = [];
 					return Effect::forEach( [ 1, 2, 3, 4, 5, 6, 7, 8 ], () => memo.fork().tap( ( fiber ) => Effect::sync( () => fibers.append( fiber ) ) ) )
 						.flatMap( () => gate.succeed( true ) )
-						.flatMap( () => Effect::sync( () => fibers.map( ( fiber ) => fiber.join() ) ) );
+						.flatMap( () => Effect::forEach( fibers, ( fiber ) => fiber.join() ) );
 				} );
 				expect( Effect::runSync( program ) ).toBe( [ 1, 1, 1, 1, 1, 1, 1, 1 ] );
 				expect( calls.get() ).toBe( 1 );
@@ -171,11 +171,8 @@ class extends="testbox.system.BaseSpec" {
 					.onInterrupt( Effect::sync( () => events.add( "source:interrupted" ) ) );
 				var program = source.cached().flatMap( ( memo ) =>
 					memo.fork().flatMap( ( starter ) => started.await().flatMap( () => memo.fork().flatMap( ( waiter ) =>
-						Effect::sync( () => {
-							starter.interrupt();
-							AsyncTestSupport::awaitTermination( starter );
-							return null;
-						} ).flatMap( () => gate.succeed( true ) ).flatMap( () => Effect::sync( () => [ starter.await().cause().isInterrupted(), waiter.join() ] ) )
+						starter.interrupt().tap( () => gate.succeed( true ) )
+							.flatMap( ( stopped ) => waiter.join().map( ( value ) => [ stopped.cause().isInterrupted(), value ] ) )
 					) ) )
 				);
 				expect( Effect::runSync( program ) ).toBe( [ true, 1 ] );
@@ -191,11 +188,8 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( ( count ) => gate.await().as( count ) );
 				var program = source.cached().flatMap( ( memo ) =>
 					memo.fork().flatMap( ( starter ) => started.await().flatMap( () => memo.fork().flatMap( ( waiter ) =>
-						Effect::sync( () => {
-							waiter.interrupt();
-							AsyncTestSupport::awaitTermination( waiter );
-							return null;
-						} ).flatMap( () => gate.succeed( true ) ).flatMap( () => Effect::sync( () => [ waiter.await().cause().isInterrupted(), starter.join() ] ) )
+						waiter.interrupt().tap( () => gate.succeed( true ) )
+							.flatMap( ( stopped ) => starter.join().map( ( value ) => [ stopped.cause().isInterrupted(), value ] ) )
 					) ) )
 				);
 				expect( Effect::runSync( program ) ).toBe( [ true, 1 ] );
@@ -250,7 +244,7 @@ class extends="testbox.system.BaseSpec" {
 					Effect::runSync( gate.succeed( true ) );
 				}
 
-				expect( [ first.join(), second.join() ] ).toBe( [ 1, 2 ] );
+				expect( [ first.joinSync(), second.joinSync() ] ).toBe( [ 1, 2 ] );
 			} );
 
 			it( "shares one execution with concurrent Stream mappers of the same run", () => {

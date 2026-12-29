@@ -15,7 +15,7 @@ class extends="testbox.system.BaseSpec" {
 					} )
 				} );
 
-				expect( runtime.runFork( Effect::succeed( "ready" ) ).join() ).toBe( "ready" );
+				expect( runtime.runFork( Effect::succeed( "ready" ) ).joinSync() ).toBe( "ready" );
 				var failedFiber = runtime.runFork( Effect::fail( "expected" ) );
 				AsyncTestSupport::awaitTermination( failedFiber );
 
@@ -25,7 +25,7 @@ class extends="testbox.system.BaseSpec" {
 					return futureNew();
 				} ) );
 				AsyncTestSupport::awaitCondition( () => started.get() );
-				interruptedFiber.interrupt();
+				interruptedFiber.requestInterrupt();
 				AsyncTestSupport::awaitTermination( interruptedFiber );
 
 				AsyncTestSupport::awaitCondition( () => ( counters[ "bxeffect.fibers.interrupted" ] ?: 0 ) == 1 );
@@ -46,7 +46,7 @@ class extends="testbox.system.BaseSpec" {
 					return null;
 				} ) );
 
-				expect( runtime.runFork( program ).join() ).toBe( "value" );
+				expect( runtime.runFork( program ).joinSync() ).toBe( "value" );
 				expect( finalized ).toBeTrue();
 				var failure = runtime.runSyncExit( Effect::fail( "expected" ) );
 				expect( failure.isFailure() ).toBeTrue();

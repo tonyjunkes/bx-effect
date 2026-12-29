@@ -2062,7 +2062,7 @@ class {
 	private any function interruptFibers( required array childFibers ) {
 		for ( var childFiber in arguments.childFibers ) {
 			if ( !childFiber.isDone() ) {
-				childFiber.interrupt();
+				childFiber.requestInterrupt();
 			}
 		}
 		var cleanupCause = null;

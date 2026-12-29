@@ -60,7 +60,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( outcome.cause().error() ).toBe( "busy" );
 					expect( starts.toArray() ).toBe( [ 0, 50, 100 ] );
 				} finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 			} );
 
@@ -83,7 +83,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( outcome.value() ).toBe( 3 );
 					expect( starts.toArray() ).toBe( [ 0, 50, 100 ] );
 				} finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 			} );
 		} );
@@ -121,7 +121,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( starts.toArray() ).toBe( [ 0 ] );
 					expect( finishes.toArray() ).toBe( [ 80 ] );
 				} finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 			} );
 
@@ -142,7 +142,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( clock.advance( 50 ) ).toBe( 0 );
 					expect( finishes.size() ).toBe( 0 );
 				} finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 			} );
 
@@ -160,12 +160,12 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
 					expect( releases.get() ).toBe( 1 );
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
 					expect( outcome.cause().kind() ).toBe( "Interrupt" );
 					expect( releases.get() ).toBe( 1 );
 				} finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 			} );
 		} );
@@ -226,7 +226,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( outcome.value() ).toBe( "ok" );
 					expect( starts.toArray() ).toBe( [ 0, 1100, 3200 ] );
 				} finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 			} );
 		} );
@@ -294,7 +294,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( starts.toArray() ).toBe( [ 1000, 1020, 1040, 1060 ] );
 					expect( clock.pendingCount() ).toBe( 0 );
 				} finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 			} );
 		} );

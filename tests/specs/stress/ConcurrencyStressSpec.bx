@@ -43,7 +43,7 @@ class extends="testbox.system.BaseSpec" {
 					var fiber = Effect::runFork( Effect::all( branches, { concurrency: "unbounded" } ) );
 					try {
 						awaitGate( entered );
-						fiber.interrupt();
+						fiber.requestInterrupt();
 						proceed.countDown();
 						var outcome = AsyncTestSupport::awaitTermination( fiber );
 						expect( outcome.cause().isInterrupted() ).toBeTrue();
@@ -55,7 +55,7 @@ class extends="testbox.system.BaseSpec" {
 						expect( released.get() ).toBe( width );
 					} finally {
 						proceed.countDown();
-						fiber.interrupt();
+						fiber.requestInterrupt();
 						AsyncTestSupport::awaitTermination( fiber );
 					}
 				}
@@ -93,7 +93,7 @@ class extends="testbox.system.BaseSpec" {
 						expect( releases.get() ).toBe( 1 );
 					} finally {
 						pending.complete( "shared" );
-						fiber.interrupt();
+						fiber.requestInterrupt();
 						AsyncTestSupport::awaitTermination( fiber );
 					}
 				}
@@ -126,7 +126,7 @@ class extends="testbox.system.BaseSpec" {
 						expect( outcome.cause().isInterrupted() ).toBeFalse();
 						expect( outcome.cause().isDefect() ).toBeFalse();
 					} finally {
-						fiber.interrupt();
+						fiber.requestInterrupt();
 						AsyncTestSupport::awaitTermination( fiber );
 					}
 				}
@@ -170,7 +170,7 @@ class extends="testbox.system.BaseSpec" {
 						}
 					} finally {
 						for ( var future in pending ) { future.complete( 0 ); }
-						fiber.interrupt();
+						fiber.requestInterrupt();
 						AsyncTestSupport::awaitTermination( fiber );
 					}
 				}
@@ -208,7 +208,7 @@ class extends="testbox.system.BaseSpec" {
 						}
 					} finally {
 						for ( var future in pending ) { future.complete( 0 ); }
-						fiber.interrupt();
+						fiber.requestInterrupt();
 						AsyncTestSupport::awaitTermination( fiber );
 					}
 				}
@@ -250,7 +250,7 @@ class extends="testbox.system.BaseSpec" {
 						}
 					} finally {
 						for ( var future in pending ) { future.complete( 0 ); }
-						fiber.interrupt();
+						fiber.requestInterrupt();
 						AsyncTestSupport::awaitTermination( fiber );
 					}
 				}
@@ -286,7 +286,7 @@ class extends="testbox.system.BaseSpec" {
 						expect( queueSource.size() ).toBe( 0 );
 					} finally {
 						Effect::runSync( queueSource.shutdown().zip( hub.shutdown() ) );
-						for ( var producer in producers ) { producer.interrupt(); AsyncTestSupport::awaitTermination( producer ); }
+						for ( var producer in producers ) { producer.requestInterrupt(); AsyncTestSupport::awaitTermination( producer ); }
 						for ( var subscription in subscriptions ) { Effect::runSync( subscription.unsubscribe() ); }
 					}
 				}
@@ -309,7 +309,7 @@ class extends="testbox.system.BaseSpec" {
 						return Effect::scoped( forkForever( forkForever ) ).fork().flatMap( ( forker ) => Effect::sync( () => {
 							AsyncTestSupport::awaitCondition( () => forked.get() > 0, 5000 );
 							sleep( forkDelay );
-							forker.interrupt();
+							forker.requestInterrupt();
 							return AsyncTestSupport::awaitTermination( forker );
 						} ) );
 					} );
@@ -345,11 +345,11 @@ class extends="testbox.system.BaseSpec" {
 						expect( forkerExit.isSuccess() ).toBeTrue();
 						for ( var childFiber in handles ) {
 							expect( AsyncTestSupport::isTerminated( childFiber ) ).toBeTrue();
-							expect( childFiber.await().cause().isInterrupted() ).toBeTrue();
+							expect( childFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
 						}
 						expect( stopped.get() ).toBe( started.get() );
 					} finally {
-						forker.interrupt();
+						forker.requestInterrupt();
 						AsyncTestSupport::awaitTermination( forker );
 					}
 				}
@@ -393,7 +393,7 @@ class extends="testbox.system.BaseSpec" {
 					AsyncTestSupport::awaitTermination( forker );
 					for ( var detached in handles ) {
 						expect( AsyncTestSupport::isTerminated( detached ) ).toBeTrue();
-						expect( detached.await().cause().isInterrupted() ).toBeTrue();
+						expect( detached.awaitSync().cause().isInterrupted() ).toBeTrue();
 					}
 					expect( stopped.get() ).toBe( started.get() );
 					expect( stoppedAfterRelease.get() ).toBe( 0 );
@@ -432,9 +432,9 @@ class extends="testbox.system.BaseSpec" {
 						expect( snapshot.size ).toBe( 0 );
 						expect( AsyncTestSupport::awaitTermination( waiter ).isSuccess() ).toBeTrue();
 						var late = Effect::runSync( workers.run( blocking ) );
-						expect( late.await().cause().kind() ).toBe( "Interrupt" );
+						expect( late.awaitSync().cause().kind() ).toBe( "Interrupt" );
 					} finally {
-						dispatcher.interrupt();
+						dispatcher.requestInterrupt();
 						AsyncTestSupport::awaitTermination( dispatcher );
 					}
 					for ( var member in handles ) {
@@ -519,13 +519,13 @@ class extends="testbox.system.BaseSpec" {
 								AsyncTestSupport::awaitCondition( () => calls.get() == 1, 5000 );
 								for ( var index = 1; index <= width; index++ ) {
 									if ( interruptedMask[ index ] ) {
-										callers[ index ].interrupt();
+										callers[ index ].requestInterrupt();
 									}
 								}
 								return null;
 							} ) )
 							.flatMap( () => gate.succeed( true ) )
-							.flatMap( () => Effect::sync( () => callers.map( ( caller, index ) => interruptedMask[ index ] ? "interrupted" : caller.join() ) ) );
+							.flatMap( () => Effect::forEach( callers, ( caller, index ) => interruptedMask[ index ] ? Effect::succeed( "interrupted" ) : caller.join() ) );
 					} );
 					var results = Effect::runSync( program );
 					for ( var index = 1; index <= width; index++ ) {
@@ -564,7 +564,7 @@ class extends="testbox.system.BaseSpec" {
 						var cancelled = 0;
 						for ( var waiter in waiters ) {
 							if ( randomizer.nextBoolean() ) {
-								waiter.interrupt();
+								waiter.requestInterrupt();
 								cancelled++;
 							}
 						}
@@ -584,9 +584,9 @@ class extends="testbox.system.BaseSpec" {
 						AsyncTestSupport::awaitCondition( () => !SynchronizedRefProbe::isLocked( cell ), 5000 );
 					} finally {
 						Effect::runSync( release.succeed( true ) );
-						holder.interrupt();
+						holder.requestInterrupt();
 						AsyncTestSupport::awaitTermination( holder );
-						for ( var waiter in waiters ) { waiter.interrupt(); AsyncTestSupport::awaitTermination( waiter ); }
+						for ( var waiter in waiters ) { waiter.requestInterrupt(); AsyncTestSupport::awaitTermination( waiter ); }
 					}
 				}
 			} );
