@@ -1,6 +1,15 @@
 import models.effect.Effect@bxeffect;
 import models.effect.Schedule@bxeffect;
 import models.effect.Stream@bxeffect;
+import java.io.File;
+import java.nio.file.Files;
+
+loaded = getBoxRuntime().getModuleService().getModuleRecord( "bxEffect" );
+installed = new File( "boxlang_modules/bx-effect" ).toPath();
+if ( !Files::isSameFile( loaded.physicalPath, installed ) ) {
+	throw( type: "bxeffect.testing.ConsumerSmokeFailedException", message: "Unexpected module path #loaded.physicalPath#" );
+}
+println( "Loaded bxEffect from #loaded.physicalPath#" );
 
 if ( Effect::runSync( Effect::succeed( 41 ).map( value => value + 1 ) ) != 42 ) {
 	throw( type: "bxeffect.testing.ConsumerSmokeFailedException", message: "Effect import or execution failed" );

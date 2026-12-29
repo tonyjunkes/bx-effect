@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - develop
+      - bx-effect-3.0
     types:
       - opened
       - reopened
