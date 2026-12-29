@@ -70,6 +70,55 @@ class extends="testbox.system.BaseSpec" {
 				expect( released.get() ).toBeTrue();
 			} );
 
+			[ "result", "accumulate" ].each( mode => {
+				it( "keeps failed-body cleanup once when interrupted during release in #mode# mode", () => {
+					var closing = futureNew();
+					var resume = futureNew();
+					var calls = new AtomicInteger();
+					var step = Effect::fail( "row" ).ensuring( Effect::fromBoxFuture( () => {
+						closing.complete( true );
+						return resume;
+					} ).andThen( Effect::fail( "release" ) ) );
+					var worker = Effect::runFork( Effect::forEach( [ 1, 2 ], value => {
+						calls.incrementAndGet();
+						return step;
+					}, { mode: mode } ) );
+					try {
+						closing.get( 5000 );
+					} finally {
+						worker.requestInterrupt();
+						resume.complete( true );
+					}
+					var outcome = AsyncTestSupport::awaitTermination( worker );
+					expect( calls.get() ).toBe( 1 );
+					expect( outcome.cause().isInterrupted() ).toBeTrue();
+					expect( outcome.cause().failures() ).toBe( [ "row", "release" ] );
+					expect( outcome.cause().reasons().filter( leaf => leaf.isCleanup() ).len() ).toBe( 1 );
+				} );
+			} );
+
+			it( "keeps earlier accumulated cleanup when cancellation stops the next item", () => {
+				var started = futureNew();
+				var pending = futureNew();
+				var worker = Effect::runFork( Effect::all( [
+					Effect::fail( "row" ).ensuring( Effect::fail( "release" ) ),
+					Effect::fail( "second" ).ensuring( Effect::fromBoxFuture( () => {
+						started.complete( true );
+						return pending;
+					} ) )
+				], { mode: "accumulate" } ) );
+				try {
+					started.get( 5000 );
+				} finally {
+					worker.requestInterrupt();
+					pending.complete( true );
+				}
+				var outcome = AsyncTestSupport::awaitTermination( worker );
+				expect( outcome.cause().isInterrupted() ).toBeTrue();
+				expect( outcome.cause().failures() ).toBe( [ "row", "release", "second" ] );
+				expect( outcome.cause().reasons().filter( leaf => leaf.isCleanup() ).len() ).toBe( 1 );
+			} );
+
 			it( "keeps one marked release after interrupting successful use during cleanup", () => {
 				for ( var compose in [
 					step => step,

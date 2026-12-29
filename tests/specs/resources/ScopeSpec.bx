@@ -27,33 +27,28 @@ class extends="testbox.system.BaseSpec" {
 				expect( activeScope.close() ).toBe( [] );
 				expect( () => activeScope.addFinalizer( () => {}, Context::empty() ) )
 					.toThrow( type: "bxeffect.ScopeClosedException" );
-				expect( () => activeScope.addChild( {
-					isDone : () => true,
-					interrupt : () => null
-				} ) ).toThrow( type: "bxeffect.ScopeClosedException" );
+				expect( () => activeScope.forkChild( () => Effect::runFork( Effect::succeed( null ) ) ) )
+					.toThrow( type: "bxeffect.ScopeClosedException" );
 			} );
 
-			it( "interrupts admitted children without closing the Scope or its admission", () => {
-				var activeScope = new ScopeState();
-				var started = new AtomicInteger( 0 );
+			it( "interrupting a child leaves its Scope open to later forks", () => {
+				var started = futureNew();
 				var pending = futureNew();
 				var program = Effect::fromBoxFuture( () => {
-					started.incrementAndGet();
+					started.complete( true );
 					return pending;
-				} );
-				var child = activeScope.forkChild( () => Effect::runFork( program ) );
+				} ).fork().flatMap( child => Effect::fromBoxFuture( () => started )
+					.andThen( child.interrupt() )
+					.flatMap( stopped => Effect::succeed( "admitted" ).fork()
+						.flatMap( later => later.join().map( value => [ stopped.cause().kind(), value ] ) ) )
+				);
+				var owner = Effect::runFork( program );
 				try {
-					AsyncTestSupport::awaitCondition( () => started.get() == 1 );
-
-					expect( activeScope.interruptChildren() ).toBeSameInstanceAs( activeScope );
-
-					expect( AsyncTestSupport::awaitTermination( child ).cause().kind() ).toBe( "Interrupt" );
-					expect( activeScope.isClosed() ).toBeFalse();
-					var later = activeScope.forkChild( () => Effect::runFork( Effect::succeed( "admitted" ) ) );
-					expect( AsyncTestSupport::awaitTermination( later ).value() ).toBe( "admitted" );
+					expect( AsyncTestSupport::awaitTermination( owner ).value() ).toBe( [ "Interrupt", "admitted" ] );
+					expect( pending.isCancelled() ).toBeTrue();
 				} finally {
+					owner.requestInterrupt();
 					pending.cancel( true );
-					activeScope.shutdownChildren();
 				}
 			} );
 

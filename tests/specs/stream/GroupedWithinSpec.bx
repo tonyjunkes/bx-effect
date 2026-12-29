@@ -137,6 +137,48 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+			[ 6, 10 ].each( elapsed => {
+				it( "counts #elapsed# ms of downstream delay from arrival of the next group's first item", () => {
+					var clock = new TestClock();
+					var runtime = new EffectRuntime( { clock: clock } );
+					var inbox = Queue::unbounded();
+					var stalled = futureNew();
+					var resume = futureNew();
+					var workers = new java.util.concurrent.CopyOnWriteArrayList();
+					var source = Stream::fromQueue( inbox ).tap( value =>
+						value == 2 ? AsyncTestSupport::recordWorker( workers ) : Effect::succeed( null )
+					).groupedWithin( 2, 0.01, "seconds" );
+					var running = runtime.runFork( source.take( 2 ).tap( group => Effect::fromBoxFuture( () => {
+						stalled.complete( true );
+						return resume;
+					} ) ).runCollect() );
+					try {
+						runtime.runSync( inbox.offer( 1 ) );
+						AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1, 5000 );
+						clock.advance( 10 );
+						stalled.get( 5000 );
+						runtime.runSync( inbox.offer( 2 ) );
+						// The outstanding pull delivered its reply and parked for new demand.
+						AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
+						clock.advance( elapsed );
+						if ( elapsed == 10 ) { runtime.runSync( inbox.offer( 3 ) ); }
+						resume.complete( true );
+						if ( elapsed < 10 ) {
+							AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1, 5000 );
+							expect( clock.advance( 3 ) ).toBe( 0 );
+							expect( clock.advance( 1 ) ).toBe( 1 );
+						}
+						expect( AsyncTestSupport::awaitTermination( running ).value() ).toBe( [ [ 1 ], [ 2 ] ] );
+						if ( elapsed == 10 ) { expect( inbox.poll().get() ).toBe( 3 ); }
+						expect( clock.pendingCount() ).toBe( 0 );
+					} finally {
+						resume.complete( true );
+						running.requestInterrupt();
+						AsyncTestSupport::awaitTermination( running );
+					}
+				} );
+			} );
+
 			it( "awaits both an active deadline and pending pull cleanup before releasing the source on cancellation", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );

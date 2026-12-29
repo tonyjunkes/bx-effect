@@ -238,8 +238,11 @@ writes = Stream::fromQueue( inbox )
 
 The first item starts the timer. The batch becomes ready when it reaches
 100 items or five seconds pass, whichever comes first. Idle time before the
-first item produces no batches. A slow consumer can delay delivery. A pull
-that completes alongside the timer contributes its item exactly once.
+first item produces no batches. A slow consumer can delay delivery. If an
+outstanding pull supplies the next batch's first item during that delay,
+its wait counts toward the new deadline. An expired batch is delivered on
+the next request before pulling another item. A pull that completes alongside
+the timer contributes its item exactly once.
 
 Normal completion flushes a nonempty partial batch. Source failure propagates
 without delivering pending items as a successful batch. Pending pulls stay

@@ -13,6 +13,7 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 import bxModules.bxEffect.models.effect.Result;
 import bxModules.bxEffect.models.effect.Scope;
 import bxModules.bxEffect.models.effect.internal.ScopeState;
+import bxModules.bxEffect.models.effect.internal.ChildCleanup;
 
 import java.util.ArrayDeque;
 
@@ -277,11 +278,11 @@ class {
 				&& !isResourceHandoff( current, continuations )
 			) {
 				state.interruptionObserved = true;
-				if ( current.kind != "Halt" || !current.cause.isInterrupted() ) {
+				if ( current.kind != "Halt" || !CauseRecovery::interruptsFiber( current.cause, arguments.controlState.fiberId() ) ) {
 					var interruption = Cause::interrupt( arguments.controlState.fiberId() );
 					// A release, join or collection may already have claimed cleanup.
 					// Deliver interruption without dropping those failures or replaying them at Scope close.
-					current = haltInstruction( current.kind == "Halt" && current.cause.hasCleanup()
+					current = haltInstruction( current.kind == "Halt" && ( current.cause.hasCleanup() || current.cause.isInterrupted() )
 						? Cause::sequential( interruption, current.cause )
 						: interruption );
 				}
@@ -387,6 +388,10 @@ class {
 					current = executeProvision( current, state );
 					break;
 
+				case "CurrentClock":
+					current = { kind: "Succeed", value: variables.clock };
+					break;
+
 				case "Scoped":
 				case "CurrentScope":
 				case "AcquireRelease":
@@ -467,6 +472,13 @@ class {
 		required struct successFrame,
 		required struct state
 	) {
+		if ( successFrame.kind == "ForEach" ) {
+			if ( !successFrame.instruction.options.discard ) {
+				successFrame.values.append( successFrame.instruction.options.mode == "result"
+					? Result::success( current.value ) : current.value );
+			}
+			return sequentialForEach( successFrame, state );
+		}
 		if ( successFrame.kind == "RestoreContext" ) {
 			state.context = successFrame.context;
 			return current;
@@ -670,29 +682,19 @@ class {
 				state.layerMemo = failureFrame.layerMemo;
 				continue;
 			}
-			if ( failureFrame.kind == "CloseProvide" ) {
-				var failedProvideExit = closeProvide( Exit::failure( current.cause ), failureFrame, state.controlState, state.interruptionObserved, state.diagnostics );
-				state.scope = failureFrame.scope;
-				state.layerMemo = failureFrame.layerMemo;
-				state.context = failureFrame.context;
-				current = haltInstruction( failedProvideExit.cause() );
-				// As for local Scopes, acknowledge interruption delivered by closure.
-				if ( !state.interruptionObserved && !isNull( state.controlState )
-					&& state.controlState.isInterrupted() && current.cause.isInterrupted() ) {
-					state.interruptionObserved = true;
+			if ( failureFrame.kind == "CloseProvide" || failureFrame.kind == "CloseLocalScope" ) {
+				var failedExit = Exit::failure( current.cause );
+				if ( failureFrame.kind == "CloseProvide" ) {
+					failedExit = closeProvide( failedExit, failureFrame, state.controlState, state.interruptionObserved, state.diagnostics );
+					state.context = failureFrame.context;
+				} else {
+					failedExit = closeLocalScope( failedExit, state.scope, state.controlState, state.interruptionObserved, state.diagnostics );
 				}
-				continue;
-			}
-			if ( failureFrame.kind == "CloseLocalScope" ) {
-				var failedLocalExit = closeLocalScope( Exit::failure( current.cause ), state.scope, state.controlState, state.interruptionObserved, state.diagnostics );
 				state.scope = failureFrame.scope;
 				state.layerMemo = failureFrame.layerMemo;
-				current = haltInstruction( failedLocalExit.cause() );
-				// Closure can deliver a pending request while this unwind is
-				// already in progress. Acknowledge it before outer recovery,
-				// which must not receive the same interruption a second time.
-				if ( !state.interruptionObserved && !isNull( state.controlState )
-					&& state.controlState.isInterrupted() && current.cause.isInterrupted() ) {
+				current = haltInstruction( failedExit.cause() );
+				// Acknowledge only this Fiber's request before outer recovery.
+				if ( !state.interruptionObserved && consumesOwnInterruption( current.cause, state.controlState ) ) {
 					state.interruptionObserved = true;
 				}
 				continue;
@@ -709,6 +711,27 @@ class {
 					);
 				}
 				continue;
+			}
+			if ( failureFrame.kind == "ForEach" ) {
+				// Keep the Cause on the interpreter stack until the collection owns it.
+				// A successful Exit value could be replaced by cancellation before flatMap.
+				var options = failureFrame.instruction.options;
+				if ( options.mode == "failFast" ) { continue; }
+				if ( options.mode == "result" ) {
+					var resultExit = collectionResult( Exit::failure( current.cause ) );
+					if ( resultExit.isFailure() ) {
+						// Recheck cancellation after any failed-body finalizer.
+						recovered = true;
+						break;
+					}
+					if ( !options.discard ) { failureFrame.values.append( resultExit.value() ); }
+				} else {
+					failureFrame.failureCause = isNull( failureFrame.failureCause )
+						? current.cause : Cause::parallel( failureFrame.failureCause, current.cause );
+				}
+				current = sequentialForEach( failureFrame, state );
+				recovered = true;
+				break;
 			}
 			if ( failureFrame.kind == "Retry" ) {
 				var retryable = CauseRecovery::recoverableFailure( current.cause );
@@ -894,33 +917,24 @@ class {
 		required struct current,
 		required struct state
 	) {
-		var runtimeScope = state.scope;
-		var runtimeContext = state.context;
-		var runtimeLayerMemo = state.layerMemo;
 		var diagnostics = state.diagnostics;
 		switch ( current.kind ) {
 			case "Fork":
 				var interruptWhenClosed = structKeyExists( current, "interruptWhenClosed" ) && current.interruptWhenClosed;
 				try {
 					var childProgram = current.effect;
-					var childScope = structKeyExists( current, "ownerScope" ) ? current.ownerScope : runtimeScope;
-					var childContext = runtimeContext;
-					var childLayerMemo = runtimeLayerMemo;
+					var childScope = structKeyExists( current, "ownerScope" ) ? current.ownerScope : state.scope;
+					var target = null;
 					if ( structKeyExists( current, "ownerScope" ) && structKeyExists( childScope, "internalTarget" ) ) {
-						var target = childScope.internalTarget();
+						target = childScope.internalTarget();
 						childScope = target.scope;
-						// A lightweight Context within the same lifetime remains visible.
-						if ( !( childScope === runtimeScope ) ) {
-							childContext = target.context;
-							childLayerMemo = target.layerMemo;
-						}
+					}
+					// Same-lifetime forks and private Stream workers inherit the caller's bindings.
+					if ( isNull( target ) || childScope === state.scope ) {
+						target = childScope.target( state.context, state.layerMemo );
 					}
 					var startChild = () => runForkWithContext(
-						childProgram,
-						childContext,
-						childScope,
-						childLayerMemo,
-						diagnostics
+						childProgram, target.context, target.scope, target.layerMemo, diagnostics
 					);
 					var childAdmission = structKeyExists( current, "admitChild" ) ? current.admitChild : null;
 					// An admission callback starts and tracks the child under the Scope lock.
@@ -944,11 +958,9 @@ class {
 					var mappingCursor = current.cursor;
 					if ( !mappingCursor.isStarted() ) {
 						var producerProgram = mappingCursor.producerProgram();
-						var producerContext = runtimeContext;
-						var producerScope = runtimeScope;
-						var producerMemo = runtimeLayerMemo;
-						mappingCursor.attachProducer( runtimeScope.forkChild( () => runForkWithContext(
-							producerProgram, producerContext, producerScope, producerMemo, diagnostics
+						var producer = state.scope.target( state.context, state.layerMemo );
+						mappingCursor.attachProducer( producer.scope.forkChild( () => runForkWithContext(
+							producerProgram, producer.context, producer.scope, producer.layerMemo, diagnostics
 						) ) );
 					}
 					current = { kind: "Succeed", value: null };
@@ -962,16 +974,15 @@ class {
 				return exitInstruction( current.outcome );
 
 			case "ForEach":
-				current = sequentialForEach(
-					current.values, current.mapper, current.options,
-					{ index: 1, values: [], failureCause: null }, state.controlState
-				).instructionNode();
+				current = sequentialForEach( {
+					kind: "ForEach", instruction: current, index: 1, values: [], failureCause: null
+				}, state );
 				break;
 
 			case "All":
 			case "Race":
 			case "FirstSuccess":
-				var collection = completionQueue( diagnostics );
+				var collection = completionQueue( state );
 				try {
 					return current.kind == "All"
 						? awaitAll( current, state, collection )
@@ -1525,7 +1536,7 @@ class {
 	) {
 		var completedExit = closeOwnedScope( arguments.initialExit, arguments.activeScope, arguments.controlState, diagnostics );
 		if ( !arguments.interruptionObserved && completedExit.isFailure() && !isNull( arguments.controlState )
-			&& arguments.controlState.isInterrupted() && !completedExit.cause().isInterrupted() ) {
+			&& arguments.controlState.isInterrupted() && !CauseRecovery::interruptsFiber( completedExit.cause(), arguments.controlState.fiberId() ) ) {
 			return Exit::failure( Cause::sequential( Cause::interrupt( arguments.controlState.fiberId() ), completedExit.cause() ) );
 		}
 		return completedExit;
@@ -1626,54 +1637,29 @@ class {
 	/**
 	 * Advances one sequential mapper in the current interpreter without scheduling a child Fiber.
 	 *
-	 * @values Immutable input snapshot in encounter order.
-	 * @mapper Callback receiving value and one-based index and returning an Effect.
-	 * @options Validated failure mode and discard settings.
-	 * @state Progress private to this execution; each continuation is suspended for stack safety.
-	 * @controlState Runtime-private Fiber cancellation state; null for synchronous root runs.
+	 * @progress Reusable continuation holding the input, output and failures for this execution.
+	 * @state Interpreter stack and cancellation control.
 	 */
-	private Effect function sequentialForEach(
-		required array values,
-		required function mapper,
-		required struct options,
-		required struct state,
-		any controlState = null
-	) {
-		var inputs = arguments.values;
-		var mapValue = arguments.mapper;
-		var settings = arguments.options;
-		var progress = arguments.state;
-		var controlToUse = arguments.controlState;
-		if ( !isNull( controlToUse ) && controlToUse.isInterrupted() ) {
-			return Effect::haltInstruction( !isNull( progress.failureCause ) && progress.failureCause.isInterrupted()
-				? progress.failureCause : Cause::interrupt( controlToUse.fiberId() ) );
+	private struct function sequentialForEach( required struct progress, required struct state ) {
+		var instruction = progress.instruction;
+		if ( !isNull( state.controlState ) && state.controlState.isInterrupted() ) {
+			var fiberId = state.controlState.fiberId();
+			var prior = progress.failureCause;
+			if ( !isNull( prior ) && CauseRecovery::interruptsFiber( prior, fiberId ) ) {
+				return haltInstruction( prior );
+			}
+			var interruption = Cause::interrupt( fiberId );
+			return haltInstruction( !isNull( prior ) && prior.hasCleanup()
+				? Cause::sequential( interruption, prior ) : interruption );
 		}
-		if ( progress.index > inputs.len() ) {
+		if ( progress.index > instruction.values.len() ) {
 			return !isNull( progress.failureCause )
-				? Effect::haltInstruction( progress.failureCause )
-				: Effect::succeed( settings.discard ? null : progress.values );
+				? haltInstruction( progress.failureCause )
+				: { kind: "Succeed", value: instruction.options.discard ? null : progress.values };
 		}
 		var inputIndex = progress.index++;
-		var itemProgram = Effect::suspend( () => mapValue( inputs[ inputIndex ], inputIndex ) );
-		if ( settings.mode == "failFast" ) {
-			return itemProgram.flatMap( ( value ) => {
-				if ( !settings.discard ) { progress.values.append( value ); }
-				return Effect::suspend( () => sequentialForEach( inputs, mapValue, settings, progress, controlToUse ) );
-			} );
-		}
-		return itemProgram.exit().flatMap( ( itemExit ) => {
-			if ( settings.mode == "result" ) {
-				itemExit = collectionResult( itemExit );
-				if ( itemExit.isFailure() ) { return Effect::haltInstruction( itemExit.cause() ); }
-			}
-			if ( itemExit.isFailure() ) {
-				progress.failureCause = isNull( progress.failureCause )
-					? itemExit.cause() : Cause::parallel( progress.failureCause, itemExit.cause() );
-			} else if ( !settings.discard ) {
-				progress.values.append( itemExit.value() );
-			}
-			return Effect::suspend( () => sequentialForEach( inputs, mapValue, settings, progress, controlToUse ) );
-		} );
+		state.continuations.addLast( progress );
+		return { kind: "Suspend", thunk: () => instruction.mapper( instruction.values[ inputIndex ], inputIndex ) };
 	}
 
 	/**
@@ -1727,7 +1713,7 @@ class {
 				return finishCollection( collection, controlState );
 			}
 			if ( isNull( completedResult ) ) {
-				startQueuedChild( programs[ nextIndex ], nextIndex, state, collection );
+				startQueuedChild( programs[ nextIndex ], nextIndex, collection );
 				nextIndex++;
 				continue;
 			}
@@ -1740,8 +1726,7 @@ class {
 			}
 
 			if ( !isNull( observedCleanup ) ) {
-				collection.earlierCleanup = isNull( collection.earlierCleanup )
-					? observedCleanup : Cause::sequential( collection.earlierCleanup, observedCleanup );
+				collection.earlierCleanup = ChildCleanup::append( collection.earlierCleanup, observedCleanup );
 			}
 			if ( !discardResults || completedExit.isFailure() ) {
 				exitsByIndex[ completedResult.index ] = completedExit;
@@ -1785,12 +1770,13 @@ class {
 	/**
 	 * Creates a private queue for one concurrent collection or race.
 	 *
-	 * @diagnostics Optional diagnostics for waits in this run.
+	 * @state Interpreter bindings shared by all children admitted by this operation.
 	 */
-	private struct function completionQueue( any diagnostics = null ) {
+	private struct function completionQueue( required struct state ) {
 		return {
+			target: state.scope.target( state.context, state.layerMemo ),
 			lock: new java.util.concurrent.locks.ReentrantLock(), queue: new ArrayDeque(), signal: null,
-			running: structNew( "ordered" ), earlierCleanup: null, diagnostics: diagnostics
+			running: structNew( "ordered" ), earlierCleanup: null, diagnostics: state.diagnostics
 		};
 	}
 
@@ -1879,7 +1865,7 @@ class {
 			if ( !isNull( controlState ) && controlState.isInterrupted() ) {
 				return finishCollection( collection, controlState );
 			}
-			startQueuedChild( programs[ index ], index, state, collection );
+			startQueuedChild( programs[ index ], index, collection );
 		}
 		var failuresByIndex = {};
 
@@ -1894,8 +1880,7 @@ class {
 				return finishCollection( collection, controlState, completed.exit );
 			}
 			if ( !isNull( observedCleanup ) ) {
-				collection.earlierCleanup = isNull( collection.earlierCleanup )
-					? observedCleanup : Cause::sequential( collection.earlierCleanup, observedCleanup );
+				collection.earlierCleanup = ChildCleanup::append( collection.earlierCleanup, observedCleanup );
 			}
 			failuresByIndex[ completed.index ] = completed.exit.cause();
 		}
@@ -1914,22 +1899,18 @@ class {
 	 *
 	 * @program Child description to start.
 	 * @index One-based input position and shutdown registry key.
-	 * @state Interpreter bindings to snapshot before starting the child.
 	 * @collection Registry and queue shared by this operation.
 	 */
 	private void function startQueuedChild(
 		required Effect program,
 		required numeric index,
-		required struct state,
 		required struct collection
 	) {
 		var programToRun = arguments.program;
-		var contextToUse = state.context;
-		var scopeToUse = state.scope;
-		var layerMemoToUse = state.layerMemo;
+		var target = collection.target;
 		var diagnostics = collection.diagnostics;
-		var childFiber = scopeToUse.forkChild( () => runForkWithContext(
-			programToRun, contextToUse, scopeToUse, layerMemoToUse, diagnostics
+		var childFiber = target.scope.forkChild( () => runForkWithContext(
+			programToRun, target.context, target.scope, target.layerMemo, diagnostics
 		) );
 		// Callback registration itself can fail. Own the admitted child first.
 		collection.running[ arguments.index ] = childFiber;
@@ -1957,7 +1938,9 @@ class {
 		any winner = null,
 		any failure = null
 	) {
-		var remainingCleanup = interruptFibers( collection.running.valueArray() );
+		var remaining = collection.running.valueArray();
+		ChildCleanup::stop( remaining );
+		var remainingCleanup = ChildCleanup::claim( remaining );
 		var outcome = arguments.winner;
 		if ( !isNull( arguments.failure ) ) {
 			ThrowablePolicy::rethrowIfFatal( arguments.failure );
@@ -1967,28 +1950,6 @@ class {
 		}
 		outcome = appendCleanup( outcome, collection.earlierCleanup, arguments.controlState );
 		return exitInstruction( appendCleanup( outcome, remainingCleanup, arguments.controlState ) );
-	}
-
-	/**
-	 * Requests interruption for all pending children before waiting for each to terminate.
-	 *
-	 * @childFibers Admitted children in input order.
-	 */
-	private any function interruptFibers( required array childFibers ) {
-		for ( var childFiber in arguments.childFibers ) {
-			if ( !childFiber.isDone() ) {
-				childFiber.requestInterrupt();
-			}
-		}
-		var cleanupCause = null;
-		for ( var childFiber in arguments.childFibers ) {
-			childFiber.awaitTermination();
-			var childCleanup = childFiber.takeCleanupFailure();
-			if ( !isNull( childCleanup ) ) {
-				cleanupCause = isNull( cleanupCause ) ? childCleanup : Cause::sequential( cleanupCause, childCleanup );
-			}
-		}
-		return cleanupCause;
 	}
 
 	/**

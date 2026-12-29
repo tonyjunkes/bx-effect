@@ -1,4 +1,6 @@
+import bxModules.bxEffect.models.effect.Cause;
 import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Scope;
 import bxModules.bxEffect.models.effect.context.Context;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
@@ -68,7 +70,7 @@ class {
 
 	/**
 	 * Describes forking the shared execution, claiming it atomically with admission into its owner.
-	 * A caller that loses the claim starts only an empty child; a rejected fork claims nothing.
+	 * A caller that loses the claim starts only an empty child; a closed Scope rejects admission before the claim.
 	 *
 	 * @runRoot Root Scope identifying the run.
 	 */
@@ -77,9 +79,18 @@ class {
 		var memoEntry = arguments.entry;
 		var won = new AtomicBoolean( false );
 		var sharedRun = Effect::suspend( () => won.get()
-			? variables.source.exit().flatMap( ( outcome ) => Effect::sync( () => {
-				publish( memoRun, memoEntry, outcome );
-			} ) )
+			? variables.source.foldCause(
+				failureCause => {
+					// During shutdown let the interpreter deliver pending interruption
+					// and leave any cleanup on the child for its owner to claim.
+					if ( !memoEntry.owner.isAdmitting() ) {
+						return Effect::failCause( failureCause );
+					}
+					publish( memoRun, memoEntry, Exit::failure( failureCause ) );
+					return Effect::succeed( null );
+				},
+				value => Effect::sync( () => publish( memoRun, memoEntry, Exit::success( value ) ) )
+			)
 			: Effect::succeed( null )
 		);
 		return Effect::forkInScopeInstruction( sharedRun, memoEntry.owner, true, ( startChild ) => {
@@ -87,24 +98,32 @@ class {
 				return startChild();
 			}
 			won.set( true );
-			var runFiber = startChild();
+			try {
+				var runFiber = startChild();
+			} catch ( any error ) {
+				// The claim is visible, but no child exists to publish its termination.
+				publishTermination( memoRun, memoEntry, Exit::failure( Cause::die( error ) ) );
+				rethrow;
+			}
 			// A child may terminate before publishing, even after running user code.
 			// Replay unexpected defects too. Only owner interruption permits a retry.
 			runFiber.terminationFuture().then( ( terminalExit ) => {
-				if ( memoEntry.outcome.isDone() ) {
-					return null;
-				}
-				// A fatal throw escaped the interpreter. Keep it exceptional for every waiter.
-				if ( terminalExit.isFailure() && terminalExit.cause().kind() == "Die"
-					&& ThrowablePolicy::isFatal( terminalExit.cause().defect() ) ) {
-					memoEntry.outcome.completeExceptionally( terminalExit.cause().defect() );
-				} else {
-					publish( memoRun, memoEntry, terminalExit );
-				}
+				publishTermination( memoRun, memoEntry, terminalExit );
 				return null;
 			} );
 			return runFiber;
 		} );
+	}
+
+	/** Publishes a failed submission or unexpected child termination, keeping fatal throws exceptional. */
+	private void function publishTermination( required any runRoot, required struct entry, required any outcome ) {
+		if ( arguments.entry.outcome.isDone() ) { return; }
+		if ( arguments.outcome.isFailure() && arguments.outcome.cause().kind() == "Die"
+			&& ThrowablePolicy::isFatal( arguments.outcome.cause().defect() ) ) {
+			arguments.entry.outcome.completeExceptionally( arguments.outcome.cause().defect() );
+		} else {
+			publish( arguments.runRoot, arguments.entry, arguments.outcome );
+		}
 	}
 
 	/**

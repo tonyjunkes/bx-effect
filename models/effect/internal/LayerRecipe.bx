@@ -4,6 +4,13 @@ import bxModules.bxEffect.models.effect.context.Layer;
 /** Runtime-only ordered builder and memo identity behind a Layer. */
 class {
 
+	/** Recognizes the same Layer contract at each provisioning boundary. */
+	static boolean function isLayer( required any candidate ) {
+		return isObject( arguments.candidate )
+			&& structKeyExists( arguments.candidate, "internalRecipe" )
+			&& structKeyExists( arguments.candidate, "identity" );
+	}
+
 	/** Stores the builder without executing it. */
 	LayerRecipe function init( required function builder, boolean fresh = false ) {
 		variables.builder = arguments.builder;

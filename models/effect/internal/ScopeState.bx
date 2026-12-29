@@ -1,5 +1,5 @@
 import bxModules.bxEffect.models.effect.context.Context;
-import bxModules.bxEffect.models.effect.Cause;
+import bxModules.bxEffect.models.effect.internal.ChildCleanup;
 
 /**
  * Owns Effect finalizers and children for one root or local lifetime.
@@ -68,13 +68,9 @@ class {
 		return this;
 	}
 
-	/**
-	 * Admits an existing Fiber while child admission remains open.
-	 */
-	ScopeState function addChild( required any fiber ) {
-		var childToAdd = arguments.fiber;
-		withChildAdmission( () => variables.children.add( childToAdd ) );
-		return this;
+	/** Captures this lifetime with the bindings and build memo visible at the fork target. */
+	struct function target( required Context bindings, required any layerMemo ) {
+		return { scope: this, context: arguments.bindings, layerMemo: arguments.layerMemo };
 	}
 
 	/**
@@ -90,7 +86,7 @@ class {
 		// Remember this branch's root bindings before crossing the first lifetime
 		// boundary. A cached execution may fall back to this run from any Fiber.
 		var rootTarget = isNull( variables.runRoot )
-			? { scope: this, context: arguments.bindings, layerMemo: arguments.layerMemo }
+			? target( arguments.bindings, arguments.layerMemo )
 			: variables.runRoot;
 		return withChildAdmission( () => new ScopeState( rootTarget ) );
 	}
@@ -130,30 +126,10 @@ class {
 		} );
 	}
 
-	/**
-	 * Requests best-effort interruption of current children without closing admission or awaiting termination.
-	 */
-	ScopeState function interruptChildren() {
-		for ( var childFiber in variables.children ) {
-			if ( !childFiber.isDone() ) {
-				childFiber.requestInterrupt();
-			}
-		}
-		return this;
-	}
-
-	/**
-	 * Stops and awaits children, then claims their terminal cleanup failures.
-	 */
+	/** Stops and awaits children, then claims their terminal cleanup failures. */
 	any function shutdownChildren() {
-		var cleanupCause = null;
-		for ( var childFiber in stopChildren() ) {
-			var childCleanup = childFiber.takeCleanupFailure();
-			if ( !isNull( childCleanup ) ) {
-				cleanupCause = isNull( cleanupCause ) ? childCleanup : Cause::sequential( cleanupCause, childCleanup );
-			}
-		}
-		return cleanupCause;
+		var stopped = stopChildren();
+		return stopped.isEmpty() ? null : ChildCleanup::claim( stopped );
 	}
 
 	/**
@@ -172,15 +148,8 @@ class {
 			variables.lock.unlock();
 		}
 
-		for ( var childFiber in childrenToStop ) {
-			if ( !childFiber.isDone() ) {
-				childFiber.requestInterrupt();
-			}
-		}
-		for ( var childFiber in childrenToStop ) {
-			// Never wait while holding the admission lock: child cleanup may need it.
-			childFiber.awaitTermination();
-		}
+		// Never wait while holding the admission lock: child cleanup may need it.
+		if ( !childrenToStop.isEmpty() ) { ChildCleanup::stop( childrenToStop ); }
 		return childrenToStop;
 	}
 

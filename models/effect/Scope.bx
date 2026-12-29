@@ -23,7 +23,7 @@ class {
 
 	/** Internal: resolves admission independently of the calling Fiber's stack. */
 	struct function internalTarget() {
-		return { scope: variables.owner, context: variables.bindings, layerMemo: variables.memo };
+		return variables.owner.target( variables.bindings, variables.memo );
 	}
 
 	/** Internal: identifies the run for Stream workers and cached executions. */

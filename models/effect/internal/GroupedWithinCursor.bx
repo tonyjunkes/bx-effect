@@ -13,6 +13,7 @@ class {
 	variables.pump = null;
 	variables.limit = 0;
 	variables.delay = null;
+	variables.clock = null;
 	variables.timer = null;
 	variables.group = [];
 	variables.pending = false;
@@ -20,12 +21,14 @@ class {
 
 	/**
 	 * @size Maximum group size.
-	 * @delay Reusable sleep description, started only for a partial group.
+	 * @delay Maximum elapsed milliseconds since the first item arrived.
+	 * @clock Runtime Clock shared with the pull worker.
 	 */
-	GroupedWithinCursor function init( required numeric size, required Effect delay ) {
+	GroupedWithinCursor function init( required numeric size, required numeric delay, required any clock ) {
+		variables.clock = arguments.clock;
 		variables.limit = arguments.size;
 		variables.delay = arguments.delay;
-		variables.pump = new StreamPump( variables.events );
+		variables.pump = new StreamPump( variables.events, variables.clock );
 		return this;
 	}
 
@@ -73,7 +76,11 @@ class {
 				variables.group.append( batch.get(), true );
 				if ( variables.group.len() == variables.limit ) { return emit(); }
 				if ( variables.group.len() > 0 && isNull( variables.timer ) ) {
-					return startTimer().flatMap( () => nextItem() );
+					// A pull outstanding when the previous timer fired may have
+					// completed while downstream was still processing that group.
+					var deadline = event.arrivedAt + variables.delay;
+					if ( variables.clock.now() >= deadline ) { return emit(); }
+					return startTimer( deadline ).flatMap( () => nextItem() );
 				}
 				return nextItem();
 			} );
@@ -81,9 +88,14 @@ class {
 	}
 
 	/** Registers one timer under the consuming Scope before admitting the next pull. */
-	private Effect function startTimer() {
+	private Effect function startTimer( required numeric deadline ) {
+		var due = arguments.deadline;
+		var delay = Effect::suspend( () => {
+			var remaining = due - variables.clock.now();
+			return remaining <= 0 ? Effect::succeed( null ) : Effect::sleep( remaining );
+		} );
 		return Effect::scope().flatMap( owner =>
-			Effect::forkInScopeInstruction( variables.delay, owner, false, start => {
+			Effect::forkInScopeInstruction( delay, owner, false, start => {
 				variables.timer = start();
 				return variables.timer;
 			} )

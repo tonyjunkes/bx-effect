@@ -5,7 +5,9 @@ import bxModules.bxEffect.models.effect.EffectRuntime;
 import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Fiber;
 import bxModules.bxEffect.models.effect.internal.ScopeState;
+import bxModules.bxEffect.models.effect.internal.ChildCleanup;
 import bxModules.bxEffect.models.effect.context.Context;
+import bxModules.bxEffect.models.effect.internal.LayerRecipe;
 import bxModules.bxEffect.models.effect.internal.LayerMemo;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 
@@ -40,11 +42,7 @@ class {
 	 * @options Optional executor name, Clock object, and diagnostic observer callback/object.
 	 */
 	ManagedRuntime function init( required any applicationLayer, struct options = {} ) {
-		if (
-			!isObject( arguments.applicationLayer )
-			|| !structKeyExists( arguments.applicationLayer, "internalRecipe" )
-			|| !structKeyExists( arguments.applicationLayer, "identity" )
-		) {
+		if ( !LayerRecipe::isLayer( arguments.applicationLayer ) ) {
 			throw(
 				type: "bxeffect.InvalidManagedLayerException",
 				message: "ManagedRuntime requires a Layer"
@@ -304,16 +302,16 @@ class {
 			var runCleanup = null;
 			for ( var runFiber in arguments.runsToStop ) {
 				runFiber.awaitTermination();
-				var childCleanup = runFiber.takeCleanupFailure();
-				if ( !isNull( childCleanup ) ) {
-					runCleanup = isNull( runCleanup ) ? childCleanup : Cause::sequential( runCleanup, childCleanup );
+				var workerCleanup = runFiber.takeCleanupFailure();
+				if ( !isNull( workerCleanup ) ) {
+					runCleanup = ChildCleanup::append( runCleanup, workerCleanup );
 				}
 			}
 			if ( !isNull( arguments.buildToStop ) ) {
 				arguments.buildToStop.awaitTermination();
 				var buildCleanup = arguments.buildToStop.takeCleanupFailure();
 				if ( !isNull( buildCleanup ) ) {
-					runCleanup = isNull( runCleanup ) ? buildCleanup : Cause::sequential( runCleanup, buildCleanup );
+					runCleanup = ChildCleanup::append( runCleanup, buildCleanup );
 				}
 			}
 			if ( !isNull( arguments.buildToAwait ) ) {
@@ -326,7 +324,7 @@ class {
 				var scopeToClose = variables.managedScope;
 				var memoToClose = variables.managedMemo;
 				if ( !isNull( variables.failedBuildCleanup ) ) {
-					runCleanup = isNull( runCleanup ) ? variables.failedBuildCleanup : Cause::sequential( runCleanup, variables.failedBuildCleanup );
+					runCleanup = ChildCleanup::append( runCleanup, variables.failedBuildCleanup );
 				}
 			} finally {
 				variables.lock.unlock();

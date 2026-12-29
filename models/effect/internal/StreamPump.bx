@@ -1,4 +1,5 @@
 import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Queue;
 
 /**
@@ -10,12 +11,15 @@ class {
 	variables.requests = Queue::unbounded();
 	variables.events = null;
 	variables.worker = null;
+	variables.clock = null;
 	variables.closed = new java.util.concurrent.atomic.AtomicBoolean( false );
 
 	/**
 	 * @events Optional inbox shared with the consumer's timer notifications.
+	 * @clock Optional runtime Clock for timestamping timed-group arrivals.
 	 */
-	StreamPump function init( any events = null ) {
+	StreamPump function init( any events = null, any clock = null ) {
+		variables.clock = arguments.clock;
 		variables.events = isNull( arguments.events ) ? Queue::unbounded() : arguments.events;
 		return this;
 	}
@@ -56,12 +60,16 @@ class {
 		return variables.requests.take().flatMap( demand =>
 			// Let the consumer close even a failed cursor. It must distinguish
 			// a recoverable pull from a failed close that prevents replacement.
-			upstream.pull( demand ).exit().flatMap( outcome =>
-				// Transfer cleanup through the worker's terminal Exit so its owner
-				// can still claim an unobserved failure, even during cancellation.
-				outcome.isFailure() && ( outcome.cause().isInterrupted() || outcome.cause().hasCleanup() )
-					? Effect::fromExit( outcome )
-					: variables.events.offer( { kind: "batch", outcome: outcome } )
+			upstream.pull( demand ).foldCause(
+				// Keep retained cleanup on the failure path until the owner can claim it.
+				failureCause => failureCause.isInterrupted() || failureCause.hasCleanup()
+					? Effect::failCause( failureCause )
+					: variables.events.offer( { kind: "batch", outcome: Exit::failure( failureCause ) } ),
+				batch => {
+					var event = { kind: "batch", outcome: Exit::success( batch ) };
+					if ( !isNull( variables.clock ) ) { event.arrivedAt = variables.clock.now(); }
+					return variables.events.offer( event );
+				}
 			)
 		).flatMap( () => serve( upstream ) );
 	}

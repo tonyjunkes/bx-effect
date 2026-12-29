@@ -93,6 +93,33 @@ class extends="testbox.system.BaseSpec" {
 				expect( outcome.cause().reasons().map( ( reason ) => reason.kind() ) ).toBe( [ "Interrupt" ] );
 			} );
 
+			it( "keeps cancellation during release distinct from an interruption in the failed body", () => {
+				for ( var recover in [
+					step => step.catchAll( ignored => Effect::succeed( true ) ),
+					step => step.retry( { times: 1 } )
+				] ) {
+					var closing = futureNew();
+					var resume = futureNew();
+					var runs = new AtomicInteger();
+					var body = Effect::acquireRelease(
+						Effect::sync( () => runs.incrementAndGet() ),
+						() => Effect::fromBoxFuture( () => { closing.complete( true ); return resume; } )
+					).andThen( Effect::failCause( Cause::parallel( Cause::fail( "row" ), Cause::interrupt( "other" ) ) ) );
+					var worker = Effect::runFork( recover( Effect::scoped( body ) )
+						.flatMap( () => Effect::sync( () => runs.incrementAndGet() ) ) );
+					try {
+						closing.get( 5000 );
+					} finally {
+						worker.requestInterrupt();
+						resume.complete( true );
+					}
+					var outcome = AsyncTestSupport::awaitTermination( worker );
+					expect( runs.get() ).toBe( 1 );
+					expect( outcome.cause().kind() ).toBe( "Interrupt" );
+					expect( outcome.cause().fiberId() ).toBe( worker.id() );
+				}
+			} );
+
 			it( "does not retry past the running Fiber's pending interruption", () => {
 				var ready = Deferred::make();
 				var attempts = new AtomicInteger();

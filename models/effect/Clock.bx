@@ -1,5 +1,6 @@
 import ortus.boxlang.runtime.async.BoxFuture;
 import java.lang.System;
+import bxModules.bxEffect.models.effect.internal.SleepDuration;
 
 /**
  * Live runtime clock backed by BoxFuture's delayed executor.
@@ -25,14 +26,7 @@ class {
 		if ( arguments.duration < 0 ) {
 			throw( type: "bxeffect.InvalidDurationException", message: "Clock sleep requires a non-negative duration" );
 		}
-		var nativeUnit = arguments.unit;
-		switch ( lCase( nativeUnit ) ) {
-			case "ms": case "millisecond": nativeUnit = "milliseconds"; break;
-			case "s": case "second": nativeUnit = "seconds"; break;
-			case "m": case "minute": nativeUnit = "minutes"; break;
-			case "h": case "hour": nativeUnit = "hours"; break;
-			case "d": case "day": nativeUnit = "days"; break;
-		}
+		var nativeUnit = SleepDuration::nativeUnit( arguments.unit );
 		var nativeDuration = arguments.duration;
 		// delayedExecutor accepts a long: preserve fractional durations in a finer unit.
 		if ( nativeDuration != fix( nativeDuration ) ) {

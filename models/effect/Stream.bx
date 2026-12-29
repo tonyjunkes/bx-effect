@@ -2,7 +2,9 @@ import bxModules.bxEffect.models.effect.Cause;
 import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.StreamCursor;
+import bxModules.bxEffect.models.effect.internal.LayerRecipe;
 import bxModules.bxEffect.models.effect.internal.StreamPump;
+import bxModules.bxEffect.models.effect.internal.SleepDuration;
 import bxModules.bxEffect.models.effect.internal.GroupedWithinCursor;
 import bxModules.bxEffect.models.effect.internal.ConcurrentMapCursor;
 import bxModules.bxEffect.models.effect.internal.MergeCursor;
@@ -451,9 +453,15 @@ class {
 		if ( limit < 1 || limit != fix( limit ) ) {
 			throw( type: "bxeffect.InvalidStreamCountException", message: "Stream.groupedWithin() requires a positive whole size" );
 		}
-		var delay = Effect::sleep( arguments.duration, arguments.unit );
+		if ( arguments.duration < 0 ) {
+			throw( type: "bxeffect.InvalidDurationException", message: "Stream.groupedWithin() requires a non-negative duration" );
+		}
 		if ( limit == 1 || arguments.duration == 0 ) { return grouped( 1 ); }
-		return new Stream( () => new GroupedWithinCursor( limit, delay ).open( source ) );
+		var duration = arguments.duration;
+		var unit = arguments.unit;
+		return new Stream( () => new Effect( { kind: "CurrentClock" } ).flatMap( clock =>
+			new GroupedWithinCursor( limit, SleepDuration::milliseconds( duration, unit ), clock ).open( source )
+		) );
 	}
 
 	/**
@@ -590,7 +598,7 @@ class {
 	Stream function provide( required any provisioning ) {
 		var sourceStream = this;
 		var provided = arguments.provisioning;
-		if ( isObject( provided ) && structKeyExists( provided, "identity" ) ) {
+		if ( LayerRecipe::isLayer( provided ) ) {
 			return new Stream( () => new StreamPump().open( sourceStream, provided ) );
 		}
 		// An existing Context only changes visible bindings.

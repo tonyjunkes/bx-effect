@@ -1,0 +1,30 @@
+import bxModules.bxEffect.models.effect.Cause;
+
+/** Shared child shutdown and ordered, once-only cleanup claims. */
+class {
+
+	/** Signals all children before awaiting any of them. The caller may defer claiming their cleanup. */
+	static void function stop( required array children ) {
+		for ( var child in arguments.children ) {
+			if ( !child.isDone() ) { child.requestInterrupt(); }
+		}
+		for ( var child in arguments.children ) { child.awaitTermination(); }
+	}
+
+	/** Claims the cleanup of terminated children in the supplied order. */
+	static any function claim( required array children ) {
+		var retained = null;
+		for ( var child in arguments.children ) {
+			var failureCause = child.takeCleanupFailure();
+			if ( !isNull( failureCause ) ) { retained = append( retained, failureCause ); }
+		}
+		return retained;
+	}
+
+	/** Combines an optional earlier failure with the next cleanup tree, preserving its marks. */
+	static Cause function append( any earlier, required Cause failureCause ) {
+		return isNull( arguments.earlier )
+			? arguments.failureCause : Cause::sequential( arguments.earlier, arguments.failureCause );
+	}
+
+}

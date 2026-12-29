@@ -1,4 +1,5 @@
 import models.effect.Effect@bxeffect;
+import models.effect.EffectRuntime@bxeffect;
 import models.effect.Stream@bxeffect;
 import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
@@ -57,6 +58,44 @@ class extends="testbox.system.BaseSpec" {
 				expect( outcome.isFailure() ).toBeTrue();
 				expect( outcome.cause().failures() ).toBe( [ "pull", "close", "service" ] );
 				expect( outcome.cause().reasons().map( reason => reason.isCleanup() ) ).toBe( [ false, true, true ] );
+			} );
+
+			[ "provided", "grouped" ].each( variant => {
+				it( "retains cleanup once when cancelling a #variant# stream during failed pull cleanup", () => {
+					var closing = futureNew();
+					var resume = futureNew();
+					var consumer = new java.util.concurrent.CopyOnWriteArrayList();
+					var waiting = futureNew();
+					var rootId = "";
+					var takes = 0;
+					var runtime = new EffectRuntime( { observer: ( eventName, details ) => {
+						if ( eventName == "runtime:started" ) { rootId = details.fiberId; }
+						if ( details.fiberId != rootId || !structKeyExists( details, "instruction" ) || details.instruction != "QueueTake" ) { return; }
+						if ( eventName == "effect:suspended" && ++takes == 2 ) { waiting.complete( true ); }
+						if ( eventName == "effect:resumed" && waiting.isDone() ) {
+							consumer.add( java.lang.Thread::currentThread() );
+						}
+					} } );
+					var source = Stream::fromEffect( Effect::fail( "read" ).ensuring( Effect::fromBoxFuture( () => {
+						closing.complete( true );
+						return resume;
+					} ).andThen( Effect::fail( "release" ) ) ) );
+					var streamToRun = variant == "provided" ? source.provide( Layer::merge( [] ) ) : source.groupedWithin( 2, 10 );
+					var worker = runtime.runFork( streamToRun.runDrain() );
+					try {
+						closing.get( 5000 );
+						waiting.get( 5000 );
+						worker.requestInterrupt();
+						// After leaving the inbox wait the consumer parks awaiting the interrupted pull.
+						AsyncTestSupport::awaitBlockedWorkers( consumer, 1 );
+					} finally {
+						resume.complete( true );
+					}
+					var outcome = AsyncTestSupport::awaitTermination( worker );
+					expect( outcome.cause().isInterrupted() ).toBeTrue();
+					expect( outcome.cause().failures() ).toBe( [ "release" ] );
+					expect( outcome.cause().hasCleanup() ).toBeTrue();
+				} );
 			} );
 
 			it( "awaits an interrupted pull and preserves its cleanup before releasing the service", () => {

@@ -5,6 +5,7 @@ import bxModules.bxEffect.models.effect.EffectRuntime;
 import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Result;
 import bxModules.bxEffect.models.effect.context.Context;
+import bxModules.bxEffect.models.effect.internal.LayerRecipe;
 import bxModules.bxEffect.models.effect.context.ServiceTag;
 import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.ErrorTagResolver;
@@ -1081,7 +1082,7 @@ class {
 			}
 			return provideContext( arguments.provisioning );
 		}
-		if ( isLayer( arguments.provisioning ) ) {
+		if ( LayerRecipe::isLayer( arguments.provisioning ) ) {
 			return new Effect( {
 				kind : "ProvideLayer",
 				effect : this,
@@ -1230,14 +1231,6 @@ class {
 			&& structKeyExists( arguments.candidate, "add" )
 			&& structKeyExists( arguments.candidate, "merge" )
 			&& structKeyExists( arguments.candidate, "get" );
-	}
-
-	/**
-	 * Checks the internal structural contract used to recognize Layer provisioning.
-	 */
-	private static boolean function isLayer( required any candidate ) {
-		return isObject( arguments.candidate )
-			&& structKeyExists( arguments.candidate, "internalRecipe" );
 	}
 
 	/**

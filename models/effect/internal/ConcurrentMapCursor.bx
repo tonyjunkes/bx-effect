@@ -35,7 +35,7 @@ class {
 	 * @mapper Effect-producing transformation.
 	 * @concurrency Maximum started-but-not-delivered mappings.
 	 * @unordered Whether to emit in completion order instead of input order.
-	 * @runRoot Root Scope of the consuming run, so mappers belong to that run; null starts a separate run.
+	 * @runRoot Root target of the consuming run (Scope, Context and Layer memo). Omit for a separate run.
 	 */
 	ConcurrentMapCursor function init(
 		required any source,
@@ -44,7 +44,7 @@ class {
 		required boolean unordered,
 		any runRoot = null
 	) {
-		variables.mapperScope = new ScopeState( isNull( arguments.runRoot ) ? null : arguments.runRoot );
+		variables.mapperScope = new ScopeState( arguments.runRoot );
 		variables.source = arguments.source;
 		variables.mapper = arguments.mapper;
 		variables.permits = Semaphore::make( arguments.concurrency );

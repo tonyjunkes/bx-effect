@@ -1,0 +1,23 @@
+/** Shared units for native sleeps and deadlines measured by the runtime Clock. */
+class {
+
+	/** Resolves the aliases accepted by Clock.sleep to a native time unit. */
+	static string function nativeUnit( required string unit ) {
+		var nativeUnit = arguments.unit;
+		switch ( lCase( nativeUnit ) ) {
+			case "ms": case "millisecond": nativeUnit = "milliseconds"; break;
+			case "s": case "second": nativeUnit = "seconds"; break;
+			case "m": case "minute": nativeUnit = "minutes"; break;
+			case "h": case "hour": nativeUnit = "hours"; break;
+			case "d": case "day": nativeUnit = "days"; break;
+		}
+		return nativeUnit;
+	}
+
+	/** Keeps fractional milliseconds when computing a deadline. */
+	static numeric function milliseconds( required numeric duration, required string unit ) {
+		var unitName = nativeUnit( arguments.unit );
+		return arguments.duration * java.util.concurrent.TimeUnit::valueOf( uCase( unitName ) ).toNanos( 1 ) / 1000000;
+	}
+
+}
