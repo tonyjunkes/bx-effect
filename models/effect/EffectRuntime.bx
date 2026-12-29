@@ -245,7 +245,11 @@ class {
 			) {
 				state.interruptionObserved = true;
 				if ( current.kind != "Halt" || !current.cause.isInterrupted() ) {
-					current = haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) );
+					var interruption = Cause::interrupt( arguments.controlState.fiberId() );
+					// A release or collection can finish with marked failures while cancellation is pending.
+					current = haltInstruction( current.kind == "Halt" && current.cause.hasCleanup()
+						? Cause::sequential( interruption, current.cause )
+						: interruption );
 				}
 			}
 			switch ( current.kind ) {
@@ -888,56 +892,17 @@ class {
 				break;
 
 			case "All":
-				try {
-					var allResult = awaitAll(
-						current.effects,
-						runtimeContext,
-						runtimeScope,
-						runtimeLayerMemo,
-						current.options,
-						arguments.controlState
-					);
-					current = allResult.isSuccess
-						? { kind: "Succeed", value: allResult.values }
-						: haltInstruction( allResult.cause );
-				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
-				}
-				break;
-
 			case "Race":
-				try {
-					var winnerExit = awaitAny(
-						current.effects,
-						runtimeContext,
-						runtimeScope,
-						runtimeLayerMemo,
-						arguments.controlState
-					);
-					current = winnerExit.isSuccess()
-						? { kind: "Succeed", value: winnerExit.value() }
-						: haltInstruction( winnerExit.cause() );
-				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
-				}
-				break;
-
 			case "FirstSuccess":
+				var collection = completionQueue();
 				try {
-					var successfulExit = awaitFirstSuccess(
-						current.effects,
-						runtimeContext,
-						runtimeScope,
-						runtimeLayerMemo,
-						arguments.controlState
-					);
-					current = successfulExit.isSuccess()
-						? { kind: "Succeed", value: successfulExit.value() }
-						: haltInstruction( successfulExit.cause() );
+					return current.kind == "All"
+						? awaitAll( current, state, collection, arguments.controlState )
+						: awaitRace( current, state, collection, arguments.controlState );
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					// Admission and native completion can both throw after earlier children started.
+					return finishCollection( collection, arguments.controlState, null, error );
 				}
-				break;
 		}
 		return current;
 	}
@@ -1181,6 +1146,15 @@ class {
 				arguments.controlState.clearActiveFuture( nativeFuture );
 			}
 		}
+	}
+
+	/**
+	 * Resumes interpretation with the value or complete Cause of a finished operation.
+	 *
+	 * @outcome Exit to propagate.
+	 */
+	private struct function exitInstruction( required any outcome ) {
+		return outcome.isSuccess() ? { kind: "Succeed", value: outcome.value() } : haltInstruction( outcome.cause() );
 	}
 
 	/**
@@ -1694,78 +1668,68 @@ class {
 	/**
 	 * Maintains a bounded set of children and collects outcomes by input index.
 	 *
-	 * @programs Child Effects in input order.
-	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @options Validated concurrency and mode settings controlling child admission and failure collection.
-	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
+	 * @instruction All node with the input snapshot and validated options.
+	 * @state Current Scope, Context and memo inherited by each child.
+	 * @collection Completion queue and children still owed shutdown.
+	 * @controlState Optional parent Fiber cancellation state.
 	 */
 	private struct function awaitAll(
-		required array programs,
-		required Context inheritedContext,
-		required Scope parentScope,
-		required LayerMemo sharedLayerMemo,
-		required struct options,
+		required struct instruction,
+		required struct state,
+		required struct collection,
 		any controlState = null
 	) {
-		var discardResults = structKeyExists( arguments.options, "discard" ) && arguments.options.discard;
-		if ( arguments.programs.len() == 0 ) {
-			return { isSuccess: true, values: discardResults ? null : [] };
+		var programs = instruction.effects;
+		var options = instruction.options;
+		var discardResults = structKeyExists( options, "discard" ) && options.discard;
+		if ( programs.len() == 0 ) {
+			return { kind: "Succeed", value: discardResults ? null : [] };
 		}
 
-		var concurrencyLimit = arguments.options.concurrency == "unbounded"
-			? arguments.programs.len()
-			: arguments.options.concurrency;
+		var concurrencyLimit = options.concurrency == "unbounded"
+			? programs.len()
+			: options.concurrency;
 		var nextIndex = 1;
-		var completions = completionQueue();
-		var running = structNew( "ordered" );
+		var running = collection.running;
 		var exitsByIndex = {};
-		var earlierCleanup = null;
 
-		while ( nextIndex <= arguments.programs.len() || running.count() > 0 ) {
+		while ( nextIndex <= programs.len() || running.count() > 0 ) {
 			// Drain published failures before admitting more work, including the initial window.
-			var canAdmit = nextIndex <= arguments.programs.len() && running.count() < concurrencyLimit;
-			var completedResult = canAdmit && ( running.isEmpty() || arguments.options.mode == "accumulate" )
-				? null : awaitCompletion( completions, arguments.controlState, !canAdmit );
+			var canAdmit = nextIndex <= programs.len() && running.count() < concurrencyLimit;
+			var completedResult = canAdmit && ( running.isEmpty() || options.mode == "accumulate" )
+				? null : awaitCompletion( collection, arguments.controlState, !canAdmit );
 			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				var cancelled = finishCollection( running, earlierCleanup, arguments.controlState );
-				return { isSuccess: false, cause: cancelled.cause() };
+				return finishCollection( collection, arguments.controlState );
 			}
 			if ( isNull( completedResult ) ) {
-				running[ nextIndex ] = startQueuedChild(
-					arguments.programs[ nextIndex ],
-					nextIndex,
-					arguments.inheritedContext,
-					arguments.parentScope,
-					arguments.sharedLayerMemo,
-					completions
-				);
+				startQueuedChild( programs[ nextIndex ], nextIndex, state, collection );
 				nextIndex++;
 				continue;
 			}
-			var completedExit = arguments.options.mode == "result" ? collectionResult( completedResult.exit ) : completedResult.exit;
+			var completedExit = options.mode == "result" ? collectionResult( completedResult.exit ) : completedResult.exit;
 			var observedCleanup = observeChildCleanup( completedResult.fiber, arguments.controlState );
 			structDelete( running, completedResult.index );
 
-			if ( completedExit.isFailure() && arguments.options.mode != "accumulate" ) {
-				var failedExit = finishCollection( running, null, arguments.controlState, completedExit );
-				return { isSuccess: false, cause: failedExit.cause() };
+			if ( completedExit.isFailure() && options.mode != "accumulate" ) {
+				return finishCollection( collection, arguments.controlState, completedExit );
 			}
 
 			if ( !isNull( observedCleanup ) ) {
-				earlierCleanup = isNull( earlierCleanup ) ? observedCleanup : Cause::sequential( earlierCleanup, observedCleanup );
+				collection.earlierCleanup = isNull( collection.earlierCleanup ) ? observedCleanup : Cause::sequential( collection.earlierCleanup, observedCleanup );
 			}
 			if ( !discardResults || completedExit.isFailure() ) {
 				exitsByIndex[ completedResult.index ] = completedExit;
 			}
 		}
 
-		return collectAllOutcomes( arguments.programs.len(), exitsByIndex, discardResults );
+		return collectAllOutcomes( programs.len(), exitsByIndex, discardResults );
 	}
 
 	/**
 	 * Assembles ordered values or accumulated Causes independently of completion strategy.
 	 *
 	 * @count Number of input programs.
+	 * @discard Whether successful values can be omitted.
 	 * @outcomes Indexed completed Exits, omitting successful entries when discarding.
 	 */
 	private struct function collectAllOutcomes( required numeric count, required struct outcomes, required boolean discard ) {
@@ -1779,24 +1743,27 @@ class {
 			}
 		}
 		if ( !isNull( combinedCause ) ) {
-			return { isSuccess: false, cause: combinedCause };
+			return haltInstruction( combinedCause );
 		}
 		if ( arguments.discard ) {
-			return { isSuccess: true, values: null };
+			return { kind: "Succeed", value: null };
 		}
 
 		var values = [];
 		for ( var index = 1; index <= arguments.count; index++ ) {
 			values.append( arguments.outcomes[ index ].value() );
 		}
-		return { isSuccess: true, values: values };
+		return { kind: "Succeed", value: values };
 	}
 
 	/**
 	 * Creates a private queue for one concurrent collection or race.
 	 */
 	private struct function completionQueue() {
-		return { lock: new java.util.concurrent.locks.ReentrantLock(), queue: new ArrayDeque(), signal: null };
+		return {
+			lock: new java.util.concurrent.locks.ReentrantLock(), queue: new ArrayDeque(), signal: null,
+			running: structNew( "ordered" ), earlierCleanup: null
+		};
 	}
 
 	/**
@@ -1864,120 +1831,78 @@ class {
 	}
 
 	/**
-	 * Waits for the first child completion, then interrupts and awaits children.
+	 * Selects the first completion or first success, retaining failures by input index.
 	 *
-	 * @programs Child Effects in input order.
-	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
+	 * @instruction Race or FirstSuccess node with its contender snapshot.
+	 * @state Current Scope, Context and memo inherited by each child.
+	 * @collection Completion queue and children still owed shutdown.
+	 * @controlState Optional parent Fiber cancellation state.
 	 */
-	private any function awaitAny(
-		required array programs,
-		required Context inheritedContext,
-		required Scope parentScope,
-		required LayerMemo sharedLayerMemo,
+	private struct function awaitRace(
+		required struct instruction,
+		required struct state,
+		required struct collection,
 		any controlState = null
 	) {
-		return awaitRace(
-			arguments.programs, arguments.inheritedContext, arguments.parentScope,
-			arguments.sharedLayerMemo, false, arguments.controlState
-		);
-	}
-
-	/**
-	 * Waits for the first success, or accumulates every failure by input index.
-	 *
-	 * @programs Child Effects in input order.
-	 * @inheritedContext Service bindings inherited by each child Fiber.
-	 * @controlState Optional FiberControl; null means no Fiber cancellation tracking.
-	 */
-	private any function awaitFirstSuccess(
-		required array programs,
-		required Context inheritedContext,
-		required Scope parentScope,
-		required LayerMemo sharedLayerMemo,
-		any controlState = null
-	) {
-		return awaitRace(
-			arguments.programs, arguments.inheritedContext, arguments.parentScope,
-			arguments.sharedLayerMemo, true, arguments.controlState
-		);
-	}
-
-	/**
-	 * Observes each contender once, in notification order. Failed contenders in a
-	 * success race retain their input positions in case nobody succeeds.
-	 *
-	 * @firstSuccess Whether failures leave the race open for a later success.
-	 */
-	private any function awaitRace(
-		required array programs,
-		required Context inheritedContext,
-		required Scope parentScope,
-		required LayerMemo sharedLayerMemo,
-		required boolean firstSuccess,
-		any controlState = null
-	) {
-		var completions = completionQueue();
-		var running = structNew( "ordered" );
-		for ( var index = 1; index <= arguments.programs.len(); index++ ) {
+		var programs = instruction.effects;
+		var running = collection.running;
+		for ( var index = 1; index <= programs.len(); index++ ) {
 			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				return finishCollection( running, null, arguments.controlState );
+				return finishCollection( collection, arguments.controlState );
 			}
-			running[ index ] = startQueuedChild(
-				arguments.programs[ index ], index, arguments.inheritedContext,
-				arguments.parentScope, arguments.sharedLayerMemo, completions
-			);
+			startQueuedChild( programs[ index ], index, state, collection );
 		}
 		var failuresByIndex = {};
-		var earlierCleanup = null;
 
 		while ( running.count() > 0 ) {
-			var completed = awaitCompletion( completions, arguments.controlState );
+			var completed = awaitCompletion( collection, arguments.controlState );
 			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				return finishCollection( running, earlierCleanup, arguments.controlState );
+				return finishCollection( collection, arguments.controlState );
 			}
 			structDelete( running, completed.index );
 			var observedCleanup = observeChildCleanup( completed.fiber, arguments.controlState );
-			if ( !arguments.firstSuccess || completed.exit.isSuccess() ) {
-				return finishCollection( running, earlierCleanup, arguments.controlState, completed.exit );
+			if ( instruction.kind == "Race" || completed.exit.isSuccess() ) {
+				return finishCollection( collection, arguments.controlState, completed.exit );
 			}
 			if ( !isNull( observedCleanup ) ) {
-				earlierCleanup = isNull( earlierCleanup ) ? observedCleanup : Cause::sequential( earlierCleanup, observedCleanup );
+				collection.earlierCleanup = isNull( collection.earlierCleanup ) ? observedCleanup : Cause::sequential( collection.earlierCleanup, observedCleanup );
 			}
 			failuresByIndex[ completed.index ] = completed.exit.cause();
 		}
 
 		var combinedCause = failuresByIndex[ 1 ];
-		for ( var index = 2; index <= arguments.programs.len(); index++ ) {
+		for ( var index = 2; index <= programs.len(); index++ ) {
 			combinedCause = Cause::parallel( combinedCause, failuresByIndex[ index ] );
 		}
-		return Exit::failure( combinedCause );
+		return haltInstruction( combinedCause );
 	}
 
 	/**
 	 * Admits a child under the Scope lock and publishes one indexed notification.
 	 * BoxFuture inherits handle() from CompletableFuture, preserving native
 	 * rejection identity alongside successful completion without polling children.
+	 *
+	 * @program Child description to start.
+	 * @index One-based input position and shutdown registry key.
+	 * @state Interpreter bindings to snapshot before starting the child.
+	 * @collection Registry and queue shared by this operation.
 	 */
-	private Fiber function startQueuedChild(
+	private void function startQueuedChild(
 		required Effect program,
 		required numeric index,
-		required Context inheritedContext,
-		required Scope parentScope,
-		required LayerMemo sharedLayerMemo,
-		required struct completionState
+		required struct state,
+		required struct collection
 	) {
 		var programToRun = arguments.program;
-		var contextToUse = arguments.inheritedContext;
-		var scopeToUse = arguments.parentScope;
-		var layerMemoToUse = arguments.sharedLayerMemo;
-		var childFiber = arguments.parentScope.forkChild( () => runForkWithContext(
-			programToRun,
-			contextToUse,
-			scopeToUse,
-			layerMemoToUse
+		var contextToUse = state.context;
+		var scopeToUse = state.scope;
+		var layerMemoToUse = state.layerMemo;
+		var childFiber = scopeToUse.forkChild( () => runForkWithContext(
+			programToRun, contextToUse, scopeToUse, layerMemoToUse
 		) );
-		var notifications = arguments.completionState;
+		// Callback registration itself can fail. Own the admitted child first.
+		collection.running[ arguments.index ] = childFiber;
+		var notifications = arguments.collection;
 		var childIndex = arguments.index;
 		childFiber.completionFuture().handle( ( completedExit, error ) => {
 			publishCompletion( notifications, isNull( error )
@@ -1985,27 +1910,32 @@ class {
 				: { index: childIndex, waitError: error } );
 			return null;
 		} );
-		return childFiber;
 	}
 
 	/**
-	 * Stops remaining work even when the enclosing Scope outlives this operation.
-	 * Preserve claimed cleanup if the parent is interrupted while awaiting losers.
+	 * Stops and awaits remaining children before propagating a winner, cancellation or exception.
 	 *
-	 * @winner Selected Exit, absent when the parent cancelled the operation.
+	 * @collection Outstanding children and cleanup claimed from earlier completions.
+	 * @controlState Optional parent Fiber cancellation state.
+	 * @winner Selected Exit, absent on cancellation or exception.
+	 * @failure Admission or wait exception, classified only after every child terminates.
 	 */
-	private any function finishCollection( required struct running, any earlierCleanup, any controlState, any winner = null ) {
-		var remainingCleanup = interruptFibers( arguments.running.valueArray() );
-		var outcome = isNull( arguments.winner )
-			? Exit::failure( Cause::interrupt( arguments.controlState.fiberId() ) )
-			: arguments.winner;
-		outcome = appendCleanup( outcome, arguments.earlierCleanup, arguments.controlState );
-		outcome = appendCleanup( outcome, remainingCleanup, arguments.controlState );
-		if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted()
-			&& outcome.isFailure() && !outcome.cause().isInterrupted() && outcome.cause().hasCleanup() ) {
-			return Exit::failure( Cause::sequential( Cause::interrupt( arguments.controlState.fiberId() ), outcome.cause() ) );
+	private struct function finishCollection(
+		required struct collection,
+		any controlState,
+		any winner = null,
+		any failure = null
+	) {
+		var remainingCleanup = interruptFibers( collection.running.valueArray() );
+		var outcome = arguments.winner;
+		if ( !isNull( arguments.failure ) ) {
+			ThrowablePolicy::rethrowIfFatal( arguments.failure );
+			outcome = Exit::failure( interruptionOrDefectInstruction( arguments.failure, arguments.controlState, true ).cause );
+		} else if ( isNull( outcome ) ) {
+			outcome = Exit::failure( Cause::interrupt( arguments.controlState.fiberId() ) );
 		}
-		return outcome;
+		outcome = appendCleanup( outcome, collection.earlierCleanup, arguments.controlState );
+		return exitInstruction( appendCleanup( outcome, remainingCleanup, arguments.controlState ) );
 	}
 
 	/**

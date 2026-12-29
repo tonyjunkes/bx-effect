@@ -411,7 +411,8 @@ class {
 	 * @options concurrency: positive integer (default 1) or unbounded; mode: failFast (default), accumulate or result.
 	 */
 	static Effect function all( required any effects, struct options = {} ) {
-		if ( isStruct( arguments.effects ) ) {
+		// isStruct() also accepts BoxLang class instances and arbitrary Java maps.
+		if ( isInstanceOf( arguments.effects, "ortus.boxlang.runtime.types.Struct" ) ) {
 			var names = structKeyArray( arguments.effects );
 			var branches = [];
 			for ( var name in names ) {
@@ -425,6 +426,12 @@ class {
 				}
 				return named;
 			} );
+		}
+		if ( !isArray( arguments.effects ) ) {
+			throw(
+				type: "bxeffect.InvalidAllInputException",
+				message: "Effect.all() requires an array or a struct of Effects"
+			);
 		}
 		var normalizedOptions = normalizeAllOptions( arguments.options );
 		if ( normalizedOptions.concurrency == 1 ) {

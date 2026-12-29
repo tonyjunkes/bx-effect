@@ -18,6 +18,38 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "Effect collections", () => {
 
+			it( "awaits admitted children before releasing the resource when a later admission throws", () => {
+				for ( var compose in [
+					programs => Effect::all( programs, { concurrency: 3 } ),
+					programs => Effect::raceAll( programs ),
+					programs => Effect::raceAllFirst( programs )
+				] ) {
+					var order = new java.util.concurrent.CopyOnWriteArrayList();
+					var entered = new CountDownLatch( 1 );
+					var starts = new AtomicInteger();
+					var runtime = new EffectRuntime( {
+						observer: ( eventName, details ) => {
+							if ( eventName == "fiber:started" && starts.incrementAndGet() == 2 ) {
+								entered.await( 5, TimeUnit::SECONDS );
+							}
+						}
+					} );
+					var pending = Effect::sync( () => entered.countDown() ).andThen( Effect::sleep( 10000 ) )
+						.ensuring( Effect::sync( () => order.add( "child" ) ).andThen( Effect::fail( "release" ) ) );
+					// The third entry cannot be started as an Effect. The first is already using the resource.
+					var program = Effect::acquireUseRelease(
+						Effect::succeed( "db" ),
+						resource => compose( [ pending, Effect::succeed( 2 ), "invalid" ] ),
+						resource => Effect::sync( () => order.add( resource ) )
+					);
+					var outcome = runtime.runSyncExit( program );
+					expect( order.toArray() ).toBe( [ "child", "db" ] );
+					expect( outcome.cause().defects().len() ).toBe( 1 );
+					expect( outcome.cause().failures() ).toBe( [ "release" ] );
+					expect( outcome.cause().right().isCleanup() ).toBeTrue();
+				}
+			} );
+
 			it( "retains a failed release when cancellation arrives while awaiting a race loser", () => {
 				var started = new CountDownLatch( 1 );
 				var closing = new CountDownLatch( 1 );
@@ -226,6 +258,12 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( Effect::all( programs, { concurrency: 2 } ) ) )
 					.toBe( [ 1, 2, 3, 4 ] );
 				expect( counters.peak.get() ).toBe( 2 );
+			} );
+
+			it( "rejects a single Effect and other non-collection inputs at construction", () => {
+				for ( var invalid in [ Effect::succeed( 1 ), 42, new java.util.HashMap() ] ) {
+					expect( () => Effect::all( invalid ) ).toThrow( type: "bxeffect.InvalidAllInputException" );
+				}
 			} );
 
 			it( "rejects unsupported all options before it can start work", () => {
