@@ -235,24 +235,28 @@ class {
 		// Frames represent work to resume after the current node. Pushing and
 		// popping them here keeps deep map/flatMap chains off the JVM call stack.
 		var continuations = new ArrayDeque();
-		var runtimeContext = arguments.initialContext;
 		var ownsScope = isNull( arguments.sharedScope );
-		var runtimeScope = ownsScope ? new Scope() : arguments.sharedScope;
-		var runtimeLayerMemo = isNull( arguments.sharedLayerMemo )
-			? new LayerMemo()
-			: arguments.sharedLayerMemo;
-		var interruptionObserved = false;
+		// Only this interpreter mutates these bindings. A fork captures the values
+		// in force at admission, never this mutable state.
+		var state = {
+			context : arguments.initialContext,
+			scope : ownsScope ? new Scope() : arguments.sharedScope,
+			layerMemo : isNull( arguments.sharedLayerMemo ) ? new LayerMemo() : arguments.sharedLayerMemo,
+			interruptionObserved : false
+		};
 
+		// Keep the dispatch small. BoxLang 1.20.1 can split a large profiled switch
+		// into methods that lose the exception handlers around user callbacks.
 		while ( true ) {
 			// Successful acquisition must install release before cancellation wins.
 			// Only administrative handoff frames bypass this check, never user work.
 			if (
-				!interruptionObserved
-				&& !isNull( arguments.controlState )
+				!isNull( arguments.controlState )
+				&& !state.interruptionObserved
 				&& arguments.controlState.isInterrupted()
 				&& !isResourceHandoff( current, continuations )
 			) {
-				interruptionObserved = true;
+				state.interruptionObserved = true;
 				if ( current.kind != "Halt" || !current.cause.isInterrupted() ) {
 					current = haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) );
 				}
@@ -260,803 +264,42 @@ class {
 			switch ( current.kind ) {
 				case "Succeed":
 					if ( continuations.isEmpty() ) {
-						return finishExit(
-							Exit::success( current.value ),
-							runtimeScope,
-							ownsScope,
-							arguments.controlState
-						);
+						return finishExit( Exit::success( current.value ), state.scope, ownsScope, arguments.controlState );
 					}
 					var successFrame = continuations.removeLast();
-					if ( successFrame.kind == "RestoreContext" ) {
-						runtimeContext = successFrame.context;
-						break;
-					}
-					if ( successFrame.kind == "RestoreMemo" ) {
-						runtimeLayerMemo = successFrame.layerMemo;
-						break;
-					}
-					if ( successFrame.kind == "CloseProvide" ) {
-						var provideExit = closeProvide( Exit::success( current.value ), successFrame, arguments.controlState, interruptionObserved );
-						runtimeScope = successFrame.scope;
-						runtimeLayerMemo = successFrame.layerMemo;
-						runtimeContext = successFrame.context;
-						current = provideExit.isSuccess()
-							? { kind: "Succeed", value: provideExit.value() }
-							: haltInstruction( provideExit.cause() );
-						break;
-					}
-					if ( successFrame.kind == "CloseLocalScope" ) {
-						var localExit = closeLocalScope( Exit::success( current.value ), runtimeScope, arguments.controlState, interruptionObserved );
-						runtimeScope = successFrame.scope;
-						runtimeLayerMemo = successFrame.layerMemo;
-						current = localExit.isSuccess()
-							? { kind: "Succeed", value: localExit.value() }
-							: haltInstruction( localExit.cause() );
-						break;
-					}
-					if ( successFrame.kind == "RegisterUseFinalizer" ) {
-						continuations.addLast( {
-							kind : "Ensuring",
-							handler : resourceReleaseHandler( successFrame.release, current.value )
-						} );
-						current = resourceUseInstruction( successFrame.use, current.value );
-						break;
-					}
-						if ( successFrame.kind == "RegisterFinalizer" ) {
-							var acquiredResource = current.value;
-							var releaseFunction = successFrame.release;
-							try {
-								runtimeScope.addRelease( releaseFunction, acquiredResource, runtimeContext );
-							} catch ( any error ) {
-								ThrowablePolicy::rethrowIfFatal( error );
-								var registrationCause = Cause::die( error );
-								// The Scope rejected ownership after acquisition succeeded;
-								// release here and retain both registration and cleanup failures.
-								var releaseExit = executeFrameFinalizer(
-									resourceReleaseHandler( releaseFunction, acquiredResource ),
-									Exit::failure( registrationCause ), runtimeContext
-								);
-								current = haltInstruction( releaseExit.isFailure()
-									? Cause::sequential( registrationCause, retainCleanup( releaseExit.cause(), arguments.controlState ) )
-									: registrationCause );
-							}
-							break;
-						}
-						if ( successFrame.kind == "ProvideLayer" ) {
-							// The provide's Scope owns only its builds; the provided program
-							// keeps the enclosing owner. CloseProvide restores the Context.
-							runtimeScope = successFrame.scope;
-							runtimeContext = runtimeContext.merge( current.value );
-							current = successFrame.effect.instructionNode();
-							break;
-						}
-						if ( successFrame.kind == "CompleteLayerBuild" ) {
-							try {
-								var layerOutputs = current.value.outputsFrom( successFrame.baseContext );
-								// Memoize only explicit writes: a waiter may have different
-								// inherited bindings that must not be replaced by the owner's.
-								runtimeLayerMemo.completeSuccess(
-									successFrame.outcomeFuture,
-									layerOutputs
-								);
-							} catch ( any error ) {
-								current = interruptionOrDefectInstruction( error, arguments.controlState );
-								runtimeLayerMemo.completeFailure(
-									successFrame.layerId, successFrame.outcomeFuture, current.cause
-								);
-							}
-							break;
-						}
-						if ( successFrame.kind == "Retry" ) {
-							break;
-						}
-						if ( successFrame.kind == "RetryResume" || successFrame.kind == "RepeatResume" ) {
-							continuations.addLast( {
-								kind : successFrame.kind == "RetryResume" ? "Retry" : "Repeat",
-								effect : successFrame.effect,
-								schedule : successFrame.schedule,
-								recurrence : successFrame.recurrence,
-								startedAt : successFrame.startedAt,
-								scheduledAt : isNull( successFrame.scheduledAt )
-									? variables.clock.now()
-									: successFrame.scheduledAt
-							} );
-							current = successFrame.effect.instructionNode();
-							break;
-						}
-						if ( successFrame.kind == "Repeat" ) {
-							try {
-								var repeatDecision = successFrame.schedule.next(
-									successFrame.recurrence,
-									current.value,
-									successFrame.scheduledAt,
-									variables.clock.now(),
-									successFrame.startedAt
-								);
-								if ( repeatDecision.continue ) {
-									continuations.addLast( {
-										kind : "RepeatResume",
-										effect : successFrame.effect,
-										schedule : successFrame.schedule,
-										recurrence : successFrame.recurrence + 1,
-										startedAt : successFrame.startedAt,
-										scheduledAt : repeatDecision.nextScheduledAt
-									} );
-									current = {
-										kind : "Sleep",
-										duration : repeatDecision.delay,
-										unit : repeatDecision.unit
-									};
-								}
-							} catch ( any error ) {
-								current = interruptionOrDefectInstruction( error, arguments.controlState );
-							}
-							break;
-						}
-						if ( successFrame.kind == "Ensuring" ) {
-						var finalizerExit = executeFrameFinalizer(
-							successFrame.handler,
-							Exit::success( current.value ),
-							runtimeContext
-						);
-						if ( finalizerExit.isFailure() ) {
-							current = haltInstruction( retainCleanup( finalizerExit.cause(), arguments.controlState ) );
-						}
-						break;
-					}
 					try {
-						current = successFrame.kind == "Map"
-							? { kind: "Succeed", value: successFrame.mapper( current.value ) }
-							: successFrame.kind == "FlatMap"
-								? successFrame.mapper( current.value ).instructionNode()
-								: successFrame.onSuccess( current.value ).instructionNode();
+						if ( successFrame.kind == "Map" ) {
+							current = { kind: "Succeed", value: successFrame.mapper( current.value ) };
+							break;
+						}
+						if ( successFrame.kind == "FlatMap" ) {
+							current = successFrame.mapper( current.value ).instructionNode();
+							break;
+						}
+						if ( successFrame.kind == "AndThen" ) {
+							current = successFrame.nextEffect.instructionNode();
+							break;
+						}
+						if ( successFrame.kind == "FoldCause" ) {
+							current = successFrame.onSuccess( current.value ).instructionNode();
+							break;
+						}
 					} catch ( any error ) {
 						current = interruptionOrDefectInstruction( error, arguments.controlState );
+						break;
 					}
+					current = resumeSuccess( current, successFrame, state, continuations, arguments.controlState );
 					break;
 
 				case "Fail":
 					current = haltInstruction( Cause::fail( current.error ) );
 					break;
 
-				case "Halt":
-					var recovered = false;
-					// Unwind success-only frames, but still restore bindings and run
-					// finalizers before reaching an enclosing recovery continuation.
-					while ( !continuations.isEmpty() ) {
-						var failureFrame = continuations.removeLast();
-						if ( failureFrame.kind == "CompleteLayerBuild" ) {
-							runtimeLayerMemo.completeFailure(
-								failureFrame.layerId,
-								failureFrame.outcomeFuture,
-								current.cause
-							);
-							continue;
-						}
-						if ( failureFrame.kind == "RestoreContext" ) {
-							runtimeContext = failureFrame.context;
-							continue;
-						}
-						if ( failureFrame.kind == "RestoreMemo" ) {
-							runtimeLayerMemo = failureFrame.layerMemo;
-							continue;
-						}
-						if ( failureFrame.kind == "CloseProvide" ) {
-							var failedProvideExit = closeProvide( Exit::failure( current.cause ), failureFrame, arguments.controlState, interruptionObserved );
-							runtimeScope = failureFrame.scope;
-							runtimeLayerMemo = failureFrame.layerMemo;
-							runtimeContext = failureFrame.context;
-							current = haltInstruction( failedProvideExit.cause() );
-							// As for local Scopes, acknowledge interruption delivered by closure.
-							if ( !interruptionObserved && !isNull( arguments.controlState )
-								&& arguments.controlState.isInterrupted() && current.cause.isInterrupted() ) {
-								interruptionObserved = true;
-							}
-							continue;
-						}
-						if ( failureFrame.kind == "CloseLocalScope" ) {
-							var failedLocalExit = closeLocalScope( Exit::failure( current.cause ), runtimeScope, arguments.controlState, interruptionObserved );
-							runtimeScope = failureFrame.scope;
-							runtimeLayerMemo = failureFrame.layerMemo;
-							current = haltInstruction( failedLocalExit.cause() );
-							// Closure can deliver a pending request while this unwind is
-							// already in progress. Acknowledge it before outer recovery,
-							// which must not receive the same interruption a second time.
-							if ( !interruptionObserved && !isNull( arguments.controlState )
-								&& arguments.controlState.isInterrupted() && current.cause.isInterrupted() ) {
-								interruptionObserved = true;
-							}
-							continue;
-						}
-						if ( failureFrame.kind == "Ensuring" ) {
-							var cleanupExit = executeFrameFinalizer(
-								failureFrame.handler,
-								Exit::failure( current.cause ),
-								runtimeContext
-							);
-							if ( cleanupExit.isFailure() ) {
-								current = haltInstruction(
-									Cause::sequential( current.cause, retainCleanup( cleanupExit.cause(), arguments.controlState ) )
-								);
-							}
-							continue;
-						}
-						if ( failureFrame.kind == "Retry" ) {
-							var retryable = CauseRecovery::recoverableFailure( current.cause );
-							if ( !retryable.isPresent() ) {
-								continue;
-							}
-							if ( consumesOwnInterruption( current.cause, arguments.controlState ) ) {
-								interruptionObserved = false;
-							}
-							// Retry consumes other primary failures and interruptions like any
-							// typed handler, so exhaustion leaves only the retried failure.
-							if ( current.cause.kind() != "Fail" ) {
-								current = haltInstruction( retryable.get() );
-							}
-							try {
-								var retryDecision = failureFrame.schedule.next(
-									failureFrame.recurrence,
-									current.cause.error(),
-									failureFrame.scheduledAt,
-									variables.clock.now(),
-									failureFrame.startedAt
-								);
-								if ( retryDecision.continue ) {
-									notifyObserver( "retry:scheduled", {
-										recurrence : failureFrame.recurrence,
-										delay : retryDecision.delay,
-										unit : retryDecision.unit
-									} );
-									continuations.addLast( {
-										kind : "RetryResume",
-										effect : failureFrame.effect,
-										schedule : failureFrame.schedule,
-										recurrence : failureFrame.recurrence + 1,
-										startedAt : failureFrame.startedAt,
-										scheduledAt : retryDecision.nextScheduledAt
-									} );
-									current = {
-										kind : "Sleep",
-										duration : retryDecision.delay,
-										unit : retryDecision.unit
-									};
-									recovered = true;
-									break;
-								}
-							} catch ( any error ) {
-								current = interruptionOrDefectInstruction( error, arguments.controlState );
-								recovered = true;
-								break;
-							}
-							continue;
-						}
-						if ( failureFrame.kind == "FoldCause" ) {
-							if ( failureFrame.typedRecovery && consumesOwnInterruption( current.cause, arguments.controlState ) ) {
-								// Typed recovery consumes interruption leaves only as Cause data.
-								// The running Fiber's request takes effect again at the next check.
-								interruptionObserved = false;
-							}
-							try {
-								current = failureFrame.onFailure( current.cause ).instructionNode();
-							} catch ( any error ) {
-								current = interruptionOrDefectInstruction( error, arguments.controlState );
-							}
-							recovered = true;
-							break;
-						}
-					}
-					if ( !recovered ) {
-						return finishExit(
-							Exit::failure( current.cause ),
-							runtimeScope,
-							ownsScope,
-							arguments.controlState
-						);
-					}
-					break;
-
-				case "Sync":
-					try {
-						current = {
-							kind : "Succeed",
-							value : current.thunk()
-						};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "Try":
-					try {
-						current = {
-							kind : "Succeed",
-							value : current.thunk()
-						};
-					} catch ( any error ) {
-						if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-							current = interruptionOrDefectInstruction( error, arguments.controlState );
-							break;
-						}
-						ThrowablePolicy::rethrowIfFatal( error );
-						try {
-							current = {
-								kind : "Fail",
-								error : current.errorMapper( error )
-							};
-						} catch ( any mapperError ) {
-							current = interruptionOrDefectInstruction( mapperError, arguments.controlState );
-						}
-					}
-					break;
-
-				case "Suspend":
-					try {
-						current = current.thunk().instructionNode();
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "AsyncFuture":
-				case "TryFuture":
-				case "Sleep":
-					current = awaitFutureInstruction( current, arguments.controlState );
-					break;
-
-				case "SemaphoreAcquire":
-					// Register only around known native waits. The finally block must
-					// clear this before the executor thread returns to arbitrary code.
-					var semaphoreThread = registerBlockingThread( arguments.controlState );
-					try {
-						current.permitSource.acquireNative();
-						current = {
-							kind : "Succeed",
-							value : null
-						};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					} finally {
-						clearBlockingThread( arguments.controlState, semaphoreThread );
-					}
-					break;
-
-				case "QueueOffer":
-					var queueOfferThread = registerBlockingThread( arguments.controlState );
-					try {
-						var offerOutcome = current.queueSource.offerNative(
-							current.value,
-							arguments.controlState
-						);
-						current = offerOutcome.isInterrupted
-							? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
-							: offerOutcome.isShutdown
-							? {
-								kind : "Fail",
-								error : queueShutdownError( "offer" )
-							}
-							: {
-								kind : "Succeed",
-								value : null
-							};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					} finally {
-						clearBlockingThread( arguments.controlState, queueOfferThread );
-					}
-					break;
-
-				case "QueueTake":
-					var queueTakeThread = registerBlockingThread( arguments.controlState );
-					try {
-						var takeOutcome = current.queueSource.takeNative( arguments.controlState );
-						current = takeOutcome.isInterrupted
-							? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
-							: takeOutcome.isShutdown
-							? {
-								kind : "Fail",
-								error : queueShutdownError( "take" )
-							}
-							: {
-								kind : "Succeed",
-								value : takeOutcome.value
-							};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					} finally {
-						clearBlockingThread( arguments.controlState, queueTakeThread );
-					}
-					break;
-
-				case "PubSubPublish":
-					var publishThread = registerBlockingThread( arguments.controlState );
-					try {
-						var publishOutcome = current.pubSubSource.publishNative(
-							current.value,
-							arguments.controlState
-						);
-						current = publishOutcome.isInterrupted
-							? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
-							: publishOutcome.isShutdown
-								? {
-									kind : "Fail",
-									error : pubSubShutdownError( "publish" )
-								}
-								: {
-									kind : "Succeed",
-									value : null
-								};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					} finally {
-						clearBlockingThread( arguments.controlState, publishThread );
-					}
-					break;
-
-				case "PubSubSubscribe":
-					var subscribeThread = registerBlockingThread( arguments.controlState );
-					try {
-						var subscribeOutcome = current.pubSubSource.subscribeNative(
-							arguments.controlState
-						);
-						current = subscribeOutcome.isInterrupted
-							? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
-							: subscribeOutcome.isShutdown
-								? {
-									kind : "Fail",
-									error : pubSubShutdownError( "subscribe" )
-								}
-								: {
-									kind : "Succeed",
-									value : subscribeOutcome.subscription
-								};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					} finally {
-						clearBlockingThread( arguments.controlState, subscribeThread );
-					}
-					break;
-
-				case "PubSubTake":
-					var pubSubTakeThread = registerBlockingThread( arguments.controlState );
-					try {
-						var subscriptionOutcome = current.subscriptionSource.takeNative(
-							arguments.controlState
-						);
-						current = subscriptionOutcome.isInterrupted
-							? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
-							: subscriptionOutcome.isPubSubShutdown
-								? {
-									kind : "Fail",
-									error : pubSubShutdownError( "take" )
-								}
-								: subscriptionOutcome.isSubscriptionShutdown
-									? {
-										kind : "Fail",
-										error : subscriptionShutdownError( "take" )
-									}
-									: {
-										kind : "Succeed",
-										value : subscriptionOutcome.value
-									};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					} finally {
-						clearBlockingThread( arguments.controlState, pubSubTakeThread );
-					}
-					break;
-
-				case "Fork":
-					var interruptWhenClosed = structKeyExists( current, "interruptWhenClosed" ) && current.interruptWhenClosed;
-					try {
-						var childProgram = current.effect;
-						var childContext = runtimeContext;
-						var childScope = structKeyExists( current, "ownerScope" ) ? current.ownerScope : runtimeScope;
-						var childLayerMemo = interruptWhenClosed
-							? ownerLayerMemo( childScope, runtimeScope, runtimeLayerMemo, continuations )
-							: runtimeLayerMemo;
-						var startChild = () => runForkWithContext(
-							childProgram,
-							childContext,
-							childScope,
-							childLayerMemo
-						);
-						var childAdmission = structKeyExists( current, "admitChild" ) ? current.admitChild : null;
-						// An admission callback starts and tracks the child under the Scope lock.
-						var childFiber = isNull( childAdmission )
-							? childScope.forkChild( startChild )
-							: childScope.forkChild( () => childAdmission( startChild ) );
-						current = {
-							kind : "Succeed",
-							value : childFiber
-						};
-					} catch ( any error ) {
-						current = interruptWhenClosed && isScopeClosedError( error )
-							&& ( isNull( arguments.controlState ) || !arguments.controlState.isInterrupted() )
-							? { kind: "Succeed", value: interruptedFiber() }
-							: interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "ForkDetach":
-					try {
-						// A detached Fiber owns a fresh root Scope and Layer memo: it outlives
-						// this lifetime, so it never reuses a build this lifetime releases.
-						var detachedFiber = isNull( variables.detachOwner )
-							? runForkWithContext( current.effect, runtimeContext )
-							: variables.detachOwner.admitDetached( current.effect, runtimeContext );
-						current = {
-							kind : "Succeed",
-							value : isNull( detachedFiber ) ? interruptedFiber() : detachedFiber
-						};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "StartStreamMap":
-					try {
-						var mappingCursor = current.cursor;
-						if ( !mappingCursor.isStarted() ) {
-							var producerProgram = mappingCursor.producerProgram();
-							var producerContext = runtimeContext;
-							var producerScope = runtimeScope;
-							var producerMemo = runtimeLayerMemo;
-							mappingCursor.attachProducer( runtimeScope.forkChild( () => runForkWithContext(
-								producerProgram, producerContext, producerScope, producerMemo
-							) ) );
-						}
-						current = { kind: "Succeed", value: null };
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "AdoptFiberExit":
-					observeChildCleanup( current.fiber, arguments.controlState );
-					current = current.outcome.isSuccess()
-						? { kind: "Succeed", value: current.outcome.value() }
-						: haltInstruction( current.outcome.cause() );
-					break;
-
-				case "ForEach":
-					current = sequentialForEach(
-						current.values, current.mapper, current.options,
-						{ index: 1, values: [], failureCause: null }, arguments.controlState
-					).instructionNode();
-					break;
-
-				case "All":
-					try {
-						var allResult = awaitAll(
-							current.effects,
-							runtimeContext,
-							runtimeScope,
-							runtimeLayerMemo,
-							current.options,
-							arguments.controlState
-						);
-						current = allResult.isSuccess
-							? { kind: "Succeed", value: allResult.values }
-							: haltInstruction( allResult.cause );
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "Race":
-					try {
-						var winnerExit = awaitAny(
-							current.effects,
-							runtimeContext,
-							runtimeScope,
-							runtimeLayerMemo,
-							arguments.controlState
-						);
-						current = winnerExit.isSuccess()
-							? { kind: "Succeed", value: winnerExit.value() }
-							: haltInstruction( winnerExit.cause() );
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "FirstSuccess":
-					try {
-						var successfulExit = awaitFirstSuccess(
-							current.effects,
-							runtimeContext,
-							runtimeScope,
-							runtimeLayerMemo,
-							arguments.controlState
-						);
-						current = successfulExit.isSuccess()
-							? { kind: "Succeed", value: successfulExit.value() }
-							: haltInstruction( successfulExit.cause() );
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "AccessService":
-					try {
-						current = {
-							kind : "Succeed",
-							value : runtimeContext.get( current.tag )
-						};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "AccessServiceOption":
-					try {
-						current = {
-							kind : "Succeed",
-							value : runtimeContext.has( current.tag ) ? attempt( runtimeContext.get( current.tag ) ) : attempt()
-						};
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-					case "ProvideContext":
-					continuations.addLast( {
-						kind : "RestoreContext",
-						context : runtimeContext
-					} );
-					runtimeContext = runtimeContext.merge( current.context );
-						current = current.effect.instructionNode();
-						break;
-
-					case "ProvideLayer":
-						try {
-							// Each provide forks the memo: it reuses enclosing builds, keeps
-							// its own private, and releases them through its own Scope.
-							var provideMemo = current.local ? new LayerMemo() : runtimeLayerMemo.fork();
-							var provideScope = runtimeScope.openLocalScope();
-							continuations.addLast( {
-								kind : "CloseProvide",
-								provideScope : provideScope,
-								provideMemo : provideMemo,
-								scope : runtimeScope,
-								layerMemo : runtimeLayerMemo,
-								context : runtimeContext
-							} );
-							continuations.addLast( {
-								kind : "ProvideLayer",
-								effect : current.effect,
-								scope : runtimeScope
-							} );
-							runtimeScope = provideScope;
-							runtimeLayerMemo = provideMemo;
-							current = Effect::buildLayerInstruction(
-								current.layer,
-								Context::empty()
-							).instructionNode();
-						} catch ( any error ) {
-							current = interruptionOrDefectInstruction( error, arguments.controlState );
-						}
-						break;
-
-					case "BuildLayer":
-						try {
-							if ( current.layer.isFresh() ) {
-								// A fresh Layer bypasses every enclosing build, including its own.
-								continuations.addLast( {
-									kind : "RestoreMemo",
-									layerMemo : runtimeLayerMemo
-								} );
-								runtimeLayerMemo = new LayerMemo();
-								current = current.layer.build( current.baseContext ).instructionNode();
-								break;
-							}
-							var layerIdentity = current.layer.identity();
-							var layerBuild = runtimeLayerMemo.begin( layerIdentity );
-							if ( layerBuild.owner ) {
-								continuations.addLast( {
-									kind : "CompleteLayerBuild",
-									layerId : layerIdentity,
-									baseContext : current.baseContext,
-									outcomeFuture : layerBuild.outcomeFuture
-								} );
-								current = current.layer.build( current.baseContext ).instructionNode();
-							} else {
-								current = {
-									kind : "AwaitLayerBuild",
-									baseContext : current.baseContext,
-									outcomeFuture : layerBuild.outcomeFuture
-								};
-							}
-						} catch ( any error ) {
-							current = interruptionOrDefectInstruction( error, arguments.controlState );
-						}
-						break;
-
-					case "AwaitLayerBuild":
-						var waiterFuture = null;
-						try {
-							waiterFuture = current.outcomeFuture.then( ( outcome ) => outcome );
-							// Cancel this dependent waiter, never the shared build future.
-							if ( !isNull( arguments.controlState ) ) {
-								arguments.controlState.setActiveFuture( waiterFuture );
-							}
-							var layerOutcome = waiterFuture.get();
-							current = layerOutcome.isSuccess()
-								? { kind: "Succeed", value: current.baseContext.merge( layerOutcome.value() ) }
-								: haltInstruction( layerOutcome.cause() );
-						} catch ( any error ) {
-							current = interruptionOrDefectInstruction( error, arguments.controlState );
-						} finally {
-							if ( !isNull( waiterFuture ) && !isNull( arguments.controlState ) ) {
-								arguments.controlState.clearActiveFuture( waiterFuture );
-							}
-						}
-						break;
-
-				case "UseLayerMemo":
-					continuations.addLast( {
-						kind : "RestoreMemo",
-						layerMemo : runtimeLayerMemo
-					} );
-					runtimeLayerMemo = current.layerMemo;
-					current = current.effect.instructionNode();
-					break;
-
-				case "Scoped":
-					try {
-						var openedScope = runtimeScope.openLocalScope();
-						continuations.addLast( {
-							kind : "CloseLocalScope",
-							scope : runtimeScope,
-							layerMemo : runtimeLayerMemo
-						} );
-						runtimeScope = openedScope;
-						// Children share local builds; restoring the parent memo avoids
-						// reusing services that this local lifetime has released.
-						runtimeLayerMemo = new LayerMemo();
-						current = current.effect.instructionNode();
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
-					break;
-
-				case "CurrentScope":
-					current = { kind: "Succeed", value: runtimeScope };
-					break;
-
-				case "AcquireRelease":
-					continuations.addLast( {
-						kind : "RegisterFinalizer",
-						release : current.release
-					} );
-					current = current.acquire.instructionNode();
-					break;
-
-				case "AcquireUseRelease":
-					continuations.addLast( {
-						kind : "RegisterUseFinalizer",
-						use : current.use,
-						release : current.release
-					} );
-					current = current.acquire.instructionNode();
-					break;
-
-				case "Ensuring":
-					continuations.addLast( {
-						kind : "Ensuring",
-						handler : current.handler
-					} );
-					current = current.effect.instructionNode();
-					break;
-
 				case "FlatMap":
 				case "Map":
-					continuations.addLast( {
-						kind : current.kind,
-						mapper : current.mapper
-					} );
+				case "AndThen":
+					// The immutable node already contains everything needed on success.
+					continuations.addLast( current );
 					current = current.effect.instructionNode();
 					break;
 
@@ -1068,6 +311,64 @@ class {
 						typedRecovery : structKeyExists( current, "typedRecovery" )
 					} );
 					current = current.effect.instructionNode();
+					break;
+
+				case "Halt":
+					var unwound = unwindFailure( current, state, continuations, arguments.controlState );
+					current = unwound.current;
+					if ( !unwound.recovered ) {
+						return finishExit( Exit::failure( current.cause ), state.scope, ownsScope, arguments.controlState );
+					}
+					break;
+
+				case "Sync":
+				case "Try":
+				case "Suspend":
+					current = invokeThunk( current, arguments.controlState );
+					break;
+
+				case "AsyncFuture":
+				case "TryFuture":
+				case "Sleep":
+					current = awaitFutureInstruction( current, arguments.controlState );
+					break;
+
+				case "SemaphoreAcquire":
+				case "QueueOffer":
+				case "QueueTake":
+				case "PubSubPublish":
+				case "PubSubSubscribe":
+				case "PubSubTake":
+					current = executeBlockingWait( current, arguments.controlState );
+					break;
+
+				case "Fork":
+				case "ForkDetach":
+				case "StartStreamMap":
+				case "AdoptFiberExit":
+				case "ForEach":
+				case "All":
+				case "Race":
+				case "FirstSuccess":
+					current = executeConcurrent( current, state, continuations, arguments.controlState );
+					break;
+
+				case "AccessService":
+				case "AccessServiceOption":
+				case "ProvideContext":
+				case "ProvideLayer":
+				case "BuildLayer":
+				case "AwaitLayerBuild":
+				case "UseLayerMemo":
+					current = executeProvision( current, state, continuations, arguments.controlState );
+					break;
+
+				case "Scoped":
+				case "CurrentScope":
+				case "AcquireRelease":
+				case "AcquireUseRelease":
+				case "Ensuring":
+					current = executeResource( current, state, continuations, arguments.controlState );
 					break;
 
 				case "Retry":
@@ -1095,6 +396,778 @@ class {
 					}
 			}
 		}
+	}
+
+	/**
+	 * Invokes a deferred callback and classifies a thrown value before resuming the loop.
+	 */
+	private struct function invokeThunk( required struct current, any controlState = null ) {
+		try {
+			return current.kind == "Suspend"
+				? current.thunk().instructionNode()
+				: { kind: "Succeed", value: current.thunk() };
+		} catch ( any error ) {
+			if ( current.kind != "Try" || ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) ) {
+				return interruptionOrDefectInstruction( error, arguments.controlState );
+			}
+			ThrowablePolicy::rethrowIfFatal( error );
+			try {
+				return { kind: "Fail", error: current.errorMapper( error ) };
+			} catch ( any mapperError ) {
+				return interruptionOrDefectInstruction( mapperError, arguments.controlState );
+			}
+		}
+	}
+
+	/**
+	 * Resumes a successful resource or provisioning frame and restores the enclosing bindings.
+	 */
+	private struct function resumeSuccess(
+		required struct current,
+		required struct successFrame,
+		required struct state,
+		required any continuations,
+		any controlState = null
+	) {
+		if ( successFrame.kind == "RestoreContext" ) {
+			state.context = successFrame.context;
+			return current;
+		}
+		if ( successFrame.kind == "RestoreMemo" ) {
+			state.layerMemo = successFrame.layerMemo;
+			return current;
+		}
+		if ( successFrame.kind == "CloseProvide" ) {
+			var provideExit = closeProvide( Exit::success( current.value ), successFrame, arguments.controlState, state.interruptionObserved );
+			state.scope = successFrame.scope;
+			state.layerMemo = successFrame.layerMemo;
+			state.context = successFrame.context;
+			current = provideExit.isSuccess()
+				? { kind: "Succeed", value: provideExit.value() }
+				: haltInstruction( provideExit.cause() );
+			return current;
+		}
+		if ( successFrame.kind == "CloseLocalScope" ) {
+			var localExit = closeLocalScope( Exit::success( current.value ), state.scope, arguments.controlState, state.interruptionObserved );
+			state.scope = successFrame.scope;
+			state.layerMemo = successFrame.layerMemo;
+			current = localExit.isSuccess()
+				? { kind: "Succeed", value: localExit.value() }
+				: haltInstruction( localExit.cause() );
+			return current;
+		}
+		if ( successFrame.kind == "RegisterUseFinalizer" ) {
+			continuations.addLast( {
+				kind : "Ensuring",
+				handler : resourceReleaseHandler( successFrame.release, current.value )
+			} );
+			current = resourceUseInstruction( successFrame.use, current.value );
+			return current;
+		}
+		if ( successFrame.kind == "RegisterFinalizer" ) {
+			var acquiredResource = current.value;
+			var releaseFunction = successFrame.release;
+			try {
+				state.scope.addRelease( releaseFunction, acquiredResource, state.context );
+			} catch ( any error ) {
+				ThrowablePolicy::rethrowIfFatal( error );
+				var registrationCause = Cause::die( error );
+				// The Scope rejected ownership after acquisition succeeded;
+				// release here and retain both registration and cleanup failures.
+				var releaseExit = executeFrameFinalizer(
+					resourceReleaseHandler( releaseFunction, acquiredResource ),
+					Exit::failure( registrationCause ), state.context
+				);
+				current = haltInstruction( releaseExit.isFailure()
+					? Cause::sequential( registrationCause, retainCleanup( releaseExit.cause(), arguments.controlState ) )
+					: registrationCause );
+			}
+			return current;
+		}
+		if ( successFrame.kind == "ProvideLayer" ) {
+			// The provide's Scope owns only its builds; the provided program
+			// keeps the enclosing owner. CloseProvide restores the Context.
+			state.scope = successFrame.scope;
+			state.context = state.context.merge( current.value );
+			current = successFrame.effect.instructionNode();
+			return current;
+		}
+		if ( successFrame.kind == "CompleteLayerBuild" ) {
+			try {
+				var layerOutputs = current.value.outputsFrom( successFrame.baseContext );
+				// Memoize only explicit writes: a waiter may have different
+				// inherited bindings that must not be replaced by the owner's.
+				state.layerMemo.completeSuccess(
+					successFrame.outcomeFuture,
+					layerOutputs
+				);
+			} catch ( any error ) {
+				current = interruptionOrDefectInstruction( error, arguments.controlState );
+				state.layerMemo.completeFailure(
+					successFrame.layerId, successFrame.outcomeFuture, current.cause
+				);
+			}
+			return current;
+		}
+		if ( successFrame.kind == "Ensuring" ) {
+			var finalizerExit = executeFrameFinalizer(
+				successFrame.handler,
+				Exit::success( current.value ),
+				state.context
+			);
+			if ( finalizerExit.isFailure() ) {
+				current = haltInstruction( retainCleanup( finalizerExit.cause(), arguments.controlState ) );
+			}
+			return current;
+		}
+		return resumeSchedule( current, successFrame, continuations, arguments.controlState );
+	}
+
+	/**
+	 * Advances repeat decisions and resumes the scheduled Effect after a delay.
+	 */
+	private struct function resumeSchedule(
+		required struct current,
+		required struct successFrame,
+		required any continuations,
+		any controlState = null
+	) {
+		if ( successFrame.kind == "Retry" ) {
+			return current;
+		}
+		if ( successFrame.kind == "RetryResume" || successFrame.kind == "RepeatResume" ) {
+			continuations.addLast( {
+				kind : successFrame.kind == "RetryResume" ? "Retry" : "Repeat",
+				effect : successFrame.effect,
+				schedule : successFrame.schedule,
+				recurrence : successFrame.recurrence,
+				startedAt : successFrame.startedAt,
+				scheduledAt : isNull( successFrame.scheduledAt )
+					? variables.clock.now()
+					: successFrame.scheduledAt
+			} );
+			current = successFrame.effect.instructionNode();
+			return current;
+		}
+		if ( successFrame.kind == "Repeat" ) {
+			try {
+				var repeatDecision = successFrame.schedule.next(
+					successFrame.recurrence,
+					current.value,
+					successFrame.scheduledAt,
+					variables.clock.now(),
+					successFrame.startedAt
+				);
+				if ( repeatDecision.continue ) {
+					continuations.addLast( {
+						kind : "RepeatResume",
+						effect : successFrame.effect,
+						schedule : successFrame.schedule,
+						recurrence : successFrame.recurrence + 1,
+						startedAt : successFrame.startedAt,
+						scheduledAt : repeatDecision.nextScheduledAt
+					} );
+					current = {
+						kind : "Sleep",
+						duration : repeatDecision.delay,
+						unit : repeatDecision.unit
+					};
+				}
+			} catch ( any error ) {
+				current = interruptionOrDefectInstruction( error, arguments.controlState );
+			}
+		}
+		return current;
+	}
+
+	/**
+	 * Unwinds until a handler resumes interpretation or all cleanup has completed.
+	 */
+	private struct function unwindFailure(
+		required struct current,
+		required struct state,
+		required any continuations,
+		any controlState = null
+	) {
+		var recovered = false;
+		// Unwind success-only frames, but still restore bindings and run
+		// finalizers before reaching an enclosing recovery continuation.
+		while ( !continuations.isEmpty() ) {
+			var failureFrame = continuations.removeLast();
+			if ( failureFrame.kind == "CompleteLayerBuild" ) {
+				state.layerMemo.completeFailure(
+					failureFrame.layerId,
+					failureFrame.outcomeFuture,
+					current.cause
+				);
+				continue;
+			}
+			if ( failureFrame.kind == "RestoreContext" ) {
+				state.context = failureFrame.context;
+				continue;
+			}
+			if ( failureFrame.kind == "RestoreMemo" ) {
+				state.layerMemo = failureFrame.layerMemo;
+				continue;
+			}
+			if ( failureFrame.kind == "CloseProvide" ) {
+				var failedProvideExit = closeProvide( Exit::failure( current.cause ), failureFrame, arguments.controlState, state.interruptionObserved );
+				state.scope = failureFrame.scope;
+				state.layerMemo = failureFrame.layerMemo;
+				state.context = failureFrame.context;
+				current = haltInstruction( failedProvideExit.cause() );
+				// As for local Scopes, acknowledge interruption delivered by closure.
+				if ( !state.interruptionObserved && !isNull( arguments.controlState )
+					&& arguments.controlState.isInterrupted() && current.cause.isInterrupted() ) {
+					state.interruptionObserved = true;
+				}
+				continue;
+			}
+			if ( failureFrame.kind == "CloseLocalScope" ) {
+				var failedLocalExit = closeLocalScope( Exit::failure( current.cause ), state.scope, arguments.controlState, state.interruptionObserved );
+				state.scope = failureFrame.scope;
+				state.layerMemo = failureFrame.layerMemo;
+				current = haltInstruction( failedLocalExit.cause() );
+				// Closure can deliver a pending request while this unwind is
+				// already in progress. Acknowledge it before outer recovery,
+				// which must not receive the same interruption a second time.
+				if ( !state.interruptionObserved && !isNull( arguments.controlState )
+					&& arguments.controlState.isInterrupted() && current.cause.isInterrupted() ) {
+					state.interruptionObserved = true;
+				}
+				continue;
+			}
+			if ( failureFrame.kind == "Ensuring" ) {
+				var cleanupExit = executeFrameFinalizer(
+					failureFrame.handler,
+					Exit::failure( current.cause ),
+					state.context
+				);
+				if ( cleanupExit.isFailure() ) {
+					current = haltInstruction(
+						Cause::sequential( current.cause, retainCleanup( cleanupExit.cause(), arguments.controlState ) )
+					);
+				}
+				continue;
+			}
+			if ( failureFrame.kind == "Retry" ) {
+				var retryable = CauseRecovery::recoverableFailure( current.cause );
+				if ( !retryable.isPresent() ) {
+					continue;
+				}
+				if ( consumesOwnInterruption( current.cause, arguments.controlState ) ) {
+					state.interruptionObserved = false;
+				}
+				// Retry consumes other primary failures and interruptions like any
+				// typed handler, so exhaustion leaves only the retried failure.
+				if ( current.cause.kind() != "Fail" ) {
+					current = haltInstruction( retryable.get() );
+				}
+				try {
+					var retryDecision = failureFrame.schedule.next(
+						failureFrame.recurrence,
+						current.cause.error(),
+						failureFrame.scheduledAt,
+						variables.clock.now(),
+						failureFrame.startedAt
+					);
+					if ( retryDecision.continue ) {
+						notifyObserver( "retry:scheduled", {
+							recurrence : failureFrame.recurrence,
+							delay : retryDecision.delay,
+							unit : retryDecision.unit
+						} );
+						continuations.addLast( {
+							kind : "RetryResume",
+							effect : failureFrame.effect,
+							schedule : failureFrame.schedule,
+							recurrence : failureFrame.recurrence + 1,
+							startedAt : failureFrame.startedAt,
+							scheduledAt : retryDecision.nextScheduledAt
+						} );
+						current = {
+							kind : "Sleep",
+							duration : retryDecision.delay,
+							unit : retryDecision.unit
+						};
+						recovered = true;
+						break;
+					}
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					recovered = true;
+					break;
+				}
+				continue;
+			}
+			if ( failureFrame.kind == "FoldCause" ) {
+				if ( failureFrame.typedRecovery && consumesOwnInterruption( current.cause, arguments.controlState ) ) {
+					// Typed recovery consumes interruption leaves only as Cause data.
+					// The running Fiber's request takes effect again at the next check.
+					state.interruptionObserved = false;
+				}
+				try {
+					current = failureFrame.onFailure( current.cause ).instructionNode();
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				recovered = true;
+				break;
+			}
+		}
+		return { current: current, recovered: recovered };
+	}
+
+	/**
+	 * Registers the worker only around known interruptible native operations.
+	 */
+	private struct function executeBlockingWait( required struct current, any controlState = null ) {
+		var worker = registerBlockingThread( arguments.controlState );
+		try {
+			switch ( current.kind ) {
+				case "SemaphoreAcquire":
+					current.permitSource.acquireNative();
+					return {
+						kind : "Succeed",
+						value : null
+					};
+
+				case "QueueOffer":
+					var offerOutcome = current.queueSource.offerNative(
+						current.value,
+						arguments.controlState
+					);
+					return offerOutcome.isInterrupted
+						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						: offerOutcome.isShutdown
+						? {
+							kind : "Fail",
+							error : queueShutdownError( "offer" )
+						}
+						: {
+							kind : "Succeed",
+							value : null
+						};
+
+				case "QueueTake":
+					var takeOutcome = current.queueSource.takeNative( arguments.controlState );
+					return takeOutcome.isInterrupted
+						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						: takeOutcome.isShutdown
+						? {
+							kind : "Fail",
+							error : queueShutdownError( "take" )
+						}
+						: {
+							kind : "Succeed",
+							value : takeOutcome.value
+						};
+
+				case "PubSubPublish":
+					var publishOutcome = current.pubSubSource.publishNative(
+						current.value,
+						arguments.controlState
+					);
+					return publishOutcome.isInterrupted
+						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						: publishOutcome.isShutdown
+							? {
+								kind : "Fail",
+								error : pubSubShutdownError( "publish" )
+							}
+							: {
+								kind : "Succeed",
+								value : null
+							};
+
+				case "PubSubSubscribe":
+					var subscribeOutcome = current.pubSubSource.subscribeNative(
+						arguments.controlState
+					);
+					return subscribeOutcome.isInterrupted
+						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						: subscribeOutcome.isShutdown
+							? {
+								kind : "Fail",
+								error : pubSubShutdownError( "subscribe" )
+							}
+							: {
+								kind : "Succeed",
+								value : subscribeOutcome.subscription
+							};
+
+				case "PubSubTake":
+					var subscriptionOutcome = current.subscriptionSource.takeNative(
+						arguments.controlState
+					);
+					return subscriptionOutcome.isInterrupted
+						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						: subscriptionOutcome.isPubSubShutdown
+							? {
+								kind : "Fail",
+								error : pubSubShutdownError( "take" )
+							}
+							: subscriptionOutcome.isSubscriptionShutdown
+								? {
+									kind : "Fail",
+									error : subscriptionShutdownError( "take" )
+								}
+								: {
+									kind : "Succeed",
+									value : subscriptionOutcome.value
+								};
+			}
+		} catch ( any error ) {
+			return interruptionOrDefectInstruction( error, arguments.controlState );
+		} finally {
+			clearBlockingThread( arguments.controlState, worker );
+		}
+	}
+
+	/**
+	 * Starts child work with snapshots of the current bindings and coordinates its outcome.
+	 */
+	private struct function executeConcurrent(
+		required struct current,
+		required struct state,
+		required any continuations,
+		any controlState = null
+	) {
+		var runtimeScope = state.scope;
+		var runtimeContext = state.context;
+		var runtimeLayerMemo = state.layerMemo;
+		switch ( current.kind ) {
+			case "Fork":
+				var interruptWhenClosed = structKeyExists( current, "interruptWhenClosed" ) && current.interruptWhenClosed;
+				try {
+					var childProgram = current.effect;
+					var childContext = runtimeContext;
+					var childScope = structKeyExists( current, "ownerScope" ) ? current.ownerScope : runtimeScope;
+					var childLayerMemo = interruptWhenClosed
+						? ownerLayerMemo( childScope, runtimeScope, runtimeLayerMemo, continuations )
+						: runtimeLayerMemo;
+					var startChild = () => runForkWithContext(
+						childProgram,
+						childContext,
+						childScope,
+						childLayerMemo
+					);
+					var childAdmission = structKeyExists( current, "admitChild" ) ? current.admitChild : null;
+					// An admission callback starts and tracks the child under the Scope lock.
+					var childFiber = isNull( childAdmission )
+						? childScope.forkChild( startChild )
+						: childScope.forkChild( () => childAdmission( startChild ) );
+					current = {
+						kind : "Succeed",
+						value : childFiber
+					};
+				} catch ( any error ) {
+					current = interruptWhenClosed && isScopeClosedError( error )
+						&& ( isNull( arguments.controlState ) || !arguments.controlState.isInterrupted() )
+						? { kind: "Succeed", value: interruptedFiber() }
+						: interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "ForkDetach":
+				try {
+					// A detached Fiber owns a fresh root Scope and Layer memo: it outlives
+					// this lifetime, so it never reuses a build this lifetime releases.
+					var detachedFiber = isNull( variables.detachOwner )
+						? runForkWithContext( current.effect, runtimeContext )
+						: variables.detachOwner.admitDetached( current.effect, runtimeContext );
+					current = {
+						kind : "Succeed",
+						value : isNull( detachedFiber ) ? interruptedFiber() : detachedFiber
+					};
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "StartStreamMap":
+				try {
+					var mappingCursor = current.cursor;
+					if ( !mappingCursor.isStarted() ) {
+						var producerProgram = mappingCursor.producerProgram();
+						var producerContext = runtimeContext;
+						var producerScope = runtimeScope;
+						var producerMemo = runtimeLayerMemo;
+						mappingCursor.attachProducer( runtimeScope.forkChild( () => runForkWithContext(
+							producerProgram, producerContext, producerScope, producerMemo
+						) ) );
+					}
+					current = { kind: "Succeed", value: null };
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "AdoptFiberExit":
+				observeChildCleanup( current.fiber, arguments.controlState );
+				current = current.outcome.isSuccess()
+					? { kind: "Succeed", value: current.outcome.value() }
+					: haltInstruction( current.outcome.cause() );
+				break;
+
+			case "ForEach":
+				current = sequentialForEach(
+					current.values, current.mapper, current.options,
+					{ index: 1, values: [], failureCause: null }, arguments.controlState
+				).instructionNode();
+				break;
+
+			case "All":
+				try {
+					var allResult = awaitAll(
+						current.effects,
+						runtimeContext,
+						runtimeScope,
+						runtimeLayerMemo,
+						current.options,
+						arguments.controlState
+					);
+					current = allResult.isSuccess
+						? { kind: "Succeed", value: allResult.values }
+						: haltInstruction( allResult.cause );
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "Race":
+				try {
+					var winnerExit = awaitAny(
+						current.effects,
+						runtimeContext,
+						runtimeScope,
+						runtimeLayerMemo,
+						arguments.controlState
+					);
+					current = winnerExit.isSuccess()
+						? { kind: "Succeed", value: winnerExit.value() }
+						: haltInstruction( winnerExit.cause() );
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "FirstSuccess":
+				try {
+					var successfulExit = awaitFirstSuccess(
+						current.effects,
+						runtimeContext,
+						runtimeScope,
+						runtimeLayerMemo,
+						arguments.controlState
+					);
+					current = successfulExit.isSuccess()
+						? { kind: "Succeed", value: successfulExit.value() }
+						: haltInstruction( successfulExit.cause() );
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+		}
+		return current;
+	}
+
+	/**
+	 * Resolves services and enters Context and Layer bindings for this interpreter.
+	 */
+	private struct function executeProvision(
+		required struct current,
+		required struct state,
+		required any continuations,
+		any controlState = null
+	) {
+		switch ( current.kind ) {
+			case "AccessService":
+				try {
+					current = {
+						kind : "Succeed",
+						value : state.context.get( current.tag )
+					};
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "AccessServiceOption":
+				try {
+					current = {
+						kind : "Succeed",
+						value : state.context.has( current.tag ) ? attempt( state.context.get( current.tag ) ) : attempt()
+					};
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "ProvideContext":
+				continuations.addLast( {
+					kind : "RestoreContext",
+					context : state.context
+				} );
+				state.context = state.context.merge( current.context );
+				current = current.effect.instructionNode();
+				break;
+
+			case "ProvideLayer":
+				try {
+					// Each provide forks the memo: it reuses enclosing builds, keeps
+					// its own private, and releases them through its own Scope.
+					var provideMemo = current.local ? new LayerMemo() : state.layerMemo.fork();
+					var provideScope = state.scope.openLocalScope();
+					continuations.addLast( {
+						kind : "CloseProvide",
+						provideScope : provideScope,
+						provideMemo : provideMemo,
+						scope : state.scope,
+						layerMemo : state.layerMemo,
+						context : state.context
+					} );
+					continuations.addLast( {
+						kind : "ProvideLayer",
+						effect : current.effect,
+						scope : state.scope
+					} );
+					state.scope = provideScope;
+					state.layerMemo = provideMemo;
+					current = Effect::buildLayerInstruction(
+						current.layer,
+						Context::empty()
+					).instructionNode();
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "BuildLayer":
+				try {
+					if ( current.layer.isFresh() ) {
+						// A fresh Layer bypasses every enclosing build, including its own.
+						continuations.addLast( {
+							kind : "RestoreMemo",
+							layerMemo : state.layerMemo
+						} );
+						state.layerMemo = new LayerMemo();
+						current = current.layer.build( current.baseContext ).instructionNode();
+						break;
+					}
+					var layerIdentity = current.layer.identity();
+					var layerBuild = state.layerMemo.begin( layerIdentity );
+					if ( layerBuild.owner ) {
+						continuations.addLast( {
+							kind : "CompleteLayerBuild",
+							layerId : layerIdentity,
+							baseContext : current.baseContext,
+							outcomeFuture : layerBuild.outcomeFuture
+						} );
+						current = current.layer.build( current.baseContext ).instructionNode();
+					} else {
+						current = {
+							kind : "AwaitLayerBuild",
+							baseContext : current.baseContext,
+							outcomeFuture : layerBuild.outcomeFuture
+						};
+					}
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "AwaitLayerBuild":
+				var waiterFuture = null;
+				try {
+					waiterFuture = current.outcomeFuture.then( ( outcome ) => outcome );
+					// Cancel this dependent waiter, never the shared build future.
+					if ( !isNull( arguments.controlState ) ) {
+						arguments.controlState.setActiveFuture( waiterFuture );
+					}
+					var layerOutcome = waiterFuture.get();
+					current = layerOutcome.isSuccess()
+						? { kind: "Succeed", value: current.baseContext.merge( layerOutcome.value() ) }
+						: haltInstruction( layerOutcome.cause() );
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				} finally {
+					if ( !isNull( waiterFuture ) && !isNull( arguments.controlState ) ) {
+						arguments.controlState.clearActiveFuture( waiterFuture );
+					}
+				}
+				break;
+
+			case "UseLayerMemo":
+				continuations.addLast( {
+					kind : "RestoreMemo",
+					layerMemo : state.layerMemo
+				} );
+				state.layerMemo = current.layerMemo;
+				current = current.effect.instructionNode();
+				break;
+		}
+		return current;
+	}
+
+	/**
+	 * Opens a local lifetime or arranges for cleanup after acquisition or use.
+	 */
+	private struct function executeResource(
+		required struct current,
+		required struct state,
+		required any continuations,
+		any controlState = null
+	) {
+		switch ( current.kind ) {
+			case "Scoped":
+				try {
+					var openedScope = state.scope.openLocalScope();
+					continuations.addLast( {
+						kind : "CloseLocalScope",
+						scope : state.scope,
+						layerMemo : state.layerMemo
+					} );
+					state.scope = openedScope;
+					// Children share local builds; restoring the parent memo avoids
+					// reusing services that this local lifetime has released.
+					state.layerMemo = new LayerMemo();
+					current = current.effect.instructionNode();
+				} catch ( any error ) {
+					current = interruptionOrDefectInstruction( error, arguments.controlState );
+				}
+				break;
+
+			case "CurrentScope":
+				current = { kind: "Succeed", value: state.scope };
+				break;
+
+			case "AcquireRelease":
+				continuations.addLast( {
+					kind : "RegisterFinalizer",
+					release : current.release
+				} );
+				current = current.acquire.instructionNode();
+				break;
+
+			case "AcquireUseRelease":
+				continuations.addLast( {
+					kind : "RegisterUseFinalizer",
+					use : current.use,
+					release : current.release
+				} );
+				current = current.acquire.instructionNode();
+				break;
+
+			case "Ensuring":
+				continuations.addLast( {
+					kind : "Ensuring",
+					handler : current.handler
+				} );
+				current = current.effect.instructionNode();
+				break;
+		}
+		return current;
 	}
 
 	/**

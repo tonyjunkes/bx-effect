@@ -4,6 +4,7 @@ import models.effect.Effect@bxeffect;
 import models.effect.Stream@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import tests.resources.AsyncTestSupport;
+import java.lang.LinkageError;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -99,15 +100,44 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "replays a defect without running the source again and keeps it a defect", () => {
 				var calls = new AtomicInteger( 0 );
-				var program = Effect::sync( () => { calls.incrementAndGet(); throw( type: "bxeffect.testing.TestDefectException", message: "defect" ); } )
+				var program = Effect::sync( () => {
+					// A second invocation must fail this test without entering an endless retry.
+					if ( calls.incrementAndGet() == 1 ) {
+						throw( type: "bxeffect.testing.TestDefectException", message: "defect" );
+					}
+					return "unexpected retry";
+				} )
 					.cached().flatMap( ( memo ) => memo.exit().flatMap( ( first ) => memo.exit().map( ( second ) => [ first, second ] ) ) );
-				var exits = Effect::runSync( program );
+				var exits = Effect::runFuture( program ).get( 5000 );
+				expect( calls.get() ).toBe( 1 );
 				for ( var outcome in exits ) {
 					expect( outcome.isFailure() ).toBeTrue();
 					expect( outcome.cause().isDefect() ).toBeTrue();
 					expect( outcome.cause().kind() ).toBe( "Die" );
+					expect( outcome.cause().defect().message ).toBe( "defect" );
+				}
+			} );
+
+			it( "propagates an unexpected fatal child termination without repeating the source", () => {
+				var calls = new AtomicInteger( 0 );
+				var program = Effect::sync( () => {
+					if ( calls.incrementAndGet() == 1 ) {
+						throw( object: new LinkageError( "fatal cached operation" ) );
+					}
+					return "unexpected retry";
+				} ).cached().flatMap( memo => memo );
+
+				var escaped = null;
+				try {
+					Effect::runFutureExit( program ).get( 5000 );
+				} catch ( any error ) {
+					escaped = error;
+					while ( !isNull( escaped.getCause() ) ) {
+						escaped = escaped.getCause();
+					}
 				}
 				expect( calls.get() ).toBe( 1 );
+				expect( isInstanceOf( escaped, "java.lang.LinkageError" ) ).toBeTrue();
 			} );
 
 			it( "does not let typed recovery on one caller affect another caller's replay", () => {
