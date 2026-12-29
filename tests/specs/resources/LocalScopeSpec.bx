@@ -135,8 +135,8 @@ class extends="testbox.system.BaseSpec" {
 						expect( outerChild.isDone() ).toBeFalse();
 						expect( releases.get() ).toBe( 0 );
 						pending.complete( "done" );
-						return outerChild.join();
-					} ) ) );
+					} ) )
+					.flatMap( () => outerChild.join() ) );
 				Effect::runSync( program );
 				expect( releases.get() ).toBe( 1 );
 			} );
@@ -170,7 +170,7 @@ class extends="testbox.system.BaseSpec" {
 				var rootFiber = Effect::runFork( program );
 				try {
 					expect( closing.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 					expect( AsyncTestSupport::isTerminated( rootFiber ) ).toBeFalse();
 					expect( released.isCancelled() ).toBeFalse();
 				} finally {
@@ -193,7 +193,7 @@ class extends="testbox.system.BaseSpec" {
 					return "recovered";
 				} ) );
 				var rootFiber = Effect::runFork( program );
-				try { expect( closing.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.interrupt(); }
+				try { expect( closing.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.requestInterrupt(); }
 				finally {
 					released.complete( null );
 				}
@@ -211,7 +211,7 @@ class extends="testbox.system.BaseSpec" {
 				var rootFiber = runtime.runFork( program );
 				try { AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 ); }
 				finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 				expect( AsyncTestSupport::awaitTermination( rootFiber ).value() ).toBe( "replacement" );
 			} );
@@ -225,7 +225,7 @@ class extends="testbox.system.BaseSpec" {
 				var rootFiber = runtime.runFork( program );
 				try { AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 ); }
 				finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 				expect( AsyncTestSupport::awaitTermination( rootFiber ).value() ).toBe( "cleanup" );
 				expect( rootFiber.hasCleanupFailure() ).toBeFalse();

@@ -104,7 +104,7 @@ class {
 			for ( var memberId in clearing ) {
 				var member = variables.members.get( memberId );
 				if ( !isNull( member ) ) {
-					member.interrupt();
+					member.requestInterrupt();
 				}
 			}
 			return awaitUntil( () => !clearing.some( ( memberId ) => variables.members.containsKey( memberId ) ) );

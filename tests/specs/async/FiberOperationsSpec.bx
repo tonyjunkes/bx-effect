@@ -1,0 +1,110 @@
+import models.effect.Effect@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Fiber operations", () => {
+			it( "keeps a joined failure recoverable and exposes the same Cause at blocking boundaries", () => {
+				var child = Effect::runFork( Effect::fail( "missing" ) );
+				var observed = Effect::runSync( child.await() );
+				var recovered = child.join().catchAll( ( error ) => Effect::succeed( "handled:" & error ) );
+
+				expect( Effect::runSync( recovered ) ).toBe( "handled:missing" );
+				expect( child.awaitSync().cause() ).toBeSameInstanceAs( observed.cause() );
+				var boundaryError = null;
+				try {
+					child.joinSync();
+				} catch ( any error ) {
+					boundaryError = error;
+				}
+				expect( boundaryError.type ).toBe( "bxeffect.EffectFailureException" );
+				expect( boundaryError.extendedInfo ).toBeSameInstanceAs( observed.cause() );
+			} );
+
+			it( "joins a child without turning its expected failure into a defect or duplicating cleanup", () => {
+				var child = Effect::fail( "work" ).ensuring( Effect::fail( "release" ) );
+				var outcome = Effect::runSyncExit( child.fork().flatMap( ( handle ) => handle.join() ) );
+
+				expect( outcome.cause().failures() ).toBe( [ "work", "release" ] );
+				expect( outcome.cause().reasons().map( ( reason ) => reason.isCleanup() ) ).toBe( [ false, true ] );
+			} );
+
+			it( "constructs waits before completion and isolates cancellation on every execution", () => {
+				var gate = futureNew();
+				var child = Effect::runFork( Effect::fromBoxFuture( () => gate ) );
+				try {
+					var waits = futureNew( () => [ child.join(), child.await() ] ).get( 5000 );
+					for ( var waitProgram in waits ) {
+						var workers = new CopyOnWriteArrayList();
+						var waiter = Effect::runFork( AsyncTestSupport::recordWorker( workers ).flatMap( () => waitProgram ) );
+						AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
+						waiter.requestInterrupt();
+						expect( AsyncTestSupport::awaitTermination( waiter ).cause().isInterrupted() ).toBeTrue();
+						expect( child.poll().isPresent() ).toBeFalse();
+					}
+					gate.complete( "ready" );
+					expect( Effect::runSync( waits[ 1 ] ) ).toBe( "ready" );
+					expect( Effect::runSync( waits[ 2 ] ).value() ).toBe( "ready" );
+				} finally {
+					gate.complete( "done" );
+				}
+			} );
+
+			it( "requests interruption only when run and returns the Exit after finalization", () => {
+				var started = new CountDownLatch( 1 );
+				var closing = new CountDownLatch( 1 );
+				var release = futureNew();
+				var child = Effect::runFork( Effect::fromBoxFuture( () => {
+					started.countDown();
+					return futureNew();
+				} ).ensuring( Effect::fromBoxFuture( () => {
+					closing.countDown();
+					return release;
+				} ).flatMap( () => Effect::fail( "release" ) ) ) );
+
+				try {
+					expect( started.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
+					var stop = futureNew( () => child.interrupt() ).get( 5000 );
+					expect( child.isDone() ).toBeFalse();
+					var stopping = Effect::runFuture( stop );
+					expect( closing.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
+					expect( stopping.isDone() ).toBeFalse();
+					release.complete( true );
+					var stopped = stopping.get( 5000 );
+					expect( stopped.cause().isInterrupted() ).toBeTrue();
+					expect( stopped.cause().failures() ).toBe( [ "release" ] );
+					expect( Effect::runSyncExit( child.join() ).cause() ).toBeSameInstanceAs( stopped.cause() );
+				} finally {
+					release.complete( true );
+					child.requestInterrupt();
+				}
+			} );
+
+			it( "blocks interruptSync through cleanup while poll already reports interruption", () => {
+				var started = new CountDownLatch( 1 );
+				var release = futureNew();
+				var child = Effect::runFork( Effect::fromBoxFuture( () => {
+					started.countDown();
+					return futureNew();
+				} ).ensuring( Effect::fromBoxFuture( () => release ).flatMap( () => Effect::fail( "release" ) ) ) );
+				try {
+					expect( started.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
+					var stopping = futureNew( () => child.interruptSync() );
+					AsyncTestSupport::awaitCondition( () => child.isDone(), 5000 );
+					expect( child.poll().get().cause().isInterrupted() ).toBeTrue();
+					expect( stopping.isDone() ).toBeFalse();
+					release.complete( true );
+					expect( stopping.get( 5000 ).cause().failures() ).toBe( [ "release" ] );
+				} finally {
+					release.complete( true );
+					child.requestInterrupt();
+				}
+			} );
+		} );
+	}
+
+}

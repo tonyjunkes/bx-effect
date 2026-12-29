@@ -113,7 +113,7 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 				}
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( outcome.cause().isInterrupted() ).toBeTrue();

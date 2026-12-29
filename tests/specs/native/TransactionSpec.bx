@@ -115,7 +115,7 @@ class extends="testbox.system.BaseSpec" {
 					return "committed";
 				} );
 				var rootFiber = Effect::runFork( program );
-				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.interrupt(); }
+				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.requestInterrupt(); }
 				finally {
 					proceed.countDown();
 				}

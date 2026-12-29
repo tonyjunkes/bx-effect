@@ -68,8 +68,7 @@ try {
 		} finally {
 			pending.complete( null );
 			if ( !isNull( fiber ) ) {
-				fiber.interrupt();
-				fiber.awaitTermination();
+				fiber.interruptSync();
 			}
 		}
 	}
@@ -111,7 +110,7 @@ try {
 				throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Merge exceeded admission while stalled" );
 			}
 			pending.complete( null );
-			outcome = fiber.await();
+			outcome = fiber.awaitSync();
 			if ( outcome.isFailure() || consumed.get() != admissionRows || reads.get() != admissionRows ) {
 				throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Merge failed to drain after a stall" );
 			}
@@ -123,8 +122,7 @@ try {
 		} finally {
 			pending.complete( null );
 			if ( !isNull( fiber ) ) {
-				fiber.interrupt();
-				fiber.awaitTermination();
+				fiber.interruptSync();
 			}
 		}
 	}

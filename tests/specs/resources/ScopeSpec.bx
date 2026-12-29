@@ -189,7 +189,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = runtime.runFork( program );
 				awaitClockPending( clock, 2 );
 				clock.advance( 10 );
-				var exit = fiber.await();
+				var exit = fiber.awaitSync();
 
 				expect( exit.isFailure() ).toBeTrue();
 				expect( exit.cause().error()._tag ).toBe( "TimeoutError" );
@@ -209,7 +209,7 @@ class extends="testbox.system.BaseSpec" {
 				).flatMap( ( ignored ) => Effect::sleep( 100 ) );
 				var fiber = runtime.runFork( program );
 				awaitClockPending( clock, 1 );
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				AsyncTestSupport::awaitTermination( fiber );
 
 				expect( events ).toBe( [ "acquire", "release" ] );
@@ -228,7 +228,7 @@ class extends="testbox.system.BaseSpec" {
 
 				awaitClockPending( clock, 2 );
 				clock.advance( 10 );
-				expect( fiber.join() ).toBe( "winner" );
+				expect( fiber.joinSync() ).toBe( "winner" );
 
 				expect( releases.get() ).toBe( 1 );
 				expect( clock.pendingCount() ).toBe( 0 );
@@ -272,7 +272,7 @@ class extends="testbox.system.BaseSpec" {
 				} ) );
 
 				expect( Effect::runSync( parent ) ).toBe( "parent" );
-				var childExit = childFiber.await();
+				var childExit = childFiber.awaitSync();
 
 				expect( childExit.isFailure() ).toBeTrue();
 				expect( childExit.cause().kind() ).toBe( "Interrupt" );

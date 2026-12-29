@@ -14,7 +14,7 @@ class extends="testbox.system.BaseSpec" {
 				var acquireProgram = permitSource.acquire();
 				expect( permitSource.availablePermits() ).toBe( 1 );
 				var firstFiber = Effect::runFork( acquireProgram );
-				firstFiber.join();
+				firstFiber.joinSync();
 				var workers = new CopyOnWriteArrayList();
 				var waitingFiber = Effect::runFork( AsyncTestSupport::recordWorker( workers )
 					.flatMap( () => permitSource.acquire() ) );
@@ -23,7 +23,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( permitSource.availablePermits() ).toBe( 0 );
 				expect( waitingFiber.isDone() ).toBeFalse();
 				Effect::runSync( permitSource.release() );
-				waitingFiber.join();
+				waitingFiber.joinSync();
 				expect( permitSource.availablePermits() ).toBe( 0 );
 			} );
 
@@ -48,7 +48,7 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( () => permitSource.withPermit( Effect::succeed( "never" ) ) ) );
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
-				waitingFiber.interrupt();
+				waitingFiber.requestInterrupt();
 				var interruptionExit = AsyncTestSupport::awaitTermination( waitingFiber );
 
 				expect( interruptionExit.isFailure() ).toBeTrue();
@@ -68,7 +68,7 @@ class extends="testbox.system.BaseSpec" {
 
 				expect( Effect::runSync( acquiredSignal.await() ) ).toBeTrue();
 				expect( permitSource.availablePermits() ).toBe( 0 );
-				protectedFiber.interrupt();
+				protectedFiber.requestInterrupt();
 				expect( AsyncTestSupport::awaitTermination( protectedFiber ).cause().kind() ).toBe( "Interrupt" );
 				expect( permitSource.availablePermits() ).toBe( 1 );
 			} );

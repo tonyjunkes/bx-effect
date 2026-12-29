@@ -116,13 +116,13 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = runtime.runFork( source.runForEach( ( value ) => Effect::sleep( 10 ) ) );
 				try {
 					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					var outcome = AsyncTestSupport::awaitTermination( fiber, 3000 );
 					expect( outcome.cause().kind() ).toBe( "Interrupt" );
 					expect( mapped.get() ).toBe( 1 );
 					expect( released.get() ).toBe( 1 );
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( fiber, 3000 );
 				}
 			} );

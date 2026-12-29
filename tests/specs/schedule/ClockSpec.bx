@@ -114,7 +114,7 @@ class extends="testbox.system.BaseSpec" {
 						expect( AsyncTestSupport::awaitTermination( fiber, 3000 ).isSuccess() ).toBeTrue();
 						expect( starts.toArray() ).toBe( [ 0, 35, 45 ] );
 					} finally {
-						fiber.interrupt();
+						fiber.requestInterrupt();
 						AsyncTestSupport::awaitTermination( fiber, 3000 );
 					}
 				}
@@ -145,7 +145,7 @@ class extends="testbox.system.BaseSpec" {
 				awaitPending( clock, 32 );
 				expect( clock.advance( 100 ) ).toBe( 32 );
 				for ( var index = 1; index <= fibers.len(); index++ ) {
-					expect( fibers[ index ].join() ).toBe( index );
+					expect( fibers[ index ].joinSync() ).toBe( index );
 				}
 				expect( clock.pendingCount() ).toBe( 0 );
 			} );
@@ -165,7 +165,7 @@ class extends="testbox.system.BaseSpec" {
 				fixedClock.advance( 2 );
 				awaitPending( fixedClock, 1 );
 				fixedClock.advance( 8 );
-				fixedFiber.join();
+				fixedFiber.joinSync();
 
 				var spacedClock = new TestClock();
 				var spacedStarts = [];
@@ -181,7 +181,7 @@ class extends="testbox.system.BaseSpec" {
 				spacedClock.advance( 10 );
 				awaitPending( spacedClock, 1 );
 				spacedClock.advance( 8 );
-				spacedFiber.join();
+				spacedFiber.joinSync();
 
 				expect( fixedStarts ).toBe( [ 0, 10 ] );
 				expect( spacedStarts ).toBe( [ 0, 18 ] );
@@ -199,7 +199,7 @@ class extends="testbox.system.BaseSpec" {
 				);
 
 				awaitPending( clock, 1 );
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				var exit = AsyncTestSupport::awaitTermination( fiber );
 				clock.advance( 100 );
 
@@ -222,7 +222,7 @@ class extends="testbox.system.BaseSpec" {
 
 				awaitPending( clock, 2 );
 				clock.advance( 10 );
-				expect( fiber.join() ).toBe( "outer" );
+				expect( fiber.joinSync() ).toBe( "outer" );
 			} );
 
 		} );
