@@ -1,5 +1,8 @@
 # Migrating from 1.x to 2.0
 
+> This historical guide uses the 1.x and 2.0 APIs. For current Fiber calls,
+> races and service ownership, continue with [Migrating to 3.0](migrating-to-3.0.md).
+
 BX Effect 2.0 is a major release. Typed recovery, `race`, `firstSuccessOf`,
 `all`'s default and Layer sharing change behaviour. Three 1.x behaviours stay
 available under another name: the 1.x `race` is `raceFirst`, the 1.x

@@ -1,12 +1,43 @@
 # Native BoxLang Integration Recipes
 
-BX Effect adds lazy execution, Cause, Context, Scope, and interruption
-semantics around platform facilities. It does not replace BoxLang caches, HTTP,
-JDBC, logging, files, or Scheduler.
+Keep HTTP, validation, JDBC, caching, files and scheduling in BoxLang. Use
+one Effect to coordinate retries, concurrent steps and lifetime boundaries.
+The [tested examples](https://github.com/tonyjunkes/bx-effect/tree/main/examples)
+are application code. Copy the recipes you need and adjust the imports.
 
-The [native examples](https://github.com/tonyjunkes/bx-effect/tree/main/examples)
-are application code using the public Effect API. They can be copied into an
-application; they are not additional module classes or runtime dependencies.
+## Import a file in batches
+
+Use the [line reader](#files) to open a file per consumption. In this
+example `validateRow`, `reportInvalid`, `fetchDetails` and `saveBatch` are
+application functions that return Effects. Validation uses expected
+failures for rejected rows. Only a transient transport failure of the
+read can trigger a retry.
+
+```boxlang
+import examples.native.ReadLines;
+import models.effect.Effect@bxeffect;
+import models.effect.Schedule@bxeffect;
+
+readPolicy = Schedule::spaced( 250 )
+	.and( Schedule::recurs( 2 ) )
+	.whileInput( error => error._tag == "HttpTransportError" );
+
+importRows = ReadLines::from( path )
+	.mapEffect( line => validateRow( line ).result() )
+	.tap( row => row.isFailure() ? reportInvalid( row.error() ) : Effect::succeed( null ) )
+	.filter( row => row.isSuccess() )
+	.mapEffect( row => fetchDetails( row.value() ).retry( readPolicy ), { concurrency: 4 } )
+	.grouped( 100 )
+	.runForEach( batch => saveBatch( batch ) );
+
+outcome = Effect::runSyncExit( importRows );
+```
+
+Save each batch in one [synchronous transaction](#jdbc-and-transactions).
+Earlier committed batches survive a later failure. Cancellation stops admission
+and awaits active work before closing the reader. If processing and close
+both fail, inspect `outcome.cause().reasons()` for both. For a live Queue,
+[batch by size or time](streams.md#batch-by-size-or-time).
 
 ## Logging observer
 
@@ -114,7 +145,7 @@ client decides whether an in-flight network request can be stopped. BX Effect
 adds no request, response, header, or middleware hierarchy. See BoxLang's
 [HTTP client guide](https://boxlang.ortusbooks.com/boxlang-framework/http-calls).
 
-The [FetchJson recipe](../examples/native/FetchJson.bx) adds lazy JSON decoding
+The [FetchJson recipe](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/FetchJson.bx) adds lazy JSON decoding
 with separate transport, status, and invalid-JSON tags. For example:
 
 ```boxlang
@@ -181,10 +212,10 @@ policy = Schedule::exponential( 200 )
 document = FetchJson::get( requestUrl ).retry( policy );
 ```
 
-The wait is at least the server's `Retry-After`, and no new attempt starts after a
-minute. Use `timeout` as well when an in-flight request needs a hard deadline;
-the budget never interrupts one. Under `TestClock` the same policy runs without
-sleeping.
+If the final delay would reach or exceed the one-minute budget, the runtime
+skips the wait and returns the failure. It checks again on waking. An active
+request may finish later. Set a deadline on the native client and use
+`timeout` to request cooperative interruption and await cleanup.
 
 ## JDBC and transactions
 
@@ -311,27 +342,10 @@ other failures reach ColdBox's error handling. Configure
 the example generates a random password. See the framework's
 [interceptor documentation](https://coldbox.ortusbooks.com/the-basics/interceptors).
 
-From this checkout, after `box install` and `box run-script test:prepare`,
-run the standalone example with:
-
-```bash
-box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json examples/wirebox/index.bxs
-```
-
-With BoxLang MiniServer available, run the ColdBox web application:
-
-```bash
-boxlang-miniserver --webroot . --serverHome .boxlang/framework-example --configPath tests/boxlang.json
-```
-
-Visit `/examples/coldbox/index.bxm?name=Ada`. These are checkout commands; when
-copying the recipes into an application, install its own BX Effect and framework
-dependencies and adjust the example class paths and application mapping.
-The handler writes JSON through native BoxLang `header` and `content` components
-and calls `event.noRender()` instead of using ColdBox's renderer, whose
-`cfcontent()` call does not resolve on the native MiniServer without a CFML
-compatibility module. Keep native full null support if an application
-independently enables compatibility settings.
+When adapting the examples, install the framework dependencies in your
+application and adjust the class paths and application mapping. The ColdBox
+handler writes JSON with native BoxLang `header` and `content` components and
+calls `event.noRender()`.
 
 ## Scheduled tasks
 
@@ -371,7 +385,7 @@ contents = Effect::acquireRelease(
 For many values, build a `Stream::acquireRelease` source around the handle so
 early termination closes it. BX Effect adds no filesystem or path service.
 
-The [ReadLines recipe](../examples/native/ReadLines.bx) opens one native reader
+The [ReadLines recipe](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/ReadLines.bx) opens one native reader
 per consumption and releases it on early termination. Given an existing path:
 
 ```boxlang
@@ -384,4 +398,3 @@ println( Effect::runSync( firstHundred ) );
 Use `runForEach` to process a large file incrementally. Add explicit concurrent
 `mapEffect` for independent I/O per line; the source handle remains owned until
 admitted work and cleanup finish.
-
