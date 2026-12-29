@@ -936,8 +936,8 @@ class {
 				var collection = completionQueue();
 				try {
 					return current.kind == "All"
-						? awaitAll( current, state, collection, state.controlState )
-						: awaitRace( current, state, collection, state.controlState );
+						? awaitAll( current, state, collection )
+						: awaitRace( current, state, collection );
 				} catch ( any error ) {
 					// Admission and native completion can both throw after earlier children started.
 					return finishCollection( collection, state.controlState, null, error );
@@ -1684,15 +1684,14 @@ class {
 	 * @instruction All node with the input snapshot and validated options.
 	 * @state Current Scope, Context and memo inherited by each child.
 	 * @collection Completion queue and children still owed shutdown.
-	 * @controlState Optional parent Fiber cancellation state.
 	 */
 	private struct function awaitAll(
 		required struct instruction,
 		required struct state,
-		required struct collection,
-		any controlState = null
+		required struct collection
 	) {
 		var programs = instruction.effects;
+		var controlState = state.controlState;
 		var options = instruction.options;
 		var discardResults = structKeyExists( options, "discard" ) && options.discard;
 		if ( programs.len() == 0 ) {
@@ -1710,9 +1709,9 @@ class {
 			// Drain published failures before admitting more work, including the initial window.
 			var canAdmit = nextIndex <= programs.len() && running.count() < concurrencyLimit;
 			var completedResult = canAdmit && ( running.isEmpty() || options.mode == "accumulate" )
-				? null : awaitCompletion( collection, arguments.controlState, !canAdmit );
-			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				return finishCollection( collection, arguments.controlState );
+				? null : awaitCompletion( collection, controlState, !canAdmit );
+			if ( !isNull( controlState ) && controlState.isInterrupted() ) {
+				return finishCollection( collection, controlState );
 			}
 			if ( isNull( completedResult ) ) {
 				startQueuedChild( programs[ nextIndex ], nextIndex, state, collection );
@@ -1720,11 +1719,11 @@ class {
 				continue;
 			}
 			var completedExit = options.mode == "result" ? collectionResult( completedResult.exit ) : completedResult.exit;
-			var observedCleanup = observeChildCleanup( completedResult.fiber, arguments.controlState );
+			var observedCleanup = observeChildCleanup( completedResult.fiber, controlState );
 			structDelete( running, completedResult.index );
 
 			if ( completedExit.isFailure() && options.mode != "accumulate" ) {
-				return finishCollection( collection, arguments.controlState, completedExit );
+				return finishCollection( collection, controlState, completedExit );
 			}
 
 			if ( !isNull( observedCleanup ) ) {
@@ -1850,33 +1849,32 @@ class {
 	 * @instruction Race or FirstSuccess node with its contender snapshot.
 	 * @state Current Scope, Context and memo inherited by each child.
 	 * @collection Completion queue and children still owed shutdown.
-	 * @controlState Optional parent Fiber cancellation state.
 	 */
 	private struct function awaitRace(
 		required struct instruction,
 		required struct state,
-		required struct collection,
-		any controlState = null
+		required struct collection
 	) {
 		var programs = instruction.effects;
+		var controlState = state.controlState;
 		var running = collection.running;
 		for ( var index = 1; index <= programs.len(); index++ ) {
-			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				return finishCollection( collection, arguments.controlState );
+			if ( !isNull( controlState ) && controlState.isInterrupted() ) {
+				return finishCollection( collection, controlState );
 			}
 			startQueuedChild( programs[ index ], index, state, collection );
 		}
 		var failuresByIndex = {};
 
 		while ( running.count() > 0 ) {
-			var completed = awaitCompletion( collection, arguments.controlState );
-			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				return finishCollection( collection, arguments.controlState );
+			var completed = awaitCompletion( collection, controlState );
+			if ( !isNull( controlState ) && controlState.isInterrupted() ) {
+				return finishCollection( collection, controlState );
 			}
 			structDelete( running, completed.index );
-			var observedCleanup = observeChildCleanup( completed.fiber, arguments.controlState );
+			var observedCleanup = observeChildCleanup( completed.fiber, controlState );
 			if ( instruction.kind == "Race" || completed.exit.isSuccess() ) {
-				return finishCollection( collection, arguments.controlState, completed.exit );
+				return finishCollection( collection, controlState, completed.exit );
 			}
 			if ( !isNull( observedCleanup ) ) {
 				collection.earlierCleanup = isNull( collection.earlierCleanup )

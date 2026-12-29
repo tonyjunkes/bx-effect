@@ -71,7 +71,7 @@ revisions on the same race, so differences can include other dispatch costs.
 
 `raceBench.bxs` prebuilds one first-success race of 128 immediate Effects
 per scenario. Only input 1 succeeds, only input 128 succeeds, or every
-input fails. Position is input order, independent of notification order.
+input fails. The driver then repeats the input 1 case in the same JVM. Position is input order, independent of notification order.
 Within one JVM the interpreters alternate which runs first. Each gets three
 warmups and five timed `runSyncExit` calls per scenario, including admission
 and loser shutdown. Construction and correctness checks are outside the
@@ -112,6 +112,30 @@ There is little scanning to avoid when the first available success wins
 immediately, and callbacks still cost work for every contender. These
 samples support removing repeated scans. They do not establish a general
 speedup or a timing threshold.
+
+### Warmup check with the pinned scan
+
+On Windows with an i9-11900K, Temurin 25.0.5.1, BoxLang 1.20.1+69,
+`io-tasks` and coverage off, a second set of three JVMs showed a
+10–18% slowdown for input 1 (scan 69.96, 59.95, 55.56 ms and queue 82.51,
+66.15, 62.25 ms). To check whether scenario order mattered, the driver
+repeated input 1 at the end of three more JVMs. These are the per-JVM
+medians in milliseconds with the Scope and Fiber changes integrated.
+Other local verification was running on the host, so compare matched
+pairs and treat the absolute rates as indicative.
+
+| Successful input | Scan | Queue |
+| --- | --- | --- |
+| 1 | 97.72, 84.75, 53.04 | 83.92, 71.58, 57.86 |
+| 128 | 77.46, 82.29, 72.92 | 51.42, 52.08, 48.39 |
+| None | 78.94, 87.05, 92.73 | 62.62, 61.84, 65.28 |
+| 1 again | 39.32, 45.86, 39.95 | 38.95, 44.25, 39.63 |
+
+The repeated early-winner medians were within 4% of one another in each
+pair. The first scenario is sensitive to warmup and host load. Keeping one
+queue for all races accepts the possibility of higher startup cost for an
+early winner in exchange for bounded notification work per contender and
+consistent rejection handling.
 
 ## Application comparison
 

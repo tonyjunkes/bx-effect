@@ -11,7 +11,9 @@ if ( getBoxRuntime().getConfiguration().codeProfilerEnabled || runtimes.scan.exe
 println( "java=#System.getProperty( 'java.version' )# boxlang=#server.boxlang.version# executor=#runtimes.queued.executor()#" );
 
 width = 128;
-for ( winner in [ 1, width, 0 ] ) {
+// Repeat the early winner after the other scenarios to expose warmup sensitivity.
+for ( scenario in [ "first", "last", "none", "firstAgain" ] ) {
+	winner = scenario == "last" ? width : scenario == "none" ? 0 : 1;
 	branches = [];
 	expected = [];
 	for ( index = 1; index <= width; index++ ) {
@@ -35,6 +37,6 @@ for ( winner in [ 1, width, 0 ] ) {
 	for ( variant in [ "scan", "queued" ] ) {
 		raw = jsonSerialize( samples[ variant ] );
 		medianMs = samples[ variant ].sort( "numeric" )[ 3 ] / 1000000;
-		println( "winner=#winner# #variant# ns=#raw# medianMs=#medianMs#" );
+		println( "scenario=#scenario# winner=#winner# #variant# ns=#raw# medianMs=#medianMs#" );
 	}
 }
