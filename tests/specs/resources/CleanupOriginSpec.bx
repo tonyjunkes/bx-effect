@@ -2,7 +2,7 @@ import models.effect.Deferred@bxeffect;
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
 import models.effect.ManagedRuntime@bxeffect;
-import models.effect.Scope@bxeffect;
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.Stream@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
@@ -61,7 +61,7 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "marks the release that follows a rejected registration", () => {
-				var closedScope = new Scope();
+				var closedScope = new ScopeState();
 				closedScope.close();
 
 				var outcome = new EffectRuntime().runSyncExitWithContext( Effect::acquireRelease(

@@ -992,7 +992,7 @@ class {
 	 * @targetScope Scope from `Effect::scope()` that owns the child's lifetime.
 	 */
 	Effect function forkIn( required any targetScope ) {
-		if ( !isObject( arguments.targetScope ) || !structKeyExists( arguments.targetScope, "forkChild" ) ) {
+		if ( !isObject( arguments.targetScope ) || !structKeyExists( arguments.targetScope, "internalTarget" ) ) {
 			throw(
 				type: "bxeffect.InvalidScopeException",
 				message: "Effect.forkIn() requires a Scope obtained from Effect::scope()"

@@ -4,7 +4,7 @@ import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.EffectRuntime;
 import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Fiber;
-import bxModules.bxEffect.models.effect.Scope;
+import bxModules.bxEffect.models.effect.internal.ScopeState;
 import bxModules.bxEffect.models.effect.context.Context;
 import bxModules.bxEffect.models.effect.internal.LayerMemo;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
@@ -260,7 +260,7 @@ class {
 				return { closed: false, outcomeFuture: variables.buildOutcomeFuture, layerMemo: variables.managedMemo };
 			}
 
-			var buildScope = new Scope();
+			var buildScope = new ScopeState();
 			var buildMemo = new LayerMemo();
 			var layerToBuild = variables.applicationLayer;
 			var buildFiber = variables.runtime.runForkWithContext(
@@ -300,7 +300,7 @@ class {
 	 */
 	private any function finishBuildAttempt(
 		required any completedExit,
-		required Scope buildScope
+		required ScopeState buildScope
 	) {
 		var buildExit = arguments.completedExit;
 		var buildCleanup = null;

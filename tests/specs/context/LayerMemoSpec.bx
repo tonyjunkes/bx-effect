@@ -254,6 +254,31 @@ class extends="testbox.system.BaseSpec" {
 					.toThrow( type: "bxeffect.InvalidProvisionException" );
 			} );
 
+			it( "awaits ordinary children and releases body resources before the service and following work", () => {
+				var tag = ServiceTag::of( "memoFork/Client" );
+				var events = new ConcurrentLinkedQueue();
+				var started = new CountDownLatch( 1 );
+				var live = Layer::effect( tag, Effect::acquireRelease(
+					Effect::succeed( "client" ),
+					client => Effect::sync( () => events.add( "close:#client#" ) )
+				) );
+				var child = Effect::fromBoxFuture( () => {
+					started.countDown();
+					return futureNew();
+				} ).ensuring( Effect::service( tag ).map( client => events.add( "stop:#client#" ) ) );
+				var program = Effect::acquireRelease(
+					Effect::succeed( "query" ),
+					query => Effect::service( tag ).map( client => events.add( "#query#:#client#" ) )
+				).andThen( child.fork() )
+					.tap( () => Effect::sync( () => expect( started.await( 5, TimeUnit::SECONDS ) ).toBeTrue() ) )
+					.provide( live )
+					.tap( () => Effect::sync( () => events.add( "following" ) ) );
+
+				var worker = Effect::runSync( program );
+				expect( worker.awaitSync().cause().isInterrupted() ).toBeTrue();
+				expect( events.toArray() ).toBe( [ "stop:client", "query:client", "close:client", "following" ] );
+			} );
+
 			it( "does not reuse a released provide build from a Fiber that outlives the provide", () => {
 				var repository = ServiceTag::of( "memoFork/OutlivedRepository" );
 				var builds = new AtomicInteger( 0 );
@@ -262,10 +287,10 @@ class extends="testbox.system.BaseSpec" {
 					( ignored ) => Effect::succeed( null )
 				) );
 				var gate = futureNew();
-				var program = Effect::fromBoxFuture( () => gate )
+				var program = Effect::scope().flatMap( owner => Effect::fromBoxFuture( () => gate )
 					.flatMap( ( ignored ) => Effect::service( repository ).provide( shared ) )
-					.fork()
-					.provide( shared )
+					.forkIn( owner )
+					.provide( shared ) )
 					.tap( () => Effect::sync( () => gate.complete( null ) ) )
 					.flatMap( ( childFiber ) => childFiber.join() );
 

@@ -1,6 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
-import models.effect.Scope@bxeffect;
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.Stream@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
@@ -92,7 +92,7 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "releases a resource rejected by an explicitly closed Scope", () => {
-				var activeScope = new Scope();
+				var activeScope = new ScopeState();
 				activeScope.close();
 				var releases = 0;
 				var runtime = new EffectRuntime();

@@ -2,7 +2,7 @@ import models.effect.Effect@bxeffect;
 import models.effect.Cause@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
 import models.effect.ManagedRuntime@bxeffect;
-import models.effect.Scope@bxeffect;
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.Stream@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
@@ -284,7 +284,7 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "cannot reopen work through a closing or closed enclosing Scope", () => {
 				for ( var closeFinalizers in [ false, true ] ) {
-					var enclosingScope = new Scope();
+					var enclosingScope = new ScopeState();
 					enclosingScope.shutdownChildren();
 					if ( closeFinalizers ) { enclosingScope.close(); }
 					var calls = 0;
