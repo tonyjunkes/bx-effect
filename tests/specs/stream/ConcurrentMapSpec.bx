@@ -220,7 +220,7 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					awaitGate( entered );
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 				}
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
@@ -305,7 +305,7 @@ class extends="testbox.system.BaseSpec" {
 					var fiber = Effect::runFork( ( mode == "earlyStop" ? mapped.take( 1 ) : mapped ).runDrain() );
 					try {
 						awaitGate( mapperEntered );
-						if ( mode == "interrupt" ) { fiber.interrupt(); }
+						if ( mode == "interrupt" ) { fiber.requestInterrupt(); }
 						if ( mode == "earlyStop" ) { pending[ 1 ].complete( "value" ); }
 						var outcome = AsyncTestSupport::awaitTermination( fiber );
 						expect( sourceReleased.get() ).toBe( 1 );
@@ -373,7 +373,7 @@ class extends="testbox.system.BaseSpec" {
 	}
 
 	private void function stopFiber( required any fiber ) {
-		arguments.fiber.interrupt();
+		arguments.fiber.requestInterrupt();
 		AsyncTestSupport::awaitTermination( arguments.fiber );
 	}
 

@@ -71,7 +71,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( loads.get() ).toBe( 1 );
 				} finally {
 					proceed.countDown();
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( rootFiber );
 					provider.clear( cacheKey );
 				}

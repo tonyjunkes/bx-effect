@@ -18,7 +18,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = runtime.runFork( program );
 				AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
 				expect( events ).toBe( [] );
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				var outcome = AsyncTestSupport::awaitTermination( fiber, 3000 );
 				expect( outcome.isFailure() ).toBeTrue();
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
@@ -55,7 +55,7 @@ class extends="testbox.system.BaseSpec" {
 				);
 				var fiber = runtime.runFork( program );
 				AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				var outcome = AsyncTestSupport::awaitTermination( fiber, 3000 );
 				expect( outcome.cause().kind() ).toBe( "Sequential" );
 				expect( outcome.cause().left().isInterrupted() ).toBeTrue();

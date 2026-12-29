@@ -59,11 +59,11 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "forks logical fibers that await, join, and poll native future results", () => {
 				var fiber = Effect::runFork( Effect::succeed( "value" ) );
-				var completedExit = fiber.await();
+				var completedExit = fiber.awaitSync();
 
 				expect( completedExit.isSuccess() ).toBeTrue();
 				expect( completedExit.value() ).toBe( "value" );
-				expect( fiber.join() ).toBe( "value" );
+				expect( fiber.joinSync() ).toBe( "value" );
 				expect( fiber.poll().isPresent() ).toBeTrue();
 				expect( fiber.poll().get().value() ).toBe( "value" );
 				expect( fiber.isDone() ).toBeTrue();
@@ -82,7 +82,7 @@ class extends="testbox.system.BaseSpec" {
 					Effect::fromBoxFuture( () => childFiber.completionFuture() )
 						.as( childFiber )
 				) );
-				expect( fiber.join() ).toBe( "value" );
+				expect( fiber.joinSync() ).toBe( "value" );
 				expect( runs ).toBe( 1 );
 			} );
 
@@ -109,7 +109,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = Effect::runFork( program );
 
 				AsyncTestSupport::awaitCondition( () => factoryStarted.get() );
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				var exit = AsyncTestSupport::awaitTermination( fiber );
 
 				expect( exit.isFailure() ).toBeTrue();

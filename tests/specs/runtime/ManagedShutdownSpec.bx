@@ -36,7 +36,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( managed.close().cause().failures() ).toBe( [ "second-release", "first-release" ] );
 				} finally {
 					proceed.countDown();
-					active.interrupt();
+					active.requestInterrupt();
 					AsyncTestSupport::awaitTermination( active );
 					managed.close();
 				}

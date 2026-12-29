@@ -259,7 +259,7 @@ class extends="testbox.system.BaseSpec" {
 				var closeExit = runtime.close();
 				expect( closeExit.isSuccess() ).toBeTrue();
 				expect( events ).toBe( [ "run", "managed" ] );
-				expect( activeFiber.await().cause().isInterrupted() ).toBeTrue();
+				expect( activeFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
 				expect( clock.pendingCount() ).toBe( 0 );
 			} );
 
@@ -292,8 +292,8 @@ class extends="testbox.system.BaseSpec" {
 				var closeExit = runtime.close();
 
 				expect( closeExit.isSuccess() ).toBeTrue();
-				expect( queueFiber.await().cause().isInterrupted() ).toBeTrue();
-				expect( semaphoreFiber.await().cause().isInterrupted() ).toBeTrue();
+				expect( queueFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
+				expect( semaphoreFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
 				expect( events.len() ).toBe( 3 );
 				expect( events.last() ).toBe( "managed" );
 				expect( listFind( events.toList(), "queue" ) > 0 ).toBeTrue();
@@ -328,8 +328,8 @@ class extends="testbox.system.BaseSpec" {
 				AsyncTestSupport::awaitCondition( () => started.get() == 3 );
 
 				expect( runtime.close().isSuccess() ).toBeTrue();
-				expect( asyncFiber.await().cause().isInterrupted() ).toBeTrue();
-				expect( allFiber.await().cause().isInterrupted() ).toBeTrue();
+				expect( asyncFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
+				expect( allFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
 				expect( events.last() ).toBe( "managed" );
 				expect( listFind( events.toList(), "async" ) > 0 ).toBeTrue();
 				expect( listFind( events.toList(), "all" ) > 0 ).toBeTrue();
@@ -373,7 +373,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( futureExit.get().value() ).toBe( 9 );
 				expect( failedExit.get().cause().error() ).toBe( "expected" );
 				expect( futureValue.get() ).toBe( 9 );
-				expect( fiber.join() ).toBe( 9 );
+				expect( fiber.joinSync() ).toBe( 9 );
 				runtime.close();
 			} );
 
