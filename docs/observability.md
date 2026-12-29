@@ -10,23 +10,56 @@ A custom observer can see application data in Exits and Causes. Select the
 metadata you need. For ordinary logging use the
 [native adapter](#native-logger-adapter).
 
+Every event has a `details.runId`. Each execution gets a fresh ID, even when
+it reuses the same runtime and program. Child Fibers, concurrent collection
+branches and finalizers keep that ID. Events inside a Fiber also carry
+`details.fiberId`, matching the handle's `id()`. Callbacks run inline and
+may overlap across Fibers, so keep them short and use thread-safe storage.
+
 | Event | What to inspect |
 | --- | --- |
-| `runtime:started` | Run identity for correlating later events |
-| `effect:suspended` / `effect:resumed` | Wait information, for example a native future or clock delay |
+| `runtime:started` | `runId` for correlating later events |
+| `effect:suspended` / `effect:resumed` | `instruction` identifies the wait. Resumption includes `durationMs`. |
 | `fiber:started` | `fiberId` |
-| `fiber:completed` / `fiber:interrupted` | `fiberId`, terminal `exit` |
+| `fiber:completed` / `fiber:interrupted` | `fiberId`, terminal `exit` and `durationMs` since admission |
 | `retry:scheduled` | `recurrence`, `delay`, and `unit` |
-| `scope:closing` / `scope:closed` | `exit`: the outcome before cleanup at closing, including cleanup failures at closed |
+| `scope:closing` / `scope:closed` | `exit` before and after cleanup. The closed event includes cleanup `durationMs`. |
 | `defect:unhandled` | Terminal `cause` and its `defects` |
-| `runtime:completed` | Final `exit` and run duration |
+| `runtime:completed` | Final `exit` and `durationMs` including cleanup |
 
 For a run, `runtime:started` occurs first. Scope closing and closed events
 precede `runtime:completed`. Compare the two Scope outcomes to identify
 failures during finalization. Use the run identifier to separate concurrent
-requests and the suspension and resumption events to investigate slow waits.
+requests. A ManagedRuntime's shared application Layer build has its own ID
+because multiple requests can await it. Closing the application Scope has
+a separate ID and reports cleanup and completion without starting a new run.
 
-Terminal Fiber events describe completed or interrupted work.
+Durations use monotonic elapsed milliseconds, including fractions, independent
+of the injected Clock. A wait can return immediately. Look for `AsyncFuture`,
+`TryFuture`, `Sleep`, `SemaphoreAcquire`, `QueueOffer`, `QueueTake`,
+`PubSubPublish`, `PubSubSubscribe`, `PubSubTake`, `AwaitLayerBuild` or
+`AwaitCompletion` (a collection or race waiting for a child). A future
+factory that throws before the wait emits only `effect:resumed` with zero
+wait duration.
+
+For example, to report the duration of each Queue take without printing
+the message being consumed, filter the resumption events.
+
+```boxlang
+import models.effect.EffectRuntime@bxeffect;
+
+runtime = new EffectRuntime( {
+	observer: ( eventName, details ) => {
+		if ( eventName == "effect:resumed" && details.instruction == "QueueTake" ) {
+			println( "#details.runId# waited #details.durationMs# ms" );
+		}
+	}
+} );
+```
+
+Terminal Fiber events describe completed or interrupted work. A child that
+fails still has a terminal event. Its parent can inspect or recover the
+failure before the run ends.
 `defect:unhandled` reports defects that reach a runtime boundary. A defect
 recovered before that boundary produces no unhandled-defect event there.
 
@@ -42,8 +75,10 @@ Ordinary observer failures cannot change the outcome or prevent cleanup.
 
 ## Native logger adapter
 
-`LoggingObserver::make( target, levels )` writes event metadata by default.
-It omits application payloads, including success values and error contents.
+`LoggingObserver::make( target, levels )` writes the event name and only the
+available scalar fields `runId`, `fiberId`, `instruction`, `durationMs`,
+`recurrence`, `delay` and `unit`. It never serializes an Exit, Cause, defect,
+service, success value or error payload.
 Supply an existing logger with `trace`, `debug`, `info`, `warn` and `error`
 methods or a named BoxLang `writeLog` target.
 

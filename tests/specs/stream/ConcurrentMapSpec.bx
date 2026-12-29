@@ -181,7 +181,8 @@ class extends="testbox.system.BaseSpec" {
 				var worker = new AtomicReference();
 				var pending = futureNew();
 				var runtime = new EffectRuntime( { executor: "io-tasks", observer: ( eventName, details ) => {
-					if ( eventName == "effect:suspended" ) {
+					// Only hold the mapper's future. The producer and consumer also report Queue waits.
+					if ( eventName == "effect:suspended" && details.instruction == "AsyncFuture" ) {
 						worker.set( java.lang.Thread::currentThread() );
 						suspended.countDown();
 						awaitGate( cancelling );
