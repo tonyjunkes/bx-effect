@@ -176,7 +176,9 @@ above allocate immediately. See [coordination examples](concurrency.md#deferred)
 Durations default to milliseconds. [Schedules](schedules.md) control attempts
 within a run. `cron` uses the native CronExpression without registering a job.
 `next(recurrence, value, scheduledAt, nowMillis, startedAt)` defaults
-`startedAt` to `nowMillis`. A budget limits starts. A timeout requests cooperative
+`startedAt` to `nowMillis`. A [budgeted decision](schedules.md#total-time-budgets)
+includes a `deadline` in Clock milliseconds. Retry and repeat check the final
+delay and the actual wake time against it. A timeout requests cooperative
 interruption and awaits cleanup. `timeout` reports
 `{ _tag: "TimeoutError", duration, unit }`. `timeoutOption` returns an empty
 Attempt on timeout or null success.

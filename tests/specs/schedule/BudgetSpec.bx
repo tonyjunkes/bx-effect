@@ -38,33 +38,75 @@ class extends="testbox.system.BaseSpec" {
 		} );
 
 		describe( "Budgets in retry and repeat", () => {
-			it( "stops retrying once run time has spent the during budget", () => {
+			it( "keeps the last success when a repeat wakes past both alternative budgets", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );
-				var starts = new java.util.concurrent.CopyOnWriteArrayList();
-				var attempt = Effect::sync( () => starts.add( clock.now() ) )
-					.flatMap( ( started ) => Effect::sleep( 40 ) )
-					.flatMap( ( slept ) => Effect::fail( "busy" ) );
-				var program = attempt.retry( Schedule::spaced( 10 ).and( Schedule::during( 100 ) ) );
-				expect( starts.size() ).toBe( 0 );
-				var rootFiber = runtime.runFork( program );
+				var calls = new java.util.concurrent.atomic.AtomicInteger( 0 );
+				var poll = Effect::sync( () => calls.incrementAndGet() );
+				var policy = Schedule::fixed( 10 ).upTo( 20 ).or( Schedule::fixed( 15 ).upTo( 50 ) );
+				var rootFiber = runtime.runFork( poll.repeat( policy ) );
 				try {
-					// Each attempt takes 40 ms, then waits 10 ms: elapsed is 40 and 90 when
-					// the first two decisions are made, so a third attempt starts at 100.
-					for ( var step in [ 40, 10, 40, 10, 40 ] ) {
-						AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
-						clock.advance( step );
-					}
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+					// Only the second policy can still permit a start at 21 ms.
+					clock.advance( 21 );
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+					clock.advance( 30 );
 					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
-					expect( outcome.cause().kind() ).toBe( "Fail" );
-					expect( outcome.cause().error() ).toBe( "busy" );
-					expect( starts.toArray() ).toBe( [ 0, 50, 100 ] );
+					expect( outcome.value() ).toBe( 2 );
+					expect( calls.get() ).toBe( 2 );
+					expect( clock.pendingCount() ).toBe( 0 );
 				} finally {
 					rootFiber.requestInterrupt();
 				}
 			} );
 
-			it( "stops repeating once run time has spent the upTo budget", () => {
+			it( "returns the last error without waiting for a retry at the deadline", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var starts = new java.util.concurrent.CopyOnWriteArrayList();
+				var attempt = Effect::sync( () => starts.add( clock.now() ) )
+					.flatMap( ( started ) => Effect::sleep( 40 ) )
+					.flatMap( ( slept ) => Effect::fail( "busy #starts.size()#" ) );
+				var program = attempt.retry( Schedule::spaced( 10 ).and( Schedule::during( 100 ) ) );
+				expect( starts.size() ).toBe( 0 );
+				var rootFiber = runtime.runFork( program );
+				try {
+					for ( var step in [ 40, 10, 40 ] ) {
+						AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+						clock.advance( step );
+					}
+					AsyncTestSupport::awaitCondition( () => rootFiber.isDone() || clock.pendingCount() > 0 );
+					expect( clock.pendingCount() ).toBe( 0 );
+					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
+					expect( outcome.cause().kind() ).toBe( "Fail" );
+					expect( outcome.cause().error() ).toBe( "busy 2" );
+					expect( starts.toArray() ).toBe( [ 0, 50 ] );
+				} finally {
+					rootFiber.requestInterrupt();
+				}
+			} );
+
+			it( "keeps the failed attempt when a retry wakes at the deadline", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var calls = new java.util.concurrent.atomic.AtomicInteger( 0 );
+				var attempt = Effect::sync( () => calls.incrementAndGet() )
+					.flatMap( call => call == 1 ? Effect::fail( "busy" ) : Effect::succeed( "late" ) );
+				var rootFiber = runtime.runFork( attempt.retry( Schedule::spaced( 10 ).upTo( 50 ) ) );
+				try {
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+					clock.advance( 50 );
+					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
+					expect( outcome.isFailure() ).toBeTrue();
+					expect( outcome.cause().error() ).toBe( "busy" );
+					expect( calls.get() ).toBe( 1 );
+					expect( clock.pendingCount() ).toBe( 0 );
+				} finally {
+					rootFiber.requestInterrupt();
+				}
+			} );
+
+			it( "returns the last success without waiting for a repeat at the deadline", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );
 				var starts = new java.util.concurrent.CopyOnWriteArrayList();
@@ -74,14 +116,16 @@ class extends="testbox.system.BaseSpec" {
 				var program = poll.repeat( Schedule::spaced( 20 ).upTo( 100 ) );
 				var rootFiber = runtime.runFork( program );
 				try {
-					for ( var step in [ 30, 20, 30, 20, 30 ] ) {
+					for ( var step in [ 30, 20, 30 ] ) {
 						AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
 						clock.advance( step );
 					}
+					AsyncTestSupport::awaitCondition( () => rootFiber.isDone() || clock.pendingCount() > 0 );
+					expect( clock.pendingCount() ).toBe( 0 );
 					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
 					expect( outcome.isSuccess() ).toBeTrue();
-					expect( outcome.value() ).toBe( 3 );
-					expect( starts.toArray() ).toBe( [ 0, 50, 100 ] );
+					expect( outcome.value() ).toBe( 2 );
+					expect( starts.toArray() ).toBe( [ 0, 50 ] );
 				} finally {
 					rootFiber.requestInterrupt();
 				}
@@ -171,6 +215,26 @@ class extends="testbox.system.BaseSpec" {
 		} );
 
 		describe( "addDelay", () => {
+			it( "rejects a 120-second Retry-After at second 59 even when added after the budget", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var failure = { _tag: "HttpStatusError", status: 429, retryAfterSeconds: 120 };
+				var fetchEffect = Effect::sleep( 59, "seconds" ).andThen( Effect::fail( failure ) );
+				var policy = Schedule::recurs( 1 ).upTo( 1, "minute" )
+					.addDelay( ( recurrence, error ) => error.retryAfterSeconds * 1000 );
+				var rootFiber = runtime.runFork( fetchEffect.retry( policy ) );
+				try {
+					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+					clock.advance( 59, "seconds" );
+					AsyncTestSupport::awaitCondition( () => rootFiber.isDone() || clock.pendingCount() > 0 );
+					expect( clock.pendingCount() ).toBe( 0 );
+					expect( AsyncTestSupport::awaitTermination( rootFiber ).cause().error() ).toBe( failure );
+					expect( clock.now() ).toBe( 59000 );
+				} finally {
+					rootFiber.requestInterrupt();
+				}
+			} );
+
 			it( "adds the callback's milliseconds to each delay and clamps at zero", () => {
 				var seen = [];
 				var source = Schedule::spaced( 100 );
@@ -232,6 +296,29 @@ class extends="testbox.system.BaseSpec" {
 		} );
 
 		describe( "Schedule composition", () => {
+			it( "tests the final capped backoff against the earliest budget", () => {
+				var clock = new TestClock();
+				var runtime = new EffectRuntime( { clock: clock } );
+				var starts = new java.util.concurrent.CopyOnWriteArrayList();
+				var poll = Effect::sync( () => { starts.add( clock.now() ); return clock.now(); } );
+				var policy = Schedule::exponential( 20 ).upTo( 100 ).upTo( 150 )
+					.jittered( 2, 2 ).maxDelay( 40 );
+				var rootFiber = runtime.runFork( poll.repeat( policy ) );
+				try {
+					// The cap moves the second repeat from 120 to 80 ms. The third still misses 100 ms.
+					for ( var step in [ 40, 40 ] ) {
+						AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
+						clock.advance( step );
+					}
+					AsyncTestSupport::awaitCondition( () => rootFiber.isDone() || clock.pendingCount() > 0 );
+					expect( clock.pendingCount() ).toBe( 0 );
+					expect( AsyncTestSupport::awaitTermination( rootFiber ).value() ).toBe( 80 );
+					expect( starts.toArray() ).toBe( [ 0, 40, 80 ] );
+				} finally {
+					rootFiber.requestInterrupt();
+				}
+			} );
+
 			it( "produces identical decisions whether or not startedAt is supplied", () => {
 				var schedules = [
 					Schedule::recurs( 3 ),
@@ -285,13 +372,13 @@ class extends="testbox.system.BaseSpec" {
 				clock.advance( 1000 );
 				var rootFiber = runtime.runFork( program );
 				try {
-					for ( var step in [ 20, 20, 20 ] ) {
+					for ( var step in [ 20, 20 ] ) {
 						AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
 						clock.advance( step );
 					}
 					var outcome = AsyncTestSupport::awaitTermination( rootFiber );
 					expect( outcome.cause().error() ).toBe( "busy" );
-					expect( starts.toArray() ).toBe( [ 1000, 1020, 1040, 1060 ] );
+					expect( starts.toArray() ).toBe( [ 1000, 1020, 1040 ] );
 					expect( clock.pendingCount() ).toBe( 0 );
 				} finally {
 					rootFiber.requestInterrupt();
