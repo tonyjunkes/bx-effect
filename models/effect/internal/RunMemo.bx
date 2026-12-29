@@ -1,4 +1,5 @@
 import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Scope;
 import bxModules.bxEffect.models.effect.context.Context;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -46,10 +47,11 @@ class {
 	 *
 	 * @runRoot Root Scope identifying the caller's run.
 	 */
-	private Effect function awaitRun( required any runRoot ) {
-		var callerRun = arguments.runRoot;
+	private Effect function awaitRun( required struct runRoot ) {
+		var root = arguments.runRoot;
+		var callerRun = root.scope;
 		return Effect::suspend( () => {
-			var entry = entryFor( callerRun );
+			var entry = entryFor( root );
 			if ( isNull( entry ) ) {
 				// The run no longer admits work, so nothing could own a shared execution.
 				return variables.source;
@@ -57,9 +59,9 @@ class {
 			var election = entry.claimed.get() ? Effect::succeed( null ) : elect( callerRun, entry );
 			return election.flatMap( () => entry.claimed.get()
 				? Effect::fromBoxFuture( () => entry.outcome.then( ( published ) => published ) )
-					.flatMap( ( published ) => published.memoized ? Effect::fromExit( published.exit ) : awaitRun( callerRun ) )
+					.flatMap( ( published ) => published.memoized ? Effect::fromExit( published.exit ) : awaitRun( root ) )
 				// The owner rejected the fork before anyone claimed: retry with a fresh owner.
-				: Effect::sync( () => forget( callerRun, entry ) ).flatMap( () => awaitRun( callerRun ) )
+				: Effect::sync( () => forget( callerRun, entry ) ).flatMap( () => awaitRun( root ) )
 			);
 		} );
 	}
@@ -139,17 +141,17 @@ class {
 	 *
 	 * @runRoot Root Scope identifying the run.
 	 */
-	private any function entryFor( required any runRoot ) {
-		var memoRun = arguments.runRoot;
+	private any function entryFor( required struct runRoot ) {
+		var memoRun = arguments.runRoot.scope;
 		variables.lock.lock();
 		try {
 			var entry = variables.runs.get( memoRun );
 			if ( !isNull( entry ) ) {
 				return entry;
 			}
-			var owner = memoRun === variables.ownerScope.runRoot() && variables.ownerScope.isAdmitting()
+			var owner = memoRun === variables.ownerScope.runRoot().scope && variables.ownerScope.isAdmitting()
 				? variables.ownerScope
-				: memoRun;
+				: new Scope( memoRun, arguments.runRoot.context, arguments.runRoot.layerMemo );
 			if ( !owner.isAdmitting() ) {
 				return null;
 			}

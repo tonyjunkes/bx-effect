@@ -279,6 +279,31 @@ class extends="testbox.system.BaseSpec" {
 				expect( events.toArray() ).toBe( [ "stop:client", "query:client", "close:client", "following" ] );
 			} );
 
+			it( "reports child, local and service cleanup failures once before outer recovery", () => {
+				var tag = ServiceTag::of( "memoFork/ReleaseFailure" );
+				var started = new CountDownLatch( 1 );
+				var live = Layer::effect( tag, Effect::acquireRelease(
+					Effect::succeed( "client" ), () => Effect::fail( "service" )
+				) );
+				var child = Effect::fromBoxFuture( () => {
+					started.countDown();
+					return futureNew();
+				} ).ensuring( Effect::fail( "child" ) );
+				var body = Effect::acquireRelease( Effect::succeed( "query" ), () => Effect::fail( "local" ) )
+					.andThen( child.fork() )
+					.andThen( Effect::sync( () => expect( started.await( 5, TimeUnit::SECONDS ) ).toBeTrue() ) )
+					.andThen( Effect::fail( "body" ) );
+				var recovered = body.provide( live )
+					.catchAll( () => Effect::succeed( "lost cleanup" ) )
+					.catchCause( failureCause => Effect::service( tag ).map( outer => [ outer, failureCause ] ) )
+					.provideService( tag, "outer" );
+
+				var result = Effect::runSync( recovered );
+				expect( result[ 1 ] ).toBe( "outer" );
+				expect( result[ 2 ].failures() ).toBe( [ "body", "child", "local", "service" ] );
+				expect( result[ 2 ].reasons().map( reason => reason.isCleanup() ) ).toBe( [ false, true, true, true ] );
+			} );
+
 			it( "does not reuse a released provide build from a Fiber that outlives the provide", () => {
 				var repository = ServiceTag::of( "memoFork/OutlivedRepository" );
 				var builds = new AtomicInteger( 0 );

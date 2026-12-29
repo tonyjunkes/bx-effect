@@ -2,6 +2,7 @@ import models.effect.Cause@bxeffect;
 import models.effect.Deferred@bxeffect;
 import models.effect.Effect@bxeffect;
 import models.effect.Stream@bxeffect;
+import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import tests.resources.AsyncTestSupport;
 import java.lang.LinkageError;
@@ -204,6 +205,17 @@ class extends="testbox.system.BaseSpec" {
 					) )
 				);
 				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die", "provided" ] );
+			} );
+
+			it( "uses the new run's root bindings when an escaped memo starts inside a temporary Layer", () => {
+				var tag = ServiceTag::of( "cached/Client" );
+				var escaped = Effect::runSync( Effect::service( tag ).cached() );
+				var temporary = Layer::succeed( tag, "temporary" );
+				var program = escaped.provide( temporary ).zip( escaped ).provideService( tag, "outer" );
+
+				expect( Effect::runSync( program ) ).toBe( [ "outer", "outer" ] );
+				var missing = Effect::runSyncExit( escaped.provide( temporary ) );
+				expect( missing.cause().defect().type ).toBe( "bxeffect.context.MissingServiceException" );
 			} );
 
 			it( "interrupts and awaits an in-flight shared run when its owning Scope closes", () => {

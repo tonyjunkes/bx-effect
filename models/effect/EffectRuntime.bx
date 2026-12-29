@@ -832,8 +832,11 @@ class {
 					if ( structKeyExists( current, "ownerScope" ) && structKeyExists( childScope, "internalTarget" ) ) {
 						var target = childScope.internalTarget();
 						childScope = target.scope;
-						childContext = target.context;
-						childLayerMemo = target.layerMemo;
+						// A lightweight Context within the same lifetime remains visible.
+						if ( !( childScope === runtimeScope ) ) {
+							childContext = target.context;
+							childLayerMemo = target.layerMemo;
+						}
 					}
 					var startChild = () => runForkWithContext(
 						childProgram,
@@ -991,7 +994,7 @@ class {
 					// Each provide forks the memo: it reuses enclosing builds, keeps
 					// its own private, and releases them through its own Scope.
 					var provideMemo = current.local ? new LayerMemo() : state.layerMemo.fork();
-					var provideScope = state.scope.openLocalScope();
+					var provideScope = state.scope.openLocalScope( state.context, state.layerMemo );
 					continuations.addLast( {
 						kind : "CloseProvide",
 						provideScope : provideScope,
@@ -1094,7 +1097,7 @@ class {
 		switch ( current.kind ) {
 			case "Scoped":
 				try {
-					var openedScope = state.scope.openLocalScope();
+					var openedScope = state.scope.openLocalScope( state.context, state.layerMemo );
 					continuations.addLast( {
 						kind : "CloseLocalScope",
 						scope : state.scope,

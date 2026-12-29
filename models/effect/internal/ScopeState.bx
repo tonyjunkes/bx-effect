@@ -24,7 +24,7 @@ class {
 	 * @runRoot Internal: root Scope of the run this Scope belongs to; null makes this Scope a run root.
 	 */
 	ScopeState function init( any runRoot = null ) {
-		variables.runRoot = isNull( arguments.runRoot ) ? this : arguments.runRoot;
+		variables.runRoot = arguments.runRoot;
 		return this;
 	}
 
@@ -83,14 +83,19 @@ class {
 	 * Its owning Fiber is already tracked by the enclosing Scope. The interpreter
 	 * closes this local Scope before its owner terminates.
 	 */
-	ScopeState function openLocalScope() {
-		return withChildAdmission( () => new ScopeState( variables.runRoot ) );
+	ScopeState function openLocalScope( required Context bindings, required any layerMemo ) {
+		// Remember this branch's root bindings before crossing the first lifetime
+		// boundary. A cached execution may fall back to this run from any Fiber.
+		var rootTarget = isNull( variables.runRoot )
+			? { scope: this, context: arguments.bindings, layerMemo: arguments.layerMemo }
+			: variables.runRoot;
+		return withChildAdmission( () => new ScopeState( rootTarget ) );
 	}
 
 	/**
-	 * Internal: reads the root Scope of the run this Scope belongs to; per-run state is keyed by it.
+	 * Reads the enclosing root target, or null when this is the root.
 	 */
-	ScopeState function runRoot() {
+	any function runRoot() {
 		return variables.runRoot;
 	}
 

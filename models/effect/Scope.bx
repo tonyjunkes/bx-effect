@@ -27,8 +27,9 @@ class {
 	}
 
 	/** Internal: identifies the run for Stream workers and cached executions. */
-	ScopeState function runRoot() {
-		return variables.owner.runRoot();
+	struct function runRoot() {
+		var root = variables.owner.runRoot();
+		return isNull( root ) ? internalTarget() : root;
 	}
 
 	/** Internal: selects an open owner for a new cached execution. */
