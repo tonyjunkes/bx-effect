@@ -407,10 +407,25 @@ class {
 	 * Runs branches in order by default, or with bounded or unbounded concurrency, and preserves input order; accumulate mode retains all Causes.
 	 * Concurrency 1 runs in the current interpreter without child Fibers; a larger integer or unbounded opts into child Fibers.
 	 *
-	 * @effects Input Effects; array order determines result and accumulated Cause order.
-	 * @options concurrency: positive integer (default 1) or unbounded; mode: failFast (default) or accumulate.
+	 * @effects Array or struct of Effects. Encounter order determines result and accumulated Cause order.
+	 * @options concurrency: positive integer (default 1) or unbounded; mode: failFast (default), accumulate or result.
 	 */
-	static Effect function all( required array effects, struct options = {} ) {
+	static Effect function all( required any effects, struct options = {} ) {
+		if ( isStruct( arguments.effects ) ) {
+			var names = structKeyArray( arguments.effects );
+			var branches = [];
+			for ( var name in names ) {
+				branches.append( arguments.effects[ name ] );
+			}
+			var outputType = arguments.effects.isCaseSensitive() ? "ordered-casesensitive" : "ordered";
+			return Effect::all( branches, arguments.options ).map( ( values ) => {
+				var named = structNew( outputType );
+				for ( var index = 1; index <= names.len(); index++ ) {
+					named[ names[ index ] ] = values[ index ];
+				}
+				return named;
+			} );
+		}
 		var normalizedOptions = normalizeAllOptions( arguments.options );
 		if ( normalizedOptions.concurrency == 1 ) {
 			normalizedOptions.discard = false;
@@ -1161,7 +1176,7 @@ class {
 	/**
 	 * Validates concurrency and mode and fills the all defaults.
 	 *
-	 * @options concurrency: positive integer (default 1) or unbounded; mode: failFast (default) or accumulate.
+	 * @options concurrency: positive integer (default 1) or unbounded; mode: failFast (default), accumulate or result.
 	 */
 	private static struct function normalizeAllOptions( required struct options ) {
 		var normalized = {
@@ -1195,10 +1210,10 @@ class {
 		}
 
 		if ( structKeyExists( arguments.options, "mode" ) ) {
-			if ( !listFindNoCase( "failFast,accumulate", arguments.options.mode ) ) {
+			if ( !listFindNoCase( "failFast,accumulate,result", arguments.options.mode ) ) {
 				throw(
 					type: "bxeffect.InvalidAllModeException",
-					message: "Effect.all() mode must be failFast or accumulate"
+					message: "Effect.all() mode must be failFast, accumulate or result"
 				);
 			}
 			normalized.mode = arguments.options.mode;

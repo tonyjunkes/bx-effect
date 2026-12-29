@@ -18,6 +18,89 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "Effect collections", () => {
 
+			it( "checks for failure before filling the remaining slots during initial admission", () => {
+				var admissions = new AtomicInteger();
+				var secondSlot = new CountDownLatch( 1 );
+				var worker = futureNew();
+				var runtime = new EffectRuntime( {
+					observer: ( eventName, details ) => {
+						if ( eventName == "fiber:started" && admissions.incrementAndGet() == 2 ) {
+							secondSlot.countDown();
+							// Wait for the first virtual thread to finish publishing its failure.
+							worker.get( 3000 ).join( 3000 );
+						}
+					}
+				} );
+				var first = Effect::sync( () => {
+					worker.complete( java.lang.Thread::currentThread() );
+					return secondSlot.await( 3, TimeUnit::SECONDS );
+				} ).flatMap( ( admitted ) => Effect::fail( admitted ? "stop" : "timed out" ) );
+
+				var outcome = runtime.runSyncExit( Effect::all( [
+					first, Effect::succeed( 2 ), Effect::succeed( 3 )
+				], { concurrency: "unbounded" } ) );
+				expect( outcome.cause().error() ).toBe( "stop" );
+				expect( admissions.get() ).toBe( 2 );
+			} );
+
+			it( "keeps mixed Causes and failed cleanup outside per-item Results", () => {
+				for ( var width in [ 1, 2 ] ) {
+					var options = { concurrency: width, mode: "result" };
+					for ( var reason in [ Cause::interrupt( "stopped" ), Cause::die( "bug" ) ] ) {
+						var mixed = Cause::parallel( Cause::fail( "invalid" ), reason );
+						var outcome = Effect::runSyncExit( Effect::all( { row: Effect::failCause( mixed ) }, options ) );
+						expect( outcome.isFailure() ).toBeTrue();
+						expect( outcome.cause() ).toBeSameInstanceAs( mixed );
+					}
+					var failed = Effect::runSyncExit( Effect::forEach( [ 1 ], ( value, index ) =>
+						Effect::fail( "invalid" ).ensuring( Effect::fail( "close" ) ), options
+					) );
+					expect( failed.cause().failures() ).toBe( [ "invalid", "close" ] );
+					expect( failed.cause().right().isCleanup() ).toBeTrue();
+				}
+			} );
+
+			it( "returns ordered per-item Results and selects the first of multiple expected failures", () => {
+				for ( var width in [ 1, 2 ] ) {
+					var options = { concurrency: width, mode: "result" };
+					var outcomes = Effect::runSync( Effect::forEach( [ "a", "b", "c" ], ( value, index ) =>
+						index == 2 ? Effect::fail( value ) : Effect::succeed( value & index ), options
+					) );
+					expect( outcomes[ 1 ].value() ).toBe( "a1" );
+					expect( outcomes[ 2 ].error() ).toBe( "b" );
+					expect( outcomes[ 3 ].value() ).toBe( "c3" );
+
+					var named = Effect::runSync( Effect::all( [
+						missing: Effect::succeed( null ),
+						invalid: Effect::all( [ Effect::fail( "first" ), Effect::fail( "second" ) ], { mode: "accumulate" } )
+					], options ) );
+					expect( named.missing.isSuccess() ).toBeTrue();
+					expect( named.missing.value() ).toBeNull();
+					expect( named.invalid.error() ).toBe( "first" );
+				}
+			} );
+
+			it( "snapshots named all inputs and returns fresh ordered structs on each run", () => {
+				for ( var width in [ 1, 2 ] ) {
+					var calls = new AtomicInteger();
+					var branches = [ zed: Effect::sync( () => calls.incrementAndGet() ), alpha: Effect::succeed( "a" ) ];
+					var program = Effect::all( branches, { concurrency: width } );
+					branches.zed = Effect::fail( "changed" );
+					branches.extra = Effect::succeed( 42 );
+
+					expect( calls.get() ).toBe( 0 );
+					var first = Effect::runSync( program );
+					expect( structKeyArray( first ) ).toBe( [ "zed", "alpha" ] );
+					expect( first.zed ).toBe( 1 );
+					expect( first.alpha ).toBe( "a" );
+					first.alpha = "changed";
+					var second = Effect::runSync( program );
+					expect( second.zed ).toBe( 2 );
+					expect( second.alpha ).toBe( "a" );
+					expect( isStruct( Effect::runSync( Effect::all( {}, { concurrency: width } ) ) ) ).toBeTrue();
+				}
+			} );
+
 			it( "succeeds with an empty collection when all has no branches", () => {
 				expect( Effect::runSync( Effect::all( [] ) ) ).toBe( [] );
 			} );

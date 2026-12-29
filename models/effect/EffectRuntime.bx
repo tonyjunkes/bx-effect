@@ -9,6 +9,7 @@ import bxModules.bxEffect.models.effect.internal.CauseRecovery;
 import bxModules.bxEffect.models.effect.internal.FiberControl;
 import bxModules.bxEffect.models.effect.internal.LayerMemo;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
+import bxModules.bxEffect.models.effect.Result;
 import bxModules.bxEffect.models.effect.Scope;
 
 import java.util.ArrayDeque;
@@ -1625,6 +1626,10 @@ class {
 			} );
 		}
 		return itemProgram.exit().flatMap( ( itemExit ) => {
+			if ( settings.mode == "result" ) {
+				itemExit = collectionResult( itemExit );
+				if ( itemExit.isFailure() ) { return Effect::haltInstruction( itemExit.cause() ); }
+			}
 			if ( itemExit.isFailure() ) {
 				progress.failureCause = isNull( progress.failureCause )
 					? itemExit.cause() : Cause::parallel( progress.failureCause, itemExit.cause() );
@@ -1633,6 +1638,19 @@ class {
 			}
 			return Effect::suspend( () => sequentialForEach( inputs, mapValue, settings, progress, controlToUse ) );
 		} );
+	}
+
+	/**
+	 * Converts successes and purely expected failures to Results. Unlike typed recovery,
+	 * a Result cannot represent an interruption alongside a primary failure.
+	 */
+	private any function collectionResult( required any itemExit ) {
+		if ( arguments.itemExit.isSuccess() ) {
+			return Exit::success( Result::success( arguments.itemExit.value() ) );
+		}
+		if ( arguments.itemExit.cause().isInterrupted() ) { return arguments.itemExit; }
+		var expected = CauseRecovery::recoverableFailure( arguments.itemExit.cause() );
+		return expected.isPresent() ? Exit::success( Result::failure( expected.get().error() ) ) : arguments.itemExit;
 	}
 
 	/**
@@ -1669,29 +1687,31 @@ class {
 		var running = structNew( "ordered" );
 		var exitsByIndex = {};
 
-		while ( nextIndex <= arguments.programs.len() && running.count() < concurrencyLimit ) {
-			var admitted = startQueuedChild(
-				arguments.programs[ nextIndex ],
-				nextIndex,
-				arguments.inheritedContext,
-				arguments.parentScope,
-				arguments.sharedLayerMemo,
-				completions
-			);
-			running[ nextIndex ] = admitted;
-			nextIndex++;
-		}
-
-		while ( running.count() > 0 ) {
+		while ( nextIndex <= arguments.programs.len() || running.count() > 0 ) {
 			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
 				return { isSuccess: false, cause: Cause::interrupt( arguments.controlState.fiberId() ) };
 			}
-			var completedResult = awaitCompletion( completions, arguments.controlState );
-			var completedExit = completedResult.exit;
+			// Drain published failures before admitting more work, including the initial window.
+			var canAdmit = nextIndex <= arguments.programs.len() && running.count() < concurrencyLimit;
+			var completedResult = canAdmit && ( running.isEmpty() || arguments.options.mode == "accumulate" )
+				? null : awaitCompletion( completions, arguments.controlState, !canAdmit );
+			if ( isNull( completedResult ) ) {
+				running[ nextIndex ] = startQueuedChild(
+					arguments.programs[ nextIndex ],
+					nextIndex,
+					arguments.inheritedContext,
+					arguments.parentScope,
+					arguments.sharedLayerMemo,
+					completions
+				);
+				nextIndex++;
+				continue;
+			}
+			var completedExit = arguments.options.mode == "result" ? collectionResult( completedResult.exit ) : completedResult.exit;
 			observeChildCleanup( completedResult.fiber, arguments.controlState );
 			structDelete( running, completedResult.index );
 
-			if ( completedExit.isFailure() && arguments.options.mode == "failFast" ) {
+			if ( completedExit.isFailure() && arguments.options.mode != "accumulate" ) {
 				var failedExit = appendCleanup( completedExit, interruptIndexedFibers(
 					running.valueArray()
 				), arguments.controlState );
@@ -1700,18 +1720,6 @@ class {
 
 			if ( !discardResults || completedExit.isFailure() ) {
 				exitsByIndex[ completedResult.index ] = completedExit;
-			}
-			if ( nextIndex <= arguments.programs.len() ) {
-				var admitted = startQueuedChild(
-					arguments.programs[ nextIndex ],
-					nextIndex,
-					arguments.inheritedContext,
-					arguments.parentScope,
-					arguments.sharedLayerMemo,
-					completions
-				);
-				running[ nextIndex ] = admitted;
-				nextIndex++;
 			}
 		}
 
@@ -1752,13 +1760,13 @@ class {
 	 * Publishes a native future completion and wakes the current collection waiter outside the lock.
 	 *
 	 * @state Queue and wakeup state private to one all operation.
-	 * @result Indexed child outcome supplied by the native BoxFuture callback.
+	 * @notification Indexed child outcome supplied by the native BoxFuture callback.
 	 */
-	private any function publishCompletion( required struct state, required struct result ) {
+	private any function publishCompletion( required struct state, required struct notification ) {
 		var wakeup = null;
 		arguments.state.lock.lock();
 		try {
-			arguments.state.queue.addLast( arguments.result );
+			arguments.state.queue.addLast( arguments.notification );
 			wakeup = arguments.state.signal;
 		} finally {
 			arguments.state.lock.unlock();
@@ -1773,7 +1781,7 @@ class {
 	 * @state Queue and wakeup state private to one all operation.
 	 * @controlState Optional FiberControl tracking cancellation of the native wait.
 	 */
-	private struct function awaitCompletion( required struct state, any controlState = null ) {
+	private any function awaitCompletion( required struct state, any controlState = null, boolean waitForItem = true ) {
 		while ( true ) {
 			var wakeup = null;
 			arguments.state.lock.lock();
@@ -1785,6 +1793,7 @@ class {
 					}
 					return completed;
 				}
+				if ( !arguments.waitForItem ) { return null; }
 				// Installation and the empty check share the producer lock: a
 				// completion cannot be lost between checking and starting the wait.
 				arguments.state.signal = futureNew();
@@ -1948,8 +1957,8 @@ class {
 		var notifications = arguments.completionState;
 		var childIndex = arguments.index;
 		// Native handle() retains throwable identity before asyncAny's diagnostic conversion.
-		admitted.completion.handle( ( result, error ) => {
-			publishCompletion( notifications, isNull( error ) ? result : { index: childIndex, waitError: error } );
+		admitted.completion.handle( ( notification, error ) => {
+			publishCompletion( notifications, isNull( error ) ? notification : { index: childIndex, waitError: error } );
 			return null;
 		} );
 		return admitted;
