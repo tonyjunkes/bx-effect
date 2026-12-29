@@ -33,17 +33,21 @@ report = loadOrders( customerId ).fork().flatMap( worker =>
 | Inside a program | At a blocking boundary |
 | --- | --- |
 | `worker.join()` propagates the child's value or full Cause. | `joinSync()` returns the value or throws `bxeffect.EffectFailureException`. |
-| `worker.await()` succeeds with the terminal Exit for inspection. | `awaitSync()` returns the Exit on public completion. |
+| `worker.await()` succeeds with the terminal Exit for inspection. | `awaitSync()` returns the terminal Exit. |
 | `worker.interrupt()` requests interruption and yields the terminal Exit after cleanup. | `interruptSync()` requests interruption and blocks through cleanup for the Exit. |
 
 The first column returns **lazy Effects**. A standalone `worker.interrupt()`
-starts nothing. Interrupting a waiter does not by itself cancel the child.
+starts nothing. All six operations wait through finalization. Cancelling a
+waiter leaves the child and other waiters alone. If `interrupt()` already
+sent a request, the child's cleanup continues.
 
 At a boundary, `Effect::runFork( program )` starts a Fiber immediately.
 `id()` and `isDone()` inspect it. `poll()` returns a native Attempt of an Exit.
-`requestInterrupt()` signals cancellation without waiting. After a request,
-public completion may show interruption before finalizers finish. Use
-`awaitTermination()` to block until they finish without sending another request.
+`requestInterrupt()` signals cancellation without waiting. During cleanup
+`isDone()` may already be true and `poll()` may report interruption. Once
+the Fiber terminates, `poll()` returns its actual Exit, including any cleanup
+failures. A late request cannot change a completed success. Use `awaitSync()`
+for that final outcome or `awaitTermination()` to wait and keep the handle.
 
 ## Async execution model
 

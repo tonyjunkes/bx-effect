@@ -249,7 +249,8 @@ class {
 				state.interruptionObserved = true;
 				if ( current.kind != "Halt" || !current.cause.isInterrupted() ) {
 					var interruption = Cause::interrupt( arguments.controlState.fiberId() );
-					// A release or collection can finish with marked failures while cancellation is pending.
+					// A release, join or collection may already have claimed cleanup.
+					// Deliver interruption without dropping those failures or replaying them at Scope close.
 					current = haltInstruction( current.kind == "Halt" && current.cause.hasCleanup()
 						? Cause::sequential( interruption, current.cause )
 						: interruption );

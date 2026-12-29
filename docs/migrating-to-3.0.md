@@ -10,7 +10,7 @@ now constructs an Effect. Discarding it does nothing.
 
 | Previous use | 3.0 |
 | --- | --- |
-| Block for a value or Exit | Use `joinSync()` or `awaitSync()` at the boundary. Inside a program, compose `join()` or `await()` with `flatMap`. |
+| Block for a value or Exit | Use `joinSync()` or `awaitSync()` at the boundary. Both wait through cleanup even after cancellation. Inside a program, compose `join()` or `await()` with `flatMap`. |
 | Signal cancellation immediately | Use `requestInterrupt()`. To wait through cleanup, compose `interrupt()` or call `interruptSync()`. `awaitTermination()` still waits without requesting cancellation. |
 | `program.forkDetach()` | Start an application worker with `runtime.runFork( program )` on a ManagedRuntime. Closing rejects work with `ManagedRuntimeClosed`. Within a run use `fork()` or `forkIn( outerScope )`. |
 | `Effect::race( programs )` or `Effect::raceFirst( programs )` | Use `raceAll( programs )` for first success or `raceAllFirst( programs )` for first completion. The two-input forms are `race( a, b )` and `raceFirst( a, b )`. |

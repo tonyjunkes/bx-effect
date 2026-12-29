@@ -167,8 +167,9 @@ batch = Effect::forEach(
   or `worker.interrupt()` to request cancellation and await finalization.
   Discarding any of these Effects does nothing. Blocking calls are `joinSync()`,
   `awaitSync()` and `interruptSync()`. `poll()` and `isDone()` inspect immediately.
-  `requestInterrupt()` signals now. Public completion can precede cleanup.
-  `awaitTermination()` blocks through cleanup.
+  `requestInterrupt()` signals now. Inspection can show interruption during
+  cleanup. All six waits include cleanup. `awaitTermination()` waits and
+  returns the handle.
 - `cached()` produces an Effect sharing one execution and replaying its Exit
   per run. Cancelling one waiter leaves the others alone. An owner-interrupted
   execution can retry. Use BoxCache for keyed caching or expiry across runs.
