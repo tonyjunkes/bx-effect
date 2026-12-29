@@ -1689,7 +1689,7 @@ class {
 			var completedResult = canAdmit && ( running.isEmpty() || arguments.options.mode == "accumulate" )
 				? null : awaitCompletion( completions, arguments.controlState, !canAdmit );
 			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				var cancelled = cancelCollection( running, earlierCleanup, arguments.controlState );
+				var cancelled = finishCollection( running, earlierCleanup, arguments.controlState );
 				return { isSuccess: false, cause: cancelled.cause() };
 			}
 			if ( isNull( completedResult ) ) {
@@ -1709,7 +1709,7 @@ class {
 			structDelete( running, completedResult.index );
 
 			if ( completedExit.isFailure() && arguments.options.mode != "accumulate" ) {
-				var failedExit = appendCleanup( completedExit, interruptFibers( running.valueArray() ), arguments.controlState );
+				var failedExit = finishCollection( running, null, arguments.controlState, completedExit );
 				return { isSuccess: false, cause: failedExit.cause() };
 			}
 
@@ -1883,7 +1883,7 @@ class {
 		var running = structNew( "ordered" );
 		for ( var index = 1; index <= arguments.programs.len(); index++ ) {
 			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				return cancelCollection( running, null, arguments.controlState );
+				return finishCollection( running, null, arguments.controlState );
 			}
 			running[ index ] = startQueuedChild(
 				arguments.programs[ index ], index, arguments.inheritedContext,
@@ -1896,15 +1896,12 @@ class {
 		while ( running.count() > 0 ) {
 			var completed = awaitCompletion( completions, arguments.controlState );
 			if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-				return cancelCollection( running, earlierCleanup, arguments.controlState );
+				return finishCollection( running, earlierCleanup, arguments.controlState );
 			}
 			structDelete( running, completed.index );
 			var observedCleanup = observeChildCleanup( completed.fiber, arguments.controlState );
 			if ( !arguments.firstSuccess || completed.exit.isSuccess() ) {
-				return appendCleanup(
-					appendCleanup( completed.exit, earlierCleanup, arguments.controlState ),
-					interruptFibers( running.valueArray() ), arguments.controlState
-				);
+				return finishCollection( running, earlierCleanup, arguments.controlState, completed.exit );
 			}
 			if ( !isNull( observedCleanup ) ) {
 				earlierCleanup = isNull( earlierCleanup ) ? observedCleanup : Cause::sequential( earlierCleanup, observedCleanup );
@@ -1954,15 +1951,23 @@ class {
 	}
 
 	/**
-	 * Cancels admitted work even when the enclosing Scope outlives this operation.
-	 * Include cleanup already claimed from earlier completed children.
+	 * Stops remaining work even when the enclosing Scope outlives this operation.
+	 * Preserve claimed cleanup if the parent is interrupted while awaiting losers.
+	 *
+	 * @winner Selected Exit, absent when the parent cancelled the operation.
 	 */
-	private any function cancelCollection( required struct running, any earlierCleanup, required FiberControl controlState ) {
-		var interrupted = Exit::failure( Cause::interrupt( arguments.controlState.fiberId() ) );
-		return appendCleanup(
-			appendCleanup( interrupted, arguments.earlierCleanup, arguments.controlState ),
-			interruptFibers( arguments.running.valueArray() ), arguments.controlState
-		);
+	private any function finishCollection( required struct running, any earlierCleanup, any controlState, any winner = null ) {
+		var remainingCleanup = interruptFibers( arguments.running.valueArray() );
+		var outcome = isNull( arguments.winner )
+			? Exit::failure( Cause::interrupt( arguments.controlState.fiberId() ) )
+			: arguments.winner;
+		outcome = appendCleanup( outcome, arguments.earlierCleanup, arguments.controlState );
+		outcome = appendCleanup( outcome, remainingCleanup, arguments.controlState );
+		if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted()
+			&& outcome.isFailure() && !outcome.cause().isInterrupted() && outcome.cause().hasCleanup() ) {
+			return Exit::failure( Cause::sequential( Cause::interrupt( arguments.controlState.fiberId() ), outcome.cause() ) );
+		}
+		return outcome;
 	}
 
 	/**

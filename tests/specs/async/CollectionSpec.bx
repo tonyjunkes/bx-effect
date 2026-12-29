@@ -18,6 +18,29 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "Effect collections", () => {
 
+			it( "retains a failed release when cancellation arrives while awaiting a race loser", () => {
+				var started = new CountDownLatch( 1 );
+				var closing = new CountDownLatch( 1 );
+				var resume = new CountDownLatch( 1 );
+				var loser = Effect::sync( () => started.countDown() ).flatMap( () => Effect::sleep( 10000 ) )
+					.ensuring( Effect::sync( () => {
+						closing.countDown();
+						return resume.await( 5, TimeUnit::SECONDS );
+					} ).flatMap( ( resumed ) => Effect::fail( resumed ? "release" : "timed out" ) ) );
+				var winner = Effect::sync( () => started.await( 3, TimeUnit::SECONDS ) );
+				var parent = Effect::runFork( Effect::race( loser, winner ) );
+				try {
+					expect( closing.await( 3, TimeUnit::SECONDS ) ).toBeTrue();
+				} finally {
+					parent.interrupt();
+					resume.countDown();
+					var outcome = AsyncTestSupport::awaitTermination( parent );
+				}
+				expect( outcome.cause().isInterrupted() ).toBeTrue();
+				expect( outcome.cause().failures() ).toBe( [ "release" ] );
+				expect( outcome.cause().hasCleanup() ).toBeTrue();
+			} );
+
 			it( "keeps distinct case-sensitive names and uses their encounter order for accumulated Causes", () => {
 				var branches = structNew( "ordered-casesensitive" );
 				branches[ "row" ] = Effect::succeed( 1 );
