@@ -512,6 +512,9 @@ class {
 
 	/**
 	 * Races two Effects for the first success and awaits loser cleanup.
+	 *
+	 * @a First contender.
+	 * @b Second contender.
 	 */
 	static Effect function race( required Effect a, required Effect b ) {
 		return Effect::raceAll( [ arguments.a, arguments.b ] );
@@ -520,6 +523,8 @@ class {
 	/**
 	 * Races a nonempty array for the first success, awaiting all loser cleanup.
 	 * If nobody succeeds, combines every Cause in input order.
+	 *
+	 * @effects Nonempty array of competing Effects in input order.
 	 */
 	static Effect function raceAll( required array effects ) {
 		if ( arguments.effects.len() == 0 ) {
@@ -533,6 +538,9 @@ class {
 
 	/**
 	 * Races two Effects for the first completion, success or failure, and awaits loser cleanup.
+	 *
+	 * @a First contender.
+	 * @b Second contender.
 	 */
 	static Effect function raceFirst( required Effect a, required Effect b ) {
 		return Effect::raceAllFirst( [ arguments.a, arguments.b ] );
@@ -540,6 +548,8 @@ class {
 
 	/**
 	 * Races a nonempty array for the first completion and awaits all loser cleanup.
+	 *
+	 * @effects Nonempty array of competing Effects in input order.
 	 */
 	static Effect function raceAllFirst( required array effects ) {
 		if ( arguments.effects.len() == 0 ) {

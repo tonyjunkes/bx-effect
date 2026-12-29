@@ -50,6 +50,79 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+			it( "awaits admitted siblings before propagating a fatal native rejection", () => {
+				var entered = new CountDownLatch( 1 );
+				var released = new AtomicBoolean( false );
+				var pending = Effect::sync( () => entered.countDown() ).andThen( Effect::sleep( 10000 ) )
+					.ensuring( Effect::sync( () => released.set( true ) ) );
+				var fatal = Effect::sync( () => {
+					entered.await( 5, TimeUnit::SECONDS );
+					throw( object: new LinkageError( "native rejection" ) );
+				} );
+				var worker = Effect::runFork( Effect::raceAll( [ pending, fatal ] ) );
+				var rejected = null;
+				try {
+					worker.completionFuture().get( 5000 );
+				} catch ( any error ) {
+					rejected = error;
+				}
+				expect( ThrowablePolicy::isFatal( rejected ) ).toBeTrue();
+				expect( released.get() ).toBeTrue();
+			} );
+
+			it( "keeps one marked release after interrupting successful use during cleanup", () => {
+				for ( var compose in [
+					step => step,
+					step => Effect::all( [ step ], { mode: "result" } ),
+					step => Effect::all( [ step ], { mode: "accumulate" } )
+				] ) {
+					var entered = new CountDownLatch( 1 );
+					var resume = new CountDownLatch( 1 );
+					var step = Effect::acquireUseRelease(
+						Effect::succeed( "db" ), resource => Effect::succeed( true ),
+						resource => Effect::sync( () => {
+							entered.countDown();
+							return resume.await( 5, TimeUnit::SECONDS );
+						} ).flatMap( resumed => Effect::fail( resumed ? "release" : "timeout" ) )
+					);
+					var worker = Effect::runFork( compose( step ).catchAll( ignored => Effect::succeed( "recovered" ) ) );
+					try {
+						expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
+					} finally {
+						worker.requestInterrupt();
+						resume.countDown();
+					}
+					var outcome = AsyncTestSupport::awaitTermination( worker );
+					expect( outcome.cause().left().kind() ).toBe( "Interrupt" );
+					expect( outcome.cause().right().isCleanup() ).toBeTrue();
+					expect( outcome.cause().failures() ).toBe( [ "release" ] );
+				}
+			} );
+
+			it( "keeps a loser's failed release when a winner interrupts it during cleanup", () => {
+				for ( var mode in [ "race", "raceFirst", "failFast" ] ) {
+					var ready = new CountDownLatch( 2 );
+					var cancelled = new CountDownLatch( 1 );
+					// The last sibling's cancellation proves the first loser has been interrupted.
+					var witness = Effect::sync( () => ready.countDown() ).andThen( Effect::sleep( 10000 ) )
+						.ensuring( Effect::sync( () => cancelled.countDown() ) );
+					var loser = Effect::succeed( true ).ensuring( Effect::sync( () => {
+						ready.countDown();
+						return cancelled.await( 5, TimeUnit::SECONDS );
+					} ).flatMap( stopped => Effect::fail( stopped ? "release" : "timeout" ) ) );
+					var winner = Effect::sync( () => ready.await( 5, TimeUnit::SECONDS ) )
+						.andThen( mode == "failFast" ? Effect::fail( "primary" ) : Effect::succeed( 1 ) );
+					var branches = [ loser, winner, witness ];
+					var program = mode == "race" ? Effect::raceAll( branches )
+						: mode == "raceFirst" ? Effect::raceAllFirst( branches )
+						: Effect::all( branches, { concurrency: 3 } );
+					var outcome = Effect::runSyncExit( program.catchAll( ignored => Effect::succeed( "recovered" ) ) );
+					expect( outcome.cause().failures() ).toBe( mode == "failFast" ? [ "primary", "release" ] : [ "release" ] );
+					expect( outcome.cause().isInterrupted() ).toBeFalse();
+					expect( outcome.cause().hasCleanup() ).toBeTrue();
+				}
+			} );
+
 			it( "retains a failed release when cancellation arrives while awaiting a race loser", () => {
 				var started = new CountDownLatch( 1 );
 				var closing = new CountDownLatch( 1 );

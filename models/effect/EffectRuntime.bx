@@ -229,6 +229,8 @@ class {
 			context : arguments.initialContext,
 			scope : ownsScope ? new Scope() : arguments.sharedScope,
 			layerMemo : isNull( arguments.sharedLayerMemo ) ? new LayerMemo() : arguments.sharedLayerMemo,
+			continuations : continuations,
+			controlState : arguments.controlState,
 			interruptionObserved : false
 		};
 
@@ -279,7 +281,7 @@ class {
 						current = interruptionOrDefectInstruction( error, arguments.controlState );
 						break;
 					}
-					current = resumeSuccess( current, successFrame, state, continuations, arguments.controlState );
+					current = resumeSuccess( current, successFrame, state );
 					break;
 
 				case "Fail":
@@ -305,7 +307,7 @@ class {
 					break;
 
 				case "Halt":
-					var unwound = unwindFailure( current, state, continuations, arguments.controlState );
+					var unwound = unwindFailure( current, state );
 					current = unwound.current;
 					if ( !unwound.recovered ) {
 						return finishExit( Exit::failure( current.cause ), state.scope, ownsScope, arguments.controlState );
@@ -340,7 +342,7 @@ class {
 				case "All":
 				case "Race":
 				case "FirstSuccess":
-					current = executeConcurrent( current, state, continuations, arguments.controlState );
+					current = executeConcurrent( current, state );
 					break;
 
 				case "AccessService":
@@ -350,7 +352,7 @@ class {
 				case "BuildLayer":
 				case "AwaitLayerBuild":
 				case "UseLayerMemo":
-					current = executeProvision( current, state, continuations, arguments.controlState );
+					current = executeProvision( current, state );
 					break;
 
 				case "Scoped":
@@ -358,7 +360,7 @@ class {
 				case "AcquireRelease":
 				case "AcquireUseRelease":
 				case "Ensuring":
-					current = executeResource( current, state, continuations, arguments.controlState );
+					current = executeResource( current, state );
 					break;
 
 				case "Retry":
@@ -376,20 +378,32 @@ class {
 					break;
 
 				default:
-					try {
-						throw(
-							type: "bxeffect.UnknownInstructionException",
-							message: "Unknown Effect instruction [#current.kind#]"
-						);
-					} catch ( any error ) {
-						current = interruptionOrDefectInstruction( error, arguments.controlState );
-					}
+					current = unknownInstruction( current );
 			}
 		}
 	}
 
 	/**
+	 * Rejects an unhandled node so a missing dispatch case cannot repeat forever.
+	 *
+	 * @current Instruction that reached an unexpected dispatch path.
+	 */
+	private struct function unknownInstruction( required struct current ) {
+		try {
+			throw(
+				type: "bxeffect.UnknownInstructionException",
+				message: "Unknown Effect instruction [#current.kind#]"
+			);
+		} catch ( any error ) {
+			return defectInstruction( error );
+		}
+	}
+
+	/**
 	 * Invokes a deferred callback and classifies a thrown value before resuming the loop.
+	 *
+	 * @current Deferred callback and optional error mapper.
+	 * @controlState Optional Fiber control for cancellation.
 	 */
 	private struct function invokeThunk( required struct current, any controlState = null ) {
 		try {
@@ -411,13 +425,15 @@ class {
 
 	/**
 	 * Resumes a successful resource or provisioning frame and restores the enclosing bindings.
+	 *
+	 * @current Successful instruction carrying the completed value.
+	 * @successFrame Continuation removed from the stack for this success.
+	 * @state Interpreter bindings, pending continuations and Fiber cancellation state.
 	 */
 	private struct function resumeSuccess(
 		required struct current,
 		required struct successFrame,
-		required struct state,
-		required any continuations,
-		any controlState = null
+		required struct state
 	) {
 		if ( successFrame.kind == "RestoreContext" ) {
 			state.context = successFrame.context;
@@ -428,26 +444,20 @@ class {
 			return current;
 		}
 		if ( successFrame.kind == "CloseProvide" ) {
-			var provideExit = closeProvide( Exit::success( current.value ), successFrame, arguments.controlState, state.interruptionObserved );
+			var provideExit = closeProvide( Exit::success( current.value ), successFrame, state.controlState, state.interruptionObserved );
 			state.scope = successFrame.scope;
 			state.layerMemo = successFrame.layerMemo;
 			state.context = successFrame.context;
-			current = provideExit.isSuccess()
-				? { kind: "Succeed", value: provideExit.value() }
-				: haltInstruction( provideExit.cause() );
-			return current;
+			return exitInstruction( provideExit );
 		}
 		if ( successFrame.kind == "CloseLocalScope" ) {
-			var localExit = closeLocalScope( Exit::success( current.value ), state.scope, arguments.controlState, state.interruptionObserved );
+			var localExit = closeLocalScope( Exit::success( current.value ), state.scope, state.controlState, state.interruptionObserved );
 			state.scope = successFrame.scope;
 			state.layerMemo = successFrame.layerMemo;
-			current = localExit.isSuccess()
-				? { kind: "Succeed", value: localExit.value() }
-				: haltInstruction( localExit.cause() );
-			return current;
+			return exitInstruction( localExit );
 		}
 		if ( successFrame.kind == "RegisterUseFinalizer" ) {
-			continuations.addLast( {
+			state.continuations.addLast( {
 				kind : "Ensuring",
 				handler : resourceReleaseHandler( successFrame.release, current.value )
 			} );
@@ -469,7 +479,7 @@ class {
 					Exit::failure( registrationCause ), state.context
 				);
 				current = haltInstruction( releaseExit.isFailure()
-					? Cause::sequential( registrationCause, retainCleanup( releaseExit.cause(), arguments.controlState ) )
+					? Cause::sequential( registrationCause, retainCleanup( releaseExit.cause(), state.controlState ) )
 					: registrationCause );
 			}
 			return current;
@@ -492,7 +502,7 @@ class {
 					layerOutputs
 				);
 			} catch ( any error ) {
-				current = interruptionOrDefectInstruction( error, arguments.controlState );
+				current = interruptionOrDefectInstruction( error, state.controlState );
 				state.layerMemo.completeFailure(
 					successFrame.layerId, successFrame.outcomeFuture, current.cause
 				);
@@ -506,20 +516,31 @@ class {
 				state.context
 			);
 			if ( finalizerExit.isFailure() ) {
-				current = haltInstruction( retainCleanup( finalizerExit.cause(), arguments.controlState ) );
+				current = haltInstruction( retainCleanup( finalizerExit.cause(), state.controlState ) );
 			}
 			return current;
 		}
-		return resumeSchedule( current, successFrame, continuations, arguments.controlState );
+		return resumeSchedule( current, successFrame, state.continuations, state.controlState );
 	}
 
-	/** Budgeted decisions carry a millisecond delay after all modifiers have run. */
+	/**
+	 * Checks the final delay against the remaining elapsed budget.
+	 *
+	 * @decision Schedule decision after all delay modifiers.
+	 */
 	private boolean function canSchedule( required struct decision ) {
 		return decision.continue && ( isNull( decision.deadline )
 			|| variables.clock.now() + decision.delay < decision.deadline );
 	}
 
-	/** Keep the completed attempt only when a late wake can still rule out the next start. */
+	/**
+	 * Keeps the completed attempt only when a late wake can still rule out the next start.
+	 *
+	 * @frame Retry or repeat frame to resume.
+	 * @current Completed attempt to restore if the budget expires.
+	 * @decision Schedule decision with the final delay.
+	 * @continuations Pending frames with the next frame at the tail.
+	 */
 	private struct function scheduleWait(
 		required struct frame,
 		required struct current,
@@ -539,6 +560,11 @@ class {
 
 	/**
 	 * Advances repeat decisions and resumes the scheduled Effect after a delay.
+	 *
+	 * @current Successful instruction carrying the completed value.
+	 * @successFrame Continuation removed from the stack for this success.
+	 * @continuations Pending frames with the next frame at the tail.
+	 * @controlState Optional Fiber control for cancellation.
 	 */
 	private struct function resumeSchedule(
 		required struct current,
@@ -584,18 +610,19 @@ class {
 
 	/**
 	 * Unwinds until a handler resumes interpretation or all cleanup has completed.
+	 *
+	 * @current Halt instruction carrying the complete Cause.
+	 * @state Interpreter bindings, pending continuations and Fiber cancellation state.
 	 */
 	private struct function unwindFailure(
 		required struct current,
-		required struct state,
-		required any continuations,
-		any controlState = null
+		required struct state
 	) {
 		var recovered = false;
 		// Unwind success-only frames, but still restore bindings and run
 		// finalizers before reaching an enclosing recovery continuation.
-		while ( !continuations.isEmpty() ) {
-			var failureFrame = continuations.removeLast();
+		while ( !state.continuations.isEmpty() ) {
+			var failureFrame = state.continuations.removeLast();
 			if ( failureFrame.kind == "CompleteLayerBuild" ) {
 				state.layerMemo.completeFailure(
 					failureFrame.layerId,
@@ -613,28 +640,28 @@ class {
 				continue;
 			}
 			if ( failureFrame.kind == "CloseProvide" ) {
-				var failedProvideExit = closeProvide( Exit::failure( current.cause ), failureFrame, arguments.controlState, state.interruptionObserved );
+				var failedProvideExit = closeProvide( Exit::failure( current.cause ), failureFrame, state.controlState, state.interruptionObserved );
 				state.scope = failureFrame.scope;
 				state.layerMemo = failureFrame.layerMemo;
 				state.context = failureFrame.context;
 				current = haltInstruction( failedProvideExit.cause() );
 				// As for local Scopes, acknowledge interruption delivered by closure.
-				if ( !state.interruptionObserved && !isNull( arguments.controlState )
-					&& arguments.controlState.isInterrupted() && current.cause.isInterrupted() ) {
+				if ( !state.interruptionObserved && !isNull( state.controlState )
+					&& state.controlState.isInterrupted() && current.cause.isInterrupted() ) {
 					state.interruptionObserved = true;
 				}
 				continue;
 			}
 			if ( failureFrame.kind == "CloseLocalScope" ) {
-				var failedLocalExit = closeLocalScope( Exit::failure( current.cause ), state.scope, arguments.controlState, state.interruptionObserved );
+				var failedLocalExit = closeLocalScope( Exit::failure( current.cause ), state.scope, state.controlState, state.interruptionObserved );
 				state.scope = failureFrame.scope;
 				state.layerMemo = failureFrame.layerMemo;
 				current = haltInstruction( failedLocalExit.cause() );
 				// Closure can deliver a pending request while this unwind is
 				// already in progress. Acknowledge it before outer recovery,
 				// which must not receive the same interruption a second time.
-				if ( !state.interruptionObserved && !isNull( arguments.controlState )
-					&& arguments.controlState.isInterrupted() && current.cause.isInterrupted() ) {
+				if ( !state.interruptionObserved && !isNull( state.controlState )
+					&& state.controlState.isInterrupted() && current.cause.isInterrupted() ) {
 					state.interruptionObserved = true;
 				}
 				continue;
@@ -647,7 +674,7 @@ class {
 				);
 				if ( cleanupExit.isFailure() ) {
 					current = haltInstruction(
-						Cause::sequential( current.cause, retainCleanup( cleanupExit.cause(), arguments.controlState ) )
+						Cause::sequential( current.cause, retainCleanup( cleanupExit.cause(), state.controlState ) )
 					);
 				}
 				continue;
@@ -657,7 +684,7 @@ class {
 				if ( !retryable.isPresent() ) {
 					continue;
 				}
-				if ( consumesOwnInterruption( current.cause, arguments.controlState ) ) {
+				if ( consumesOwnInterruption( current.cause, state.controlState ) ) {
 					state.interruptionObserved = false;
 				}
 				// Retry consumes other primary failures and interruptions like any
@@ -679,19 +706,19 @@ class {
 							delay : retryDecision.delay,
 							unit : retryDecision.unit
 						} );
-						current = scheduleWait( failureFrame, current, retryDecision, continuations );
+						current = scheduleWait( failureFrame, current, retryDecision, state.continuations );
 						recovered = true;
 						break;
 					}
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					current = interruptionOrDefectInstruction( error, state.controlState );
 					recovered = true;
 					break;
 				}
 				continue;
 			}
 			if ( failureFrame.kind == "FoldCause" ) {
-				if ( failureFrame.typedRecovery && consumesOwnInterruption( current.cause, arguments.controlState ) ) {
+				if ( failureFrame.typedRecovery && consumesOwnInterruption( current.cause, state.controlState ) ) {
 					// Typed recovery consumes interruption leaves only as Cause data.
 					// The running Fiber's request takes effect again at the next check.
 					state.interruptionObserved = false;
@@ -699,7 +726,7 @@ class {
 				try {
 					current = failureFrame.onFailure( current.cause ).instructionNode();
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					current = interruptionOrDefectInstruction( error, state.controlState );
 				}
 				recovered = true;
 				break;
@@ -710,6 +737,9 @@ class {
 
 	/**
 	 * Registers the worker only around known interruptible native operations.
+	 *
+	 * @current Semaphore, Queue or PubSub instruction.
+	 * @controlState Optional Fiber control for cancellation.
 	 */
 	private struct function executeBlockingWait( required struct current, any controlState = null ) {
 		var worker = registerBlockingThread( arguments.controlState );
@@ -806,6 +836,9 @@ class {
 									kind : "Succeed",
 									value : subscriptionOutcome.value
 								};
+
+				default:
+					return unknownInstruction( current );
 			}
 		} catch ( any error ) {
 			return interruptionOrDefectInstruction( error, arguments.controlState );
@@ -816,12 +849,13 @@ class {
 
 	/**
 	 * Starts child work with snapshots of the current bindings and coordinates its outcome.
+	 *
+	 * @current Instruction selected by the main dispatch loop.
+	 * @state Interpreter bindings, pending continuations and Fiber cancellation state.
 	 */
 	private struct function executeConcurrent(
 		required struct current,
-		required struct state,
-		required any continuations,
-		any controlState = null
+		required struct state
 	) {
 		var runtimeScope = state.scope;
 		var runtimeContext = state.context;
@@ -834,7 +868,7 @@ class {
 					var childContext = runtimeContext;
 					var childScope = structKeyExists( current, "ownerScope" ) ? current.ownerScope : runtimeScope;
 					var childLayerMemo = interruptWhenClosed
-						? ownerLayerMemo( childScope, runtimeScope, runtimeLayerMemo, continuations )
+						? ownerLayerMemo( childScope, runtimeScope, runtimeLayerMemo, state.continuations )
 						: runtimeLayerMemo;
 					var startChild = () => runForkWithContext(
 						childProgram,
@@ -853,9 +887,9 @@ class {
 					};
 				} catch ( any error ) {
 					current = interruptWhenClosed && isScopeClosedError( error )
-						&& ( isNull( arguments.controlState ) || !arguments.controlState.isInterrupted() )
+						&& ( isNull( state.controlState ) || !state.controlState.isInterrupted() )
 						? { kind: "Succeed", value: interruptedFiber() }
-						: interruptionOrDefectInstruction( error, arguments.controlState );
+						: interruptionOrDefectInstruction( error, state.controlState );
 				}
 				break;
 
@@ -873,21 +907,18 @@ class {
 					}
 					current = { kind: "Succeed", value: null };
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					current = interruptionOrDefectInstruction( error, state.controlState );
 				}
 				break;
 
 			case "AdoptFiberExit":
-				observeChildCleanup( current.fiber, arguments.controlState );
-				current = current.outcome.isSuccess()
-					? { kind: "Succeed", value: current.outcome.value() }
-					: haltInstruction( current.outcome.cause() );
-				break;
+				observeChildCleanup( current.fiber, state.controlState );
+				return exitInstruction( current.outcome );
 
 			case "ForEach":
 				current = sequentialForEach(
 					current.values, current.mapper, current.options,
-					{ index: 1, values: [], failureCause: null }, arguments.controlState
+					{ index: 1, values: [], failureCause: null }, state.controlState
 				).instructionNode();
 				break;
 
@@ -897,24 +928,28 @@ class {
 				var collection = completionQueue();
 				try {
 					return current.kind == "All"
-						? awaitAll( current, state, collection, arguments.controlState )
-						: awaitRace( current, state, collection, arguments.controlState );
+						? awaitAll( current, state, collection, state.controlState )
+						: awaitRace( current, state, collection, state.controlState );
 				} catch ( any error ) {
 					// Admission and native completion can both throw after earlier children started.
-					return finishCollection( collection, arguments.controlState, null, error );
+					return finishCollection( collection, state.controlState, null, error );
 				}
+
+			default:
+				return unknownInstruction( current );
 		}
 		return current;
 	}
 
 	/**
 	 * Resolves services and enters Context and Layer bindings for this interpreter.
+	 *
+	 * @current Instruction selected by the main dispatch loop.
+	 * @state Interpreter bindings, pending continuations and Fiber cancellation state.
 	 */
 	private struct function executeProvision(
 		required struct current,
-		required struct state,
-		required any continuations,
-		any controlState = null
+		required struct state
 	) {
 		switch ( current.kind ) {
 			case "AccessService":
@@ -924,7 +959,7 @@ class {
 						value : state.context.get( current.tag )
 					};
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					current = interruptionOrDefectInstruction( error, state.controlState );
 				}
 				break;
 
@@ -935,12 +970,12 @@ class {
 						value : state.context.has( current.tag ) ? attempt( state.context.get( current.tag ) ) : attempt()
 					};
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					current = interruptionOrDefectInstruction( error, state.controlState );
 				}
 				break;
 
 			case "ProvideContext":
-				continuations.addLast( {
+				state.continuations.addLast( {
 					kind : "RestoreContext",
 					context : state.context
 				} );
@@ -954,7 +989,7 @@ class {
 					// its own private, and releases them through its own Scope.
 					var provideMemo = current.local ? new LayerMemo() : state.layerMemo.fork();
 					var provideScope = state.scope.openLocalScope();
-					continuations.addLast( {
+					state.continuations.addLast( {
 						kind : "CloseProvide",
 						provideScope : provideScope,
 						provideMemo : provideMemo,
@@ -962,7 +997,7 @@ class {
 						layerMemo : state.layerMemo,
 						context : state.context
 					} );
-					continuations.addLast( {
+					state.continuations.addLast( {
 						kind : "ProvideLayer",
 						effect : current.effect,
 						scope : state.scope
@@ -974,7 +1009,7 @@ class {
 						Context::empty()
 					).instructionNode();
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					current = interruptionOrDefectInstruction( error, state.controlState );
 				}
 				break;
 
@@ -982,7 +1017,7 @@ class {
 				try {
 					if ( current.layer.isFresh() ) {
 						// A fresh Layer bypasses every enclosing build, including its own.
-						continuations.addLast( {
+						state.continuations.addLast( {
 							kind : "RestoreMemo",
 							layerMemo : state.layerMemo
 						} );
@@ -993,7 +1028,7 @@ class {
 					var layerIdentity = current.layer.identity();
 					var layerBuild = state.layerMemo.begin( layerIdentity );
 					if ( layerBuild.owner ) {
-						continuations.addLast( {
+						state.continuations.addLast( {
 							kind : "CompleteLayerBuild",
 							layerId : layerIdentity,
 							baseContext : current.baseContext,
@@ -1008,7 +1043,7 @@ class {
 						};
 					}
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					current = interruptionOrDefectInstruction( error, state.controlState );
 				}
 				break;
 
@@ -1017,48 +1052,52 @@ class {
 				try {
 					waiterFuture = current.outcomeFuture.then( ( outcome ) => outcome );
 					// Cancel this dependent waiter, never the shared build future.
-					if ( !isNull( arguments.controlState ) ) {
-						arguments.controlState.setActiveFuture( waiterFuture );
+					if ( !isNull( state.controlState ) ) {
+						state.controlState.setActiveFuture( waiterFuture );
 					}
 					var layerOutcome = waiterFuture.get();
 					current = layerOutcome.isSuccess()
 						? { kind: "Succeed", value: current.baseContext.merge( layerOutcome.value() ) }
 						: haltInstruction( layerOutcome.cause() );
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					current = interruptionOrDefectInstruction( error, state.controlState );
 				} finally {
-					if ( !isNull( waiterFuture ) && !isNull( arguments.controlState ) ) {
-						arguments.controlState.clearActiveFuture( waiterFuture );
+					if ( !isNull( waiterFuture ) && !isNull( state.controlState ) ) {
+						state.controlState.clearActiveFuture( waiterFuture );
 					}
 				}
 				break;
 
 			case "UseLayerMemo":
-				continuations.addLast( {
+				state.continuations.addLast( {
 					kind : "RestoreMemo",
 					layerMemo : state.layerMemo
 				} );
 				state.layerMemo = current.layerMemo;
 				current = current.effect.instructionNode();
 				break;
+
+			default:
+				return unknownInstruction( current );
 		}
 		return current;
 	}
 
 	/**
 	 * Opens a local lifetime or arranges for cleanup after acquisition or use.
+	 *
+	 * @current Instruction selected by the main dispatch loop.
+	 * @state Interpreter bindings, pending continuations and Fiber cancellation state.
 	 */
 	private struct function executeResource(
 		required struct current,
-		required struct state,
-		required any continuations,
-		any controlState = null
+		required struct state
 	) {
 		switch ( current.kind ) {
 			case "Scoped":
 				try {
 					var openedScope = state.scope.openLocalScope();
-					continuations.addLast( {
+					state.continuations.addLast( {
 						kind : "CloseLocalScope",
 						scope : state.scope,
 						layerMemo : state.layerMemo
@@ -1069,7 +1108,7 @@ class {
 					state.layerMemo = new LayerMemo();
 					current = current.effect.instructionNode();
 				} catch ( any error ) {
-					current = interruptionOrDefectInstruction( error, arguments.controlState );
+					current = interruptionOrDefectInstruction( error, state.controlState );
 				}
 				break;
 
@@ -1078,7 +1117,7 @@ class {
 				break;
 
 			case "AcquireRelease":
-				continuations.addLast( {
+				state.continuations.addLast( {
 					kind : "RegisterFinalizer",
 					release : current.release
 				} );
@@ -1086,7 +1125,7 @@ class {
 				break;
 
 			case "AcquireUseRelease":
-				continuations.addLast( {
+				state.continuations.addLast( {
 					kind : "RegisterUseFinalizer",
 					use : current.use,
 					release : current.release
@@ -1095,12 +1134,15 @@ class {
 				break;
 
 			case "Ensuring":
-				continuations.addLast( {
+				state.continuations.addLast( {
 					kind : "Ensuring",
 					handler : current.handler
 				} );
 				current = current.effect.instructionNode();
 				break;
+
+			default:
+				return unknownInstruction( current );
 		}
 		return current;
 	}
@@ -1655,6 +1697,8 @@ class {
 	/**
 	 * Converts successes and purely expected failures to Results. Unlike typed recovery,
 	 * a Result cannot represent an interruption alongside a primary failure.
+	 *
+	 * @itemExit Complete outcome of one collection item.
 	 */
 	private any function collectionResult( required any itemExit ) {
 		if ( arguments.itemExit.isSuccess() ) {
@@ -1715,7 +1759,8 @@ class {
 			}
 
 			if ( !isNull( observedCleanup ) ) {
-				collection.earlierCleanup = isNull( collection.earlierCleanup ) ? observedCleanup : Cause::sequential( collection.earlierCleanup, observedCleanup );
+				collection.earlierCleanup = isNull( collection.earlierCleanup )
+					? observedCleanup : Cause::sequential( collection.earlierCleanup, observedCleanup );
 			}
 			if ( !discardResults || completedExit.isFailure() ) {
 				exitsByIndex[ completedResult.index ] = completedExit;
@@ -1729,8 +1774,8 @@ class {
 	 * Assembles ordered values or accumulated Causes independently of completion strategy.
 	 *
 	 * @count Number of input programs.
-	 * @discard Whether successful values can be omitted.
 	 * @outcomes Indexed completed Exits, omitting successful entries when discarding.
+	 * @discard Whether successful values can be omitted.
 	 */
 	private struct function collectAllOutcomes( required numeric count, required struct outcomes, required boolean discard ) {
 		var combinedCause = null;
@@ -1865,7 +1910,8 @@ class {
 				return finishCollection( collection, arguments.controlState, completed.exit );
 			}
 			if ( !isNull( observedCleanup ) ) {
-				collection.earlierCleanup = isNull( collection.earlierCleanup ) ? observedCleanup : Cause::sequential( collection.earlierCleanup, observedCleanup );
+				collection.earlierCleanup = isNull( collection.earlierCleanup )
+					? observedCleanup : Cause::sequential( collection.earlierCleanup, observedCleanup );
 			}
 			failuresByIndex[ completed.index ] = completed.exit.cause();
 		}
@@ -1940,6 +1986,8 @@ class {
 
 	/**
 	 * Requests interruption for all pending children before waiting for each to terminate.
+	 *
+	 * @childFibers Admitted children in input order.
 	 */
 	private any function interruptFibers( required array childFibers ) {
 		for ( var childFiber in arguments.childFibers ) {

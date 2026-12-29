@@ -52,20 +52,11 @@ class {
 			variables.started = true;
 			// An owing pump waits on its gate, so its gate is still registered.
 			for ( var index in variables.pendingRefills ) {
-				admission = andThen( admission, variables.gates[ index ].release() );
+				admission = admission.andThen( variables.gates[ index ].release() );
 			}
 			variables.pendingRefills = [];
 			return admission.flatMap( () => nextValue( requested ) );
 		} );
-	}
-
-	/**
-	 * Sequences a step after a program; a helper so each loop iteration captures its own step.
-	 * @next Effect run after the first succeeds.
-	 */
-	private Effect function andThen( required Effect program, required Effect next ) {
-		var following = arguments.next;
-		return arguments.program.flatMap( () => following );
 	}
 
 	/** Activates sources in declaration order while the concurrency limit allows. */
