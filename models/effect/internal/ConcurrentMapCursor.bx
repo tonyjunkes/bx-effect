@@ -2,7 +2,7 @@ import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Queue;
 import bxModules.bxEffect.models.effect.Semaphore;
-import bxModules.bxEffect.models.effect.Scope;
+import bxModules.bxEffect.models.effect.internal.ScopeState;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 
 /**
@@ -44,7 +44,7 @@ class {
 		required boolean unordered,
 		any runRoot = null
 	) {
-		variables.mapperScope = new Scope( isNull( arguments.runRoot ) ? null : arguments.runRoot );
+		variables.mapperScope = new ScopeState( isNull( arguments.runRoot ) ? null : arguments.runRoot );
 		variables.source = arguments.source;
 		variables.mapper = arguments.mapper;
 		variables.permits = Semaphore::make( arguments.concurrency );

@@ -1,5 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.FiberSet@bxeffect;
+import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import tests.resources.AsyncTestSupport;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -148,6 +149,24 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( ( member ) => member.join() )
 					.flatMap( ( memberValue ) => Effect::service( tag ).exit().map( ( afterExit ) => [ memberValue, afterExit.cause().kind() ] ) ) );
 				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
+			} );
+
+			it( "keeps a temporary binding out of an outer member even when started by a nested child", () => {
+				var tag = ServiceTag::of( "fiberSet/Temporary" );
+				var released = new CountDownLatch( 1 );
+				var temporary = Layer::effect( tag, Effect::acquireRelease(
+					Effect::succeed( "request" ),
+					() => Effect::sync( () => released.countDown() )
+				) );
+				var read = Effect::sync( () => awaitLatch( released ) ).andThen( Effect::service( tag ) );
+				var program = FiberSet::make().flatMap( workers =>
+					workers.run( read ).fork().flatMap( dispatcher => dispatcher.join() ).provide( temporary )
+						.flatMap( member => member.await() )
+				);
+
+				var outcome = Effect::runSync( program );
+				expect( outcome.cause().defect().type ).toBe( "bxeffect.context.MissingServiceException" );
+				expect( outcome.cause().defect().message ).toInclude( "fiberSet/Temporary" );
 			} );
 
 			it( "interrupts one waiter without cancelling the set or other waiters", () => {

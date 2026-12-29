@@ -11,3 +11,12 @@ shorter-lived services. Use an enclosing Scope for work that remains within a
 run and a ManagedRuntime for application work. Removing `forkDetach()` in
 favor of `ManagedRuntime.runFork()` gives shutdown a single way to find and
 await application work before releasing services.
+
+A Scope handle captures the bindings and Layer memo visible at its acquisition.
+An ordinary child stays in the current lifetime. A targeted child crossing
+lifetimes uses the captured target even when a different Fiber submits it.
+Scanning the submitting interpreter's stack cannot recover another Fiber's
+outer bindings. The same rule applies to FiberSet and cached executions.
+For a cached execution falling back to the root, retain the bindings visible
+before entering the first shorter lifetime on that branch. Within a lifetime,
+supplying an existing Context remains a lightweight override.

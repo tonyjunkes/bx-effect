@@ -1,4 +1,5 @@
 import models.effect.Effect@bxeffect;
+import models.effect.internal.LayerRecipe@bxeffect;
 import models.effect.Cause@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
@@ -18,7 +19,7 @@ class extends="testbox.system.BaseSpec" {
 				var events = new ConcurrentLinkedQueue();
 				var connection = ServiceTag::of( "memoFork/SiblingConnection" );
 				var builds = new AtomicInteger( 0 );
-				var live = Layer::scoped( connection, Effect::acquireRelease(
+				var live = Layer::effect( connection, Effect::acquireRelease(
 					Effect::sync( () => {
 						var buildNumber = builds.incrementAndGet();
 						events.add( "acquire:#buildNumber#" );
@@ -52,9 +53,9 @@ class extends="testbox.system.BaseSpec" {
 					return "repository";
 				} ) ) );
 				// Both concurrent build branches run under the same provide's memo.
-				var fanOut = new Layer( ( baseContext ) => Effect::all( [
-					Layer::merge( [ shared ] ).build( baseContext ),
-					Layer::merge( [ shared ] ).build( baseContext )
+				var fanOut = LayerRecipe::make( ( baseContext ) => Effect::all( [
+					Effect::buildLayerInstruction( shared, baseContext ),
+					Effect::buildLayerInstruction( shared, baseContext )
 				], { concurrency: 2 } ).map( ( contexts ) => contexts[ 1 ] ) );
 				var nestedBranch = Effect::service( repository ).provide( shared );
 
@@ -75,11 +76,11 @@ class extends="testbox.system.BaseSpec" {
 					var first = ServiceTag::of( "memoFork/First" );
 					var second = ServiceTag::of( "memoFork/Second" );
 					var live = Layer::merge( [
-						Layer::scoped( first, Effect::acquireRelease(
+						Layer::effect( first, Effect::acquireRelease(
 							Effect::sync( () => events.add( "acquire:first" ) ),
 							( ignored ) => Effect::sync( () => events.add( "release:first" ) )
 						) ),
-						Layer::scoped( second, Effect::acquireRelease(
+						Layer::effect( second, Effect::acquireRelease(
 							Effect::sync( () => events.add( "acquire:second" ) ),
 							( ignored ) => Effect::sync( () => events.add( "release:second" ) )
 						) )
@@ -101,7 +102,7 @@ class extends="testbox.system.BaseSpec" {
 				var events = new ConcurrentLinkedQueue();
 				var started = new CountDownLatch( 1 );
 				var connection = ServiceTag::of( "memoFork/InterruptedConnection" );
-				var live = Layer::scoped( connection, Effect::acquireRelease(
+				var live = Layer::effect( connection, Effect::acquireRelease(
 					Effect::sync( () => events.add( "acquire" ) ),
 					( ignored ) => Effect::sync( () => events.add( "release" ) )
 				) );
@@ -127,11 +128,11 @@ class extends="testbox.system.BaseSpec" {
 				var first = ServiceTag::of( "memoFork/ReleasedFirst" );
 				var second = ServiceTag::of( "memoFork/FailingSecond" );
 				var live = Layer::merge( [
-					Layer::scoped( first, Effect::acquireRelease(
+					Layer::effect( first, Effect::acquireRelease(
 						Effect::succeed( "first" ),
 						( ignored ) => Effect::sync( () => events.add( "release:first" ) )
 					) ),
-					Layer::scoped( second, Effect::acquireRelease(
+					Layer::effect( second, Effect::acquireRelease(
 						Effect::succeed( "second" ),
 						( ignored ) => Effect::fail( "release:second" )
 					) )
@@ -172,9 +173,9 @@ class extends="testbox.system.BaseSpec" {
 					waiterBuilds.incrementAndGet();
 					return pendingBuild;
 				} ).flatMap( ( ignored ) => Effect::fail( "slow-unavailable" ) ) );
-				var failingFanOut = new Layer( ( baseContext ) => {
+				var failingFanOut = LayerRecipe::make( ( baseContext ) => {
 					var waitingBuild = AsyncTestSupport::recordWorker( waiters )
-						.flatMap( () => Layer::merge( [ slowFailure ] ).build( baseContext ) );
+						.flatMap( () => Effect::buildLayerInstruction( slowFailure, baseContext ) );
 					return Effect::all( [ waitingBuild, waitingBuild ], { concurrency: 2, mode: "accumulate" } )
 						.map( ( contexts ) => contexts[ 1 ] );
 				} );
@@ -234,7 +235,7 @@ class extends="testbox.system.BaseSpec" {
 				var repository = ServiceTag::of( "memoFork/LazyRepository" );
 				var builds = 0;
 				var events = [];
-				var live = Layer::scoped( repository, Effect::acquireRelease(
+				var live = Layer::effect( repository, Effect::acquireRelease(
 					Effect::sync( () => {
 						builds++;
 						return "provided";
@@ -254,18 +255,68 @@ class extends="testbox.system.BaseSpec" {
 					.toThrow( type: "bxeffect.InvalidProvisionException" );
 			} );
 
+			it( "awaits ordinary children and releases body resources before the service and following work", () => {
+				var tag = ServiceTag::of( "memoFork/Client" );
+				var events = new ConcurrentLinkedQueue();
+				var started = new CountDownLatch( 1 );
+				var live = Layer::effect( tag, Effect::acquireRelease(
+					Effect::succeed( "client" ),
+					client => Effect::sync( () => events.add( "close:#client#" ) )
+				) );
+				var child = Effect::fromBoxFuture( () => {
+					started.countDown();
+					return futureNew();
+				} ).ensuring( Effect::service( tag ).map( client => events.add( "stop:#client#" ) ) );
+				var program = Effect::acquireRelease(
+					Effect::succeed( "query" ),
+					query => Effect::service( tag ).map( client => events.add( "#query#:#client#" ) )
+				).andThen( child.fork() )
+					.tap( () => Effect::sync( () => expect( started.await( 5, TimeUnit::SECONDS ) ).toBeTrue() ) )
+					.provide( live )
+					.tap( () => Effect::sync( () => events.add( "following" ) ) );
+
+				var worker = Effect::runSync( program );
+				expect( worker.awaitSync().cause().isInterrupted() ).toBeTrue();
+				expect( events.toArray() ).toBe( [ "stop:client", "query:client", "close:client", "following" ] );
+			} );
+
+			it( "reports child, local and service cleanup failures once before outer recovery", () => {
+				var tag = ServiceTag::of( "memoFork/ReleaseFailure" );
+				var started = new CountDownLatch( 1 );
+				var live = Layer::effect( tag, Effect::acquireRelease(
+					Effect::succeed( "client" ), () => Effect::fail( "service" )
+				) );
+				var child = Effect::fromBoxFuture( () => {
+					started.countDown();
+					return futureNew();
+				} ).ensuring( Effect::fail( "child" ) );
+				var body = Effect::acquireRelease( Effect::succeed( "query" ), () => Effect::fail( "local" ) )
+					.andThen( child.fork() )
+					.andThen( Effect::sync( () => expect( started.await( 5, TimeUnit::SECONDS ) ).toBeTrue() ) )
+					.andThen( Effect::fail( "body" ) );
+				var recovered = body.provide( live )
+					.catchAll( () => Effect::succeed( "lost cleanup" ) )
+					.catchCause( failureCause => Effect::service( tag ).map( outer => [ outer, failureCause ] ) )
+					.provideService( tag, "outer" );
+
+				var result = Effect::runSync( recovered );
+				expect( result[ 1 ] ).toBe( "outer" );
+				expect( result[ 2 ].failures() ).toBe( [ "body", "child", "local", "service" ] );
+				expect( result[ 2 ].reasons().map( reason => reason.isCleanup() ) ).toBe( [ false, true, true, true ] );
+			} );
+
 			it( "does not reuse a released provide build from a Fiber that outlives the provide", () => {
 				var repository = ServiceTag::of( "memoFork/OutlivedRepository" );
 				var builds = new AtomicInteger( 0 );
-				var shared = Layer::scoped( repository, Effect::acquireRelease(
+				var shared = Layer::effect( repository, Effect::acquireRelease(
 					Effect::sync( () => "repository-#builds.incrementAndGet()#" ),
 					( ignored ) => Effect::succeed( null )
 				) );
 				var gate = futureNew();
-				var program = Effect::fromBoxFuture( () => gate )
+				var program = Effect::scope().flatMap( owner => Effect::fromBoxFuture( () => gate )
 					.flatMap( ( ignored ) => Effect::service( repository ).provide( shared ) )
-					.fork()
-					.provide( shared )
+					.forkIn( owner )
+					.provide( shared ) )
 					.tap( () => Effect::sync( () => gate.complete( null ) ) )
 					.flatMap( ( childFiber ) => childFiber.join() );
 

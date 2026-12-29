@@ -40,7 +40,7 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "retains interrupted active-run cleanup before managed-service cleanup", () => {
 				var entered = new java.util.concurrent.CountDownLatch( 1 );
-				var managed = ManagedRuntime::make( Layer::scoped( ServiceTag::of( "managed/FailedRelease" ),
+				var managed = ManagedRuntime::make( Layer::effect( ServiceTag::of( "managed/FailedRelease" ),
 					Effect::acquireRelease( Effect::succeed( true ), resource => Effect::fail( "service-release" ) ) ) );
 				var fiber = managed.runFork( Effect::sync( () => entered.countDown() )
 					.flatMap( () => Effect::sleep( 10000 ) ).ensuring( Effect::fail( "run-release" ) ) );
@@ -55,7 +55,7 @@ class extends="testbox.system.BaseSpec" {
 				var builds = 0;
 				var releases = [];
 				var tagToUse = ServiceTag::of( "managed/Service" );
-				var applicationLayer = Layer::scoped(
+				var applicationLayer = Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::sync( () => {
@@ -83,7 +83,7 @@ class extends="testbox.system.BaseSpec" {
 				var repository = ServiceTag::of( "managed/ForkedRepository" );
 				var builds = new AtomicInteger( 0 );
 				var releases = new AtomicInteger( 0 );
-				var applicationLayer = Layer::scoped( repository, Effect::acquireRelease(
+				var applicationLayer = Layer::effect( repository, Effect::acquireRelease(
 					Effect::sync( () => "repository-#builds.incrementAndGet()#" ),
 					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
 				) );
@@ -109,11 +109,11 @@ class extends="testbox.system.BaseSpec" {
 				var entered = new java.util.concurrent.CountDownLatch( 1 );
 				var pending = futureNew();
 				var tagToUse = ServiceTag::of( "managed/Concurrent" );
-				var applicationLayer = new Layer( ( baseContext ) =>
+				var applicationLayer = Layer::effect( tagToUse,
 					Effect::fromBoxFuture( () => {
 						builds.incrementAndGet();
 						entered.countDown();
-						return pending.then( ignored => baseContext.add( tagToUse, "shared" ) );
+						return pending.then( ignored => "shared" );
 					} )
 				);
 				var runtime = ManagedRuntime::make( applicationLayer );
@@ -136,7 +136,7 @@ class extends="testbox.system.BaseSpec" {
 				var attempts = 0;
 				var released = [];
 				var tagToUse = ServiceTag::of( "managed/Retry" );
-				var applicationLayer = new Layer( ( baseContext ) =>
+				var applicationLayer = Layer::effect( tagToUse,
 					Effect::acquireRelease(
 						Effect::sync( () => {
 							attempts++;
@@ -145,7 +145,7 @@ class extends="testbox.system.BaseSpec" {
 						( acquiredAttempt ) => Effect::sync( () => released.append( acquiredAttempt ) )
 					).flatMap( ( acquiredAttempt ) => acquiredAttempt == 1
 						? Effect::fail( "build-failed" )
-						: Effect::succeed( baseContext.add( tagToUse, acquiredAttempt ) )
+						: Effect::succeed( acquiredAttempt )
 					)
 				);
 				var runtime = ManagedRuntime::make( applicationLayer );
@@ -163,7 +163,7 @@ class extends="testbox.system.BaseSpec" {
 				var attempts = 0;
 				var releases = [];
 				var tagToUse = ServiceTag::of( "managed/DefectRetry" );
-				var applicationLayer = new Layer( ( baseContext ) =>
+				var applicationLayer = Layer::effect( tagToUse,
 					Effect::acquireRelease(
 						Effect::sync( () => {
 							attempts++;
@@ -176,7 +176,7 @@ class extends="testbox.system.BaseSpec" {
 								throw( type: "bxeffect.testing.ManagedBuildDefectException", message: "broken build" );
 							} );
 						}
-						return Effect::succeed( baseContext.add( tagToUse, acquiredAttempt ) );
+						return Effect::succeed( acquiredAttempt );
 					} )
 				);
 				var runtime = ManagedRuntime::make( applicationLayer );
@@ -193,7 +193,7 @@ class extends="testbox.system.BaseSpec" {
 				var managedReleases = 0;
 				var runReleases = [];
 				var tagToUse = ServiceTag::of( "managed/Scoped" );
-				var applicationLayer = Layer::scoped(
+				var applicationLayer = Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "service" ),
@@ -217,7 +217,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "isolates per-run Context and keeps managed services through failed runs", () => {
 				var releases = 0;
 				var tagToUse = ServiceTag::of( "managed/Isolation" );
-				var runtime = ManagedRuntime::make( Layer::scoped(
+				var runtime = ManagedRuntime::make( Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "managed" ),
@@ -265,7 +265,7 @@ class extends="testbox.system.BaseSpec" {
 				var events = [];
 				var clock = new TestClock();
 				var tagToUse = ServiceTag::of( "managed/Interrupt" );
-				var applicationLayer = Layer::scoped(
+				var applicationLayer = Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "service" ),
@@ -293,7 +293,7 @@ class extends="testbox.system.BaseSpec" {
 				var queueSource = Queue::unbounded();
 				var permitSource = Semaphore::make( 0 );
 				var tagToUse = ServiceTag::of( "managed/Blocking" );
-				var applicationLayer = Layer::scoped(
+				var applicationLayer = Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "service" ),
@@ -330,7 +330,7 @@ class extends="testbox.system.BaseSpec" {
 				var queueSource = Queue::unbounded();
 				var permitSource = Semaphore::make( 0 );
 				var tagToUse = ServiceTag::of( "managed/ConcurrentClose" );
-				var runtime = ManagedRuntime::make( Layer::scoped(
+				var runtime = ManagedRuntime::make( Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "service" ),
@@ -362,7 +362,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "runs managed finalizers in LIFO order and retains cleanup failures", () => {
 				var events = [];
 				var tagToUse = ServiceTag::of( "managed/CleanupFailure" );
-				var applicationLayer = new Layer( ( baseContext ) =>
+				var applicationLayer = Layer::effect( tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "first" ),
 						( ignored ) => Effect::sync( () => events.append( "first" ) )
@@ -373,7 +373,7 @@ class extends="testbox.system.BaseSpec" {
 							( ignored ) => Effect::sync( () => events.append( "second" ) )
 								.flatMap( () => Effect::fail( "second-release" ) )
 						)
-					).as( baseContext.add( tagToUse, "ready" ) )
+					).as( "ready" )
 				);
 				var runtime = ManagedRuntime::make( applicationLayer );
 
@@ -405,7 +405,7 @@ class extends="testbox.system.BaseSpec" {
 				var releases = 0;
 				var tagToUse = ServiceTag::of( "managed/Observer" );
 				var runtime = ManagedRuntime::make(
-					Layer::scoped(
+					Layer::effect(
 						tagToUse,
 						Effect::acquireRelease(
 							Effect::succeed( "observed" ),
@@ -426,7 +426,7 @@ class extends="testbox.system.BaseSpec" {
 				var events = [];
 				var tagToUse = ServiceTag::of( "managed/ObserverOrder" );
 				var runtime = ManagedRuntime::make(
-					Layer::scoped(
+					Layer::effect(
 						tagToUse,
 						Effect::acquireRelease(
 							Effect::succeed( "observed" ),

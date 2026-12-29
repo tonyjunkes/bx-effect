@@ -221,8 +221,10 @@ Concurrent first callers share one in-flight execution. Cancelling one caller
 leaves it running for the others. A defect is replayed like any other Exit.
 If its owning Scope interrupts it, that attempt can be retried. Ownership
 starts with the Scope where `cached()` ran and falls back to the root Scope
-in another run or after that Scope stops admitting work. Resolve dependencies
-at the owner's lifetime and avoid capturing shorter-lived handles.
+in another run or after that Scope stops admitting work. Within the same
+Scope the first caller's Context is visible. When the caller is inside a
+shorter lifetime, the shared execution uses the owner's bindings. A missing
+dependency there is a defect. Avoid capturing shorter-lived handles.
 
 ## Semaphore
 

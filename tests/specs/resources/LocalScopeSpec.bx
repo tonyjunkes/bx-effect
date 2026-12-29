@@ -2,7 +2,7 @@ import models.effect.Effect@bxeffect;
 import models.effect.Cause@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
 import models.effect.ManagedRuntime@bxeffect;
-import models.effect.Scope@bxeffect;
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.Stream@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
@@ -235,7 +235,7 @@ class extends="testbox.system.BaseSpec" {
 				var tag = ServiceTag::of( "local/Service" );
 				var builds = new AtomicInteger( 0 );
 				var releases = new AtomicInteger( 0 );
-				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
+				var serviceLayer = Layer::effect( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
 					( value ) => Effect::sync( () => releases.incrementAndGet() ) ) );
 				var localProgram = Effect::scoped( Effect::all( [ Effect::service( tag ).provide( serviceLayer ), Effect::service( tag ).provide( serviceLayer ) ] ).provide( serviceLayer ) );
 				var program = Effect::service( tag ).flatMap( ( first ) => localProgram.flatMap( ( localValues ) =>
@@ -251,7 +251,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "keeps inherited managed services alive after local closure", () => {
 				var tag = ServiceTag::of( "local/Managed" );
 				var releases = new AtomicInteger( 0 );
-				var managed = ManagedRuntime::make( Layer::scoped( tag, Effect::acquireRelease( Effect::succeed( "managed" ),
+				var managed = ManagedRuntime::make( Layer::effect( tag, Effect::acquireRelease( Effect::succeed( "managed" ),
 					( value ) => Effect::sync( () => releases.incrementAndGet() ) ) ) );
 				try {
 					expect( managed.runSync( Effect::scoped( Effect::service( tag ) ).flatMap( ( ignored ) => Effect::service( tag ) ) ) ).toBe( "managed" );
@@ -284,7 +284,7 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "cannot reopen work through a closing or closed enclosing Scope", () => {
 				for ( var closeFinalizers in [ false, true ] ) {
-					var enclosingScope = new Scope();
+					var enclosingScope = new ScopeState();
 					enclosingScope.shutdownChildren();
 					if ( closeFinalizers ) { enclosingScope.close(); }
 					var calls = 0;

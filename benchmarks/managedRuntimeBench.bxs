@@ -9,7 +9,7 @@ runsPerSample = 128;
 builds = new AtomicInteger( 0 );
 releases = new AtomicInteger( 0 );
 repository = ServiceTag::of( "benchmark/ManagedRepository" );
-applicationLayer = Layer::scoped(
+applicationLayer = Layer::effect(
 	repository,
 	Effect::acquireRelease(
 		Effect::sync( () => {

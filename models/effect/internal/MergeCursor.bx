@@ -1,7 +1,7 @@
 import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.Queue;
 import bxModules.bxEffect.models.effect.Semaphore;
-import bxModules.bxEffect.models.effect.Scope;
+import bxModules.bxEffect.models.effect.internal.ScopeState;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 
 /**
@@ -31,7 +31,7 @@ class {
 	 * @runRoot Root Scope of the consuming run, so pumps belong to that run; null starts a separate run.
 	 */
 	MergeCursor function init( required array sources, required numeric concurrency, any runRoot = null ) {
-		variables.pumpScope = new Scope( isNull( arguments.runRoot ) ? null : arguments.runRoot );
+		variables.pumpScope = new ScopeState( isNull( arguments.runRoot ) ? null : arguments.runRoot );
 		variables.sources = arguments.sources;
 		variables.limit = arguments.concurrency;
 		// Admission bounds these messages to one value per active source plus one completion per source.

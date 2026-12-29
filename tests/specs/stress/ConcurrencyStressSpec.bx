@@ -5,7 +5,7 @@ import models.effect.Exit@bxeffect;
 import models.effect.PubSub@bxeffect;
 import models.effect.Queue@bxeffect;
 import models.effect.Stream@bxeffect;
-import models.effect.Scope@bxeffect;
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.Deferred@bxeffect;
 import models.effect.FiberSet@bxeffect;
 import models.effect.SynchronizedRef@bxeffect;
@@ -70,12 +70,12 @@ class extends="testbox.system.BaseSpec" {
 					var ready = new CountDownLatch( 16 );
 					var workers = new java.util.concurrent.CopyOnWriteArrayList();
 					var pending = futureNew();
-					var shared = Layer::scoped( tag, Effect::acquireRelease(
+					var shared = Layer::effect( tag, Effect::acquireRelease(
 						Effect::fromBoxFuture( () => { builds.incrementAndGet(); entered.countDown(); return pending; } ),
 						( resource ) => Effect::sync( () => releases.incrementAndGet() ) ) );
 					var branch = Effect::sync( () => { workers.add( java.lang.Thread::currentThread() ); ready.countDown(); } )
 						// Root-level build requests contend in one memo; sibling provides would build privately.
-						.flatMap( () => Layer::merge( [ shared ] ).build( Context::empty() ) )
+						.flatMap( () => Effect::buildLayerInstruction( shared, Context::empty() ) )
 						.map( ( builtContext ) => builtContext.get( tag ) );
 					var branches = [];
 					for ( var index = 1; index <= 16; index++ ) { branches.append( branch ); }
@@ -323,14 +323,15 @@ class extends="testbox.system.BaseSpec" {
 			it( "admits or immediately interrupts every forkIn child while its target Scope closes concurrently", () => {
 				var randomizer = new Random( 1102026 );
 				for ( var iteration = 1; iteration <= 12; iteration++ ) {
-					var targetScope = new Scope();
+					var targetScope = new ScopeState();
 					var started = new AtomicInteger();
 					var stopped = new AtomicInteger();
 					var handles = new java.util.concurrent.CopyOnWriteArrayList();
 					var child = Effect::sync( () => started.incrementAndGet() )
 						.flatMap( () => Effect::fromBoxFuture( () => futureNew() ) )
 						.ensuring( Effect::sync( () => stopped.incrementAndGet() ) );
-					var forkUntilRejected = ( next ) => child.forkIn( targetScope ).flatMap( ( childFiber ) => Effect::sync( () => {
+					var target = new EffectRuntime().runSyncExitWithContext( Effect::scope(), Context::empty(), null, targetScope ).value();
+					var forkUntilRejected = ( next ) => child.forkIn( target ).flatMap( ( childFiber ) => Effect::sync( () => {
 						handles.add( childFiber );
 						// Admitted children wait forever, so a finished child means admission was rejected or shutdown began.
 						return !childFiber.isDone();
@@ -417,7 +418,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "stops every FiberSet member before its Scope's finalizers while a dispatcher keeps running members", () => {
 				var randomizer = new Random( 1102026 );
 				for ( var iteration = 1; iteration <= 12; iteration++ ) {
-					var targetScope = new Scope();
+					var targetScope = new ScopeState();
 					var workers = new EffectRuntime().runSyncExitWithContext( FiberSet::make(), Context::empty(), null, targetScope ).value();
 					var started = new AtomicInteger();
 					var stopped = new AtomicInteger();

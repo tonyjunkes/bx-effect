@@ -29,14 +29,14 @@ class {
 	}
 
 	/**
-	 * Describes creating a set owned by the current Scope: the innermost `scoped` region or the run's root.
+	 * Captures the current Scope and its service bindings for member admission.
 	 */
 	static Effect function make() {
 		return Effect::scope().map( ( currentScope ) => new FiberSet( currentScope ) );
 	}
 
 	/**
-	 * Describes forking a member into the set with the current Context.
+	 * Forks a member with the set's bindings when called across lifetimes.
 	 * A closing or closed owning Scope yields an already-interrupted Fiber that is never tracked.
 	 *
 	 * @program Member program, including its own local resource lifetime.
