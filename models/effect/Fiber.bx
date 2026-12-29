@@ -55,11 +55,18 @@ class {
 	}
 
 	/**
-	 * Blocks on public completion and normalizes nonfatal wait errors into an Exit.
+	 * Blocks through finalization for the same terminal Exit as await().
 	 */
 	any function awaitSync() {
+		return readExit( variables.terminationFuture );
+	}
+
+	/**
+	 * Normalizes nonfatal wait errors, including early public cancellation, into an Exit.
+	 */
+	private any function readExit( required any source ) {
 		try {
-			return completionSource().get();
+			return arguments.source.get();
 		} catch ( any error ) {
 			ThrowablePolicy::rethrowIfFatal( error );
 			return variables.control.isInterrupted()
@@ -78,7 +85,7 @@ class {
 	}
 
 	/**
-	 * Blocks and unwraps success; failure throws EffectFailureException with the Cause.
+	 * Blocks through finalization and unwraps success. Failure throws EffectFailureException with the terminal Cause.
 	 */
 	any function joinSync() {
 		var completedExit = this.awaitSync();
@@ -94,10 +101,11 @@ class {
 	}
 
 	/**
-	 * Checks public completion immediately without waiting.
+	 * Prefers the terminal Exit. Public cancellation can be visible during cleanup.
 	 */
 	Attempt function poll() {
-		return isDone() ? attempt( awaitSync() ) : attempt();
+		var source = variables.terminationFuture.isDone() ? variables.terminationFuture : completionSource();
+		return source.isDone() ? attempt( readExit( source ) ) : attempt();
 	}
 
 	/**
@@ -113,13 +121,16 @@ class {
 	 */
 	any function interruptSync() {
 		requestInterrupt();
-		return variables.terminationFuture.get();
+		return awaitSync();
 	}
 
 	/**
 	 * Requests cancellation of the active wait and outer runtime task without awaiting cleanup.
 	 */
 	Fiber function requestInterrupt() {
+		if ( variables.terminationFuture.isDone() ) {
+			return this;
+		}
 		variables.control.interrupt();
 		if ( !variables.future.isDone() ) {
 			variables.future.cancel( true );
@@ -128,10 +139,10 @@ class {
 	}
 
 	/**
-	 * Checks public future completion, which may precede cleanup after cancellation.
+	 * Checks for a terminal Exit or early public completion after cancellation.
 	 */
 	boolean function isDone() {
-		return completionSource().isDone();
+		return variables.terminationFuture.isDone() || completionSource().isDone();
 	}
 
 	/**
@@ -153,6 +164,13 @@ class {
 	 */
 	BoxFuture function terminationFuture() {
 		return variables.terminationFuture.then( ( completedExit ) => completedExit );
+	}
+
+	/**
+	 * Internal: checks finalization without treating public cancellation as termination.
+	 */
+	boolean function isTerminated() {
+		return variables.terminationFuture.isDone();
 	}
 
 	/**

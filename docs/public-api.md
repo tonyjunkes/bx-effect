@@ -124,11 +124,12 @@ instances. Each takes one program and starts a run with its own root Scope.
 | Inspect the Exit | `await()` | `awaitSync()` |
 | Request interruption and return the Exit after finalization | `interrupt()` | `interruptSync()` |
 
-`id()`, `isDone()` and `poll()` are immediate. Poll returns an Attempt of
-an Exit. `requestInterrupt()` signals cancellation immediately.
+All six waits include finalization. `requestInterrupt()` signals cancellation
+immediately. `id()`, `isDone()` and `poll()` are immediate. During cleanup,
+`isDone()` can be true and `poll()` can show interruption. Once available,
+the terminal Exit takes precedence in the Attempt returned by `poll()`.
 `awaitTermination()` blocks through finalization without requesting cancellation.
-After a request, public completion can precede cleanup. See the
-[Fiber guide](concurrency.md#work-with-a-fiber) for the distinction.
+See the [Fiber guide](concurrency.md#work-with-a-fiber).
 
 `models.effect.Scope@bxeffect` is the lifetime handle obtained with
 `Effect::scope()` for `forkIn`. Use `isClosed()` to inspect its state.
