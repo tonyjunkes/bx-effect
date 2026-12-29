@@ -32,7 +32,7 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					expect( closing.await( 3, TimeUnit::SECONDS ) ).toBeTrue();
 				} finally {
-					parent.interrupt();
+					parent.requestInterrupt();
 					resume.countDown();
 					var outcome = AsyncTestSupport::awaitTermination( parent );
 				}
@@ -81,7 +81,7 @@ class extends="testbox.system.BaseSpec" {
 						expect( secondAdmitting.await( 3, TimeUnit::SECONDS ) ).toBeTrue();
 						expect( firstStarted.await( 3, TimeUnit::SECONDS ) ).toBeTrue();
 					} finally {
-						parent.interrupt();
+						parent.requestInterrupt();
 						resume.countDown();
 						var outcome = AsyncTestSupport::awaitTermination( parent );
 					}
