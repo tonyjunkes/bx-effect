@@ -182,7 +182,7 @@ class {
 			if ( !variables.closed.compareAndSet( false, true ) ) { return Effect::succeed( null ); }
 			return Effect::sync( () => {
 				if ( isNull( variables.producer ) ) { return Exit::success( null ); }
-				variables.producer.interrupt();
+				variables.producer.requestInterrupt();
 				variables.producer.awaitTermination();
 				var cleanup = variables.producer.takeCleanupFailure();
 				return isNull( cleanup ) ? Exit::success( null ) : Exit::failure( cleanup );

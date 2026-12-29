@@ -111,7 +111,7 @@ class extends="testbox.system.BaseSpec" {
 				} );
 
 				var completedFiber = runtime.runFork( Effect::succeed( "ready" ) );
-				expect( completedFiber.join() ).toBe( "ready" );
+				expect( completedFiber.joinSync() ).toBe( "ready" );
 
 				var nestedFuture = futureNew();
 				var nestedStarted = new AtomicBoolean( false );
@@ -120,8 +120,8 @@ class extends="testbox.system.BaseSpec" {
 					return nestedFuture;
 				} ) );
 				AsyncTestSupport::awaitCondition( () => nestedStarted.get() );
-				interruptedFiber.interrupt();
-				interruptedFiber.await();
+				interruptedFiber.requestInterrupt();
+				interruptedFiber.awaitSync();
 				AsyncTestSupport::awaitCondition( () => countEvents( events, "fiber:interrupted" ) == 1 );
 
 				var defectExit = runtime.runSyncExit( Effect::sync( () => {

@@ -1,6 +1,7 @@
 import ortus.boxlang.runtime.dynamic.Attempt;
 import ortus.boxlang.runtime.async.BoxFuture;
 import bxModules.bxEffect.models.effect.Cause;
+import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.internal.FiberControl;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
@@ -46,9 +47,17 @@ class {
 	}
 
 	/**
+	 * Lazily reads the terminal Exit. Each run waits on its own cancellable view.
+	 */
+	Effect function await() {
+		var child = this;
+		return Effect::fromBoxFuture( () => child.terminationFuture() );
+	}
+
+	/**
 	 * Blocks on public completion and normalizes nonfatal wait errors into an Exit.
 	 */
-	any function await() {
+	any function awaitSync() {
 		try {
 			return completionSource().get();
 		} catch ( any error ) {
@@ -60,10 +69,19 @@ class {
 	}
 
 	/**
+	 * Lazily joins this Fiber, propagating its terminal value or complete Cause.
+	 */
+	Effect function join() {
+		var child = this;
+		return this.await()
+			.flatMap( ( outcome ) => Effect::adoptFiberExitInstruction( child, outcome ) );
+	}
+
+	/**
 	 * Blocks and unwraps success; failure throws EffectFailureException with the Cause.
 	 */
-	any function join() {
-		var completedExit = this.await();
+	any function joinSync() {
+		var completedExit = this.awaitSync();
 		if ( completedExit.isSuccess() ) {
 			return completedExit.value();
 		}
@@ -79,13 +97,29 @@ class {
 	 * Checks public completion immediately without waiting.
 	 */
 	Attempt function poll() {
-		return isDone() ? attempt( await() ) : attempt();
+		return isDone() ? attempt( awaitSync() ) : attempt();
+	}
+
+	/**
+	 * Lazily requests interruption and waits for the terminal Exit, including cleanup.
+	 */
+	Effect function interrupt() {
+		var child = this;
+		return Effect::fromBoxFuture( () => child.requestInterrupt().terminationFuture() );
+	}
+
+	/**
+	 * Requests interruption and blocks through cleanup, returning the terminal Exit.
+	 */
+	any function interruptSync() {
+		requestInterrupt();
+		return variables.terminationFuture.get();
 	}
 
 	/**
 	 * Requests cancellation of the active wait and outer runtime task without awaiting cleanup.
 	 */
-	Fiber function interrupt() {
+	Fiber function requestInterrupt() {
 		variables.control.interrupt();
 		if ( !variables.future.isDone() ) {
 			variables.future.cancel( true );

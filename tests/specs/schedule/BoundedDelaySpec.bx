@@ -78,7 +78,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( starts.toArray() ).toBe( [ 0, 10, 25, 40 ] );
 					expect( releases.get() ).toBe( 4 );
 				} finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( rootFiber );
 				}
 			} );
@@ -98,7 +98,7 @@ class extends="testbox.system.BaseSpec" {
 						expect( attempts.get() ).toBe( 1 );
 						expect( clock.pendingCount() ).toBe( 0 );
 					} finally {
-						rootFiber.interrupt();
+						rootFiber.requestInterrupt();
 						AsyncTestSupport::awaitTermination( rootFiber );
 					}
 				}

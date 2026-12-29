@@ -65,7 +65,7 @@ class extends="testbox.system.BaseSpec" {
 					.as( "recovered" ) ) );
 				Effect::runSync( handlerStarted.await() );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( outcome.isFailure() ).toBeTrue();
@@ -85,7 +85,7 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( () => Effect::sync( () => continued.incrementAndGet() ) ) );
 				Effect::runSync( ready.await() );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( handlerRuns.get() ).toBe( 1 );
@@ -103,7 +103,7 @@ class extends="testbox.system.BaseSpec" {
 					.retry( { times: 3 } ) );
 				Effect::runSync( ready.await() );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( attempts.get() ).toBe( 1 );

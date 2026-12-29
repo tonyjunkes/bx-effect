@@ -54,7 +54,7 @@ class extends="testbox.system.BaseSpec" {
 					"worker:stopped",
 					"outer:release"
 				] );
-				expect( worker.await().cause().isInterrupted() ).toBeTrue();
+				expect( worker.awaitSync().cause().isInterrupted() ).toBeTrue();
 			} );
 
 			it( "returns an interrupted Fiber without running the child when the Scope is closing or closed", () => {
@@ -66,7 +66,7 @@ class extends="testbox.system.BaseSpec" {
 					var events = [];
 					var runtime = new EffectRuntime( { observer: ( eventName, details ) => events.append( eventName ) } );
 					var childFiber = runtime.runSync( Effect::sync( () => calls.incrementAndGet() ).forkIn( targetScope ) );
-					var childExit = childFiber.await();
+					var childExit = childFiber.awaitSync();
 					expect( childExit.cause().kind() ).toBe( "Interrupt" );
 					expect( childExit.cause().fiberId() ).toBe( childFiber.id() );
 					expect( childFiber.isDone() ).toBeTrue();
@@ -97,7 +97,7 @@ class extends="testbox.system.BaseSpec" {
 					.tap( () => Effect::sync( () => awaitLatch( childProvided ) ) )
 					.provide( serviceLayer )
 					.tap( () => Effect::sync( () => provideExited.countDown() ) )
-					.flatMap( ( childFiber ) => Effect::sync( () => childFiber.join() ) );
+					.flatMap( ( childFiber ) => childFiber.join() );
 
 				var outcome = Effect::runSync( program );
 
@@ -119,7 +119,7 @@ class extends="testbox.system.BaseSpec" {
 				var program = Effect::service( tag ).flatMap( ( outerValue ) => Effect::scope().flatMap( ( outerScope ) =>
 					Effect::scoped( Effect::service( tag ).provide( serviceLayer ).flatMap( () => child.forkIn( outerScope ) ) )
 						.tap( () => Effect::sync( () => innerClosed.countDown() ) )
-						.flatMap( ( childFiber ) => Effect::sync( () => childFiber.join() ) )
+						.flatMap( ( childFiber ) => childFiber.join() )
 						.map( ( childResult ) => { outer: outerValue, child: childResult } )
 				) ).provide( serviceLayer );
 				var outcome = Effect::runSync( program );
@@ -136,7 +136,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( () => Effect::succeed( 1 ).forkIn( "not a scope" ) ).toThrow( "bxeffect.InvalidScopeException" );
 				var program = Effect::service( tag ).tap( () => Effect::sync( () => calls.incrementAndGet() ) ).forkIn( targetScope )
 					.provideService( tag, "provided" )
-					.flatMap( ( childFiber ) => Effect::sync( () => childFiber.join() ) )
+					.flatMap( ( childFiber ) => childFiber.join() )
 					.flatMap( ( childValue ) => Effect::service( tag ).exit().map( ( afterExit ) => [ childValue, afterExit.cause().kind() ] ) );
 				expect( calls.get() ).toBe( 0 );
 				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
@@ -148,11 +148,11 @@ class extends="testbox.system.BaseSpec" {
 			it( "keeps child failures on the child and retains child cleanup failures for the owning Scope", () => {
 				var failed = Effect::runSync( Effect::scope().flatMap( ( outerScope ) => Effect::scoped(
 					Effect::fail( "child-error" ).forkIn( outerScope )
-				) ).flatMap( ( childFiber ) => Effect::sync( () => childFiber.await() ) ) );
+				) ).flatMap( ( childFiber ) => childFiber.await() ) );
 				expect( failed.cause().failures() ).toBe( [ "child-error" ] );
 
 				var defected = Effect::runSync( Effect::scope().flatMap( ( outerScope ) => Effect::die( "child-defect" ).forkIn( outerScope ) )
-					.flatMap( ( childFiber ) => Effect::sync( () => childFiber.await() ) ) );
+					.flatMap( ( childFiber ) => childFiber.await() ) );
 				expect( defected.cause().isDefect() ).toBeTrue();
 
 				var started = new CountDownLatch( 1 );
@@ -176,7 +176,7 @@ class extends="testbox.system.BaseSpec" {
 						.fork() )
 					.flatMap( ( forker ) => Effect::sync( () => {
 						awaitLatch( started );
-						forker.interrupt();
+						forker.requestInterrupt();
 						AsyncTestSupport::awaitTermination( forker );
 						events.add( "forker:terminated" );
 						return null;
