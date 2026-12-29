@@ -1,4 +1,5 @@
 import models.effect.Effect@bxeffect;
+import models.effect.internal.LayerRecipe@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
@@ -19,7 +20,7 @@ class extends="testbox.system.BaseSpec" {
 				var sharedTag = ServiceTag::of( "memo/Shared" );
 				var releases = new AtomicInteger( 0 );
 				var builds = new AtomicInteger( 0 );
-				var shared = Layer::scoped( sharedTag, Effect::acquireRelease(
+				var shared = Layer::effect( sharedTag, Effect::acquireRelease(
 					Effect::sync( () => { builds.incrementAndGet(); return "shared"; } ),
 					( resource ) => Effect::sync( () => releases.incrementAndGet() )
 				) );
@@ -42,9 +43,7 @@ class extends="testbox.system.BaseSpec" {
 				var prefix = ServiceTag::of( "memo/Input" );
 				var output = ServiceTag::of( "memo/Output" );
 				var dependent = Layer::effect( output, Effect::service( prefix ) );
-				var sameValueWriter = new Layer( ( baseContext ) =>
-					Effect::succeed( baseContext.add( prefix, "first" ) )
-				);
+				var sameValueWriter = Layer::succeed( prefix, "first" );
 				var first = Layer::merge( [ Layer::succeed( prefix, "first" ), dependent, sameValueWriter ] );
 				var second = Layer::merge( [ Layer::succeed( prefix, "second" ), dependent ] );
 				var third = Layer::merge( [ Layer::succeed( prefix, "third" ), sameValueWriter ] );
@@ -61,11 +60,11 @@ class extends="testbox.system.BaseSpec" {
 			it( "preserves custom builder input Context without memoizing inherited entries", () => {
 				var inputTag = ServiceTag::of( "memo/CustomInput" );
 				var resultTag = ServiceTag::of( "memo/CustomResult" );
-				var custom = new Layer( ( baseContext ) => Effect::succeed(
+				var custom = LayerRecipe::make( ( baseContext ) => Effect::succeed(
 					baseContext.merge( Context::empty().add( resultTag, "result" ) )
 				) );
 				var baseContext = Context::empty().add( inputTag, "base" );
-				var built = Effect::runSync( custom.build( baseContext ) );
+				var built = Effect::runSync( Effect::buildLayerInstruction( custom, baseContext ) );
 				expect( built.get( inputTag ) ).toBe( "base" );
 				expect( built.get( resultTag ) ).toBe( "result" );
 				var first = Layer::merge( [ Layer::succeed( inputTag, "first" ), custom ] );
@@ -79,8 +78,8 @@ class extends="testbox.system.BaseSpec" {
 			it( "retains an explicit merge of a binding already present in the build input", () => {
 				var tagToUse = ServiceTag::of( "memo/Reprovided" );
 				var explicitContext = Context::empty().add( tagToUse, "explicit" );
-				var shared = new Layer( ( baseContext ) => Effect::succeed( baseContext.merge( explicitContext ) ) );
-				var first = new Layer( ( ignored ) => Effect::succeed( explicitContext ) );
+				var shared = LayerRecipe::make( ( baseContext ) => Effect::succeed( baseContext.merge( explicitContext ) ) );
+				var first = LayerRecipe::make( ( ignored ) => Effect::succeed( explicitContext ) );
 				var firstRecipe = Layer::merge( [ first, shared ] );
 				var secondRecipe = Layer::merge( [ Layer::succeed( tagToUse, "replacement" ), shared ] );
 				var values = Effect::runSync( Effect::service( tagToUse ).flatMap( ( firstValue ) =>
@@ -93,7 +92,7 @@ class extends="testbox.system.BaseSpec" {
 				var releases = 0;
 				var builds = 0;
 				var resultTag = ServiceTag::of( "memo/InvalidOutput" );
-				var custom = new Layer( ( baseContext ) => Effect::acquireRelease(
+				var custom = LayerRecipe::make( ( baseContext ) => Effect::acquireRelease(
 					Effect::sync( () => ++builds ),
 					( resource ) => Effect::sync( () => releases++ )
 				).map( ( buildNumber ) => buildNumber == 1 ? "invalid" : baseContext.add( resultTag, "ok" ) ) );
@@ -202,6 +201,8 @@ class extends="testbox.system.BaseSpec" {
 				);
 				var program = Effect::service( repository ).provide( live );
 
+				expect( structKeyExists( live, "build" ) ).toBeFalse();
+				expect( structKeyExists( live, "provide" ) ).toBeFalse();
 				expect( builds ).toBe( 0 );
 				expect( Effect::runSync( program ) ).toBe( "repository" );
 				expect( builds ).toBe( 1 );
@@ -332,7 +333,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "releases a scoped Layer resource reused by a nested provide once", () => {
 				var connection = ServiceTag::of( "app/MemoizedConnection" );
 				var releases = 0;
-				var shared = Layer::scoped(
+				var shared = Layer::effect(
 					connection,
 					Effect::acquireRelease(
 						Effect::succeed( "connection" ),
@@ -372,7 +373,7 @@ class extends="testbox.system.BaseSpec" {
 				var connection = ServiceTag::of( "app/ConcurrentMemoizedConnection" );
 				var acquires = new AtomicInteger( 0 );
 				var releases = new AtomicInteger( 0 );
-				var shared = Layer::scoped(
+				var shared = Layer::effect(
 					connection,
 					Effect::acquireRelease(
 						Effect::sync( () => {

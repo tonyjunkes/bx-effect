@@ -132,6 +132,8 @@ After a request, public completion can precede cleanup. See the
 
 `models.effect.Scope@bxeffect` is the lifetime handle obtained with
 `Effect::scope()` for `forkIn`. Use `isClosed()` to inspect its state.
+Across lifetimes, `forkIn`, FiberSet members and shared `cached()` work
+use the target's service bindings and Layer builds.
 A closing Scope rejects new children with an
 interrupted Fiber, interrupts and awaits admitted children, then runs
 [finalizers](resources.md) once in reverse order. Construction, registration

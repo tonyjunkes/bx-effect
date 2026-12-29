@@ -2,6 +2,7 @@ import models.effect.Cause@bxeffect;
 import models.effect.Deferred@bxeffect;
 import models.effect.Effect@bxeffect;
 import models.effect.Stream@bxeffect;
+import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import tests.resources.AsyncTestSupport;
 import java.lang.LinkageError;
@@ -204,6 +205,44 @@ class extends="testbox.system.BaseSpec" {
 					) )
 				);
 				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die", "provided" ] );
+			} );
+
+			it( "reads the owner's service after the first caller and its temporary Layer have closed", () => {
+				var tag = ServiceTag::of( "cached/SharedClient" );
+				var started = futureNew();
+				var released = futureNew();
+				var temporary = Layer::effect( tag, Effect::acquireRelease(
+					Effect::succeed( "temporary" ), () => Effect::sync( () => released.complete( true ) )
+				) );
+				var read = Effect::fromBoxFuture( () => {
+					started.complete( true );
+					return released;
+				} ).andThen( Effect::service( tag ) );
+				var program = read.cached().flatMap( memo =>
+					memo.fork().andThen( Effect::sync( () => started.get( 5000 ) ) )
+						.provide( temporary )
+						.andThen( memo )
+				).provide( Layer::succeed( tag, "outer" ) );
+
+				var running = Effect::runFork( program );
+				try {
+					expect( AsyncTestSupport::awaitTermination( running, 10000 ).value() ).toBe( "outer" );
+				} finally {
+					released.complete( true );
+					running.requestInterrupt();
+					AsyncTestSupport::awaitTermination( running );
+				}
+			} );
+
+			it( "uses the new run's root bindings when an escaped memo starts inside a temporary Layer", () => {
+				var tag = ServiceTag::of( "cached/Client" );
+				var escaped = Effect::runSync( Effect::service( tag ).cached() );
+				var temporary = Layer::succeed( tag, "temporary" );
+				var program = escaped.provide( temporary ).zip( escaped ).provideService( tag, "outer" );
+
+				expect( Effect::runSync( program ) ).toBe( [ "outer", "outer" ] );
+				var missing = Effect::runSyncExit( escaped.provide( temporary ) );
+				expect( missing.cause().defect().type ).toBe( "bxeffect.context.MissingServiceException" );
 			} );
 
 			it( "interrupts and awaits an in-flight shared run when its owning Scope closes", () => {

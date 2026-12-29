@@ -12,6 +12,7 @@ import bxModules.bxEffect.models.effect.internal.RunDiagnostics;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 import bxModules.bxEffect.models.effect.Result;
 import bxModules.bxEffect.models.effect.Scope;
+import bxModules.bxEffect.models.effect.internal.ScopeState;
 
 import java.util.ArrayDeque;
 
@@ -22,8 +23,8 @@ import java.util.ArrayDeque;
  * Each root execution owns a Scope and Layer memo. Child interpreters inherit
  * Context values and share their enclosing Scope and memo. Scoped instructions
  * introduce local ownership with a fresh memo. Each Layer provide forks the
- * memo and owns a local Scope for its builds, released when the provided
- * program exits. Each owner shuts down children before draining finalizers.
+ * memo and owns a local Scope for both builds and the provided program.
+ * Each owner shuts down children before draining finalizers.
  * Observer callbacks are diagnostic-only.
  */
 class {
@@ -241,7 +242,7 @@ class {
 		var state = {
 			diagnostics : diagnostics,
 			context : arguments.initialContext,
-			scope : ownsScope ? new Scope() : arguments.sharedScope,
+			scope : ownsScope ? new ScopeState() : arguments.sharedScope,
 			layerMemo : isNull( arguments.sharedLayerMemo ) ? new LayerMemo() : arguments.sharedLayerMemo,
 			interruptionObserved : false
 		};
@@ -350,7 +351,7 @@ class {
 				case "All":
 				case "Race":
 				case "FirstSuccess":
-					current = executeConcurrent( current, state, continuations, arguments.controlState );
+					current = executeConcurrent( current, state, arguments.controlState );
 					break;
 
 				case "AccessService":
@@ -485,9 +486,8 @@ class {
 			return current;
 		}
 		if ( successFrame.kind == "ProvideLayer" ) {
-			// The provide's Scope owns only its builds; the provided program
-			// keeps the enclosing owner. CloseProvide restores the Context.
-			state.scope = successFrame.scope;
+			// Keep the build Scope through the body. Its later acquisitions
+			// release first, after all children have finished.
 			state.context = state.context.merge( current.value );
 			current = successFrame.effect.instructionNode();
 			return current;
@@ -835,7 +835,6 @@ class {
 	private struct function executeConcurrent(
 		required struct current,
 		required struct state,
-		required any continuations,
 		any controlState = null
 	) {
 		var runtimeScope = state.scope;
@@ -847,11 +846,18 @@ class {
 				var interruptWhenClosed = structKeyExists( current, "interruptWhenClosed" ) && current.interruptWhenClosed;
 				try {
 					var childProgram = current.effect;
-					var childContext = runtimeContext;
 					var childScope = structKeyExists( current, "ownerScope" ) ? current.ownerScope : runtimeScope;
-					var childLayerMemo = interruptWhenClosed
-						? ownerLayerMemo( childScope, runtimeScope, runtimeLayerMemo, continuations )
-						: runtimeLayerMemo;
+					var childContext = runtimeContext;
+					var childLayerMemo = runtimeLayerMemo;
+					if ( structKeyExists( current, "ownerScope" ) && structKeyExists( childScope, "internalTarget" ) ) {
+						var target = childScope.internalTarget();
+						childScope = target.scope;
+						// A lightweight Context within the same lifetime remains visible.
+						if ( !( childScope === runtimeScope ) ) {
+							childContext = target.context;
+							childLayerMemo = target.layerMemo;
+						}
+					}
 					var startChild = () => runForkWithContext(
 						childProgram,
 						childContext,
@@ -1012,7 +1018,7 @@ class {
 					// Each provide forks the memo: it reuses enclosing builds, keeps
 					// its own private, and releases them through its own Scope.
 					var provideMemo = current.local ? new LayerMemo() : state.layerMemo.fork();
-					var provideScope = state.scope.openLocalScope();
+					var provideScope = state.scope.openLocalScope( state.context, state.layerMemo );
 					continuations.addLast( {
 						kind : "CloseProvide",
 						provideScope : provideScope,
@@ -1023,8 +1029,7 @@ class {
 					} );
 					continuations.addLast( {
 						kind : "ProvideLayer",
-						effect : current.effect,
-						scope : state.scope
+						effect : current.effect
 					} );
 					state.scope = provideScope;
 					state.layerMemo = provideMemo;
@@ -1119,7 +1124,7 @@ class {
 		switch ( current.kind ) {
 			case "Scoped":
 				try {
-					var openedScope = state.scope.openLocalScope();
+					var openedScope = state.scope.openLocalScope( state.context, state.layerMemo );
 					continuations.addLast( {
 						kind : "CloseLocalScope",
 						scope : state.scope,
@@ -1136,7 +1141,7 @@ class {
 				break;
 
 			case "CurrentScope":
-				current = { kind: "Succeed", value: state.scope };
+				current = { kind: "Succeed", value: new Scope( state.scope, state.context, state.layerMemo ) };
 				break;
 
 			case "AcquireRelease":
@@ -1231,44 +1236,6 @@ class {
 	private struct function defectInstruction( required any throwableValue ) {
 		ThrowablePolicy::rethrowIfFatal( arguments.throwableValue );
 		return haltInstruction( Cause::die( arguments.throwableValue ) );
-	}
-
-	/**
-	 * Selects the Layer memo that was current when the target Scope's lifetime began, before any provide
-	 * or nested region inside it. A targeted child may outlive every such provide or region, so it never
-	 * reuses builds they release when they exit; it shares only builds owned at its Scope's own level.
-	 * A Scope this interpreter did not open shares no builds.
-	 *
-	 * @ownerScope Scope admitting the child.
-	 * @currentScope Scope of the forking interpreter.
-	 * @currentMemo Layer memo of the forking interpreter.
-	 * @continuations Pending frames; each local-lifetime and provide frame records the enclosing Scope and memo it restores.
-	 */
-	private any function ownerLayerMemo(
-		required any ownerScope,
-		required any currentScope,
-		required any currentMemo,
-		required any continuations
-	) {
-		var selected = arguments.ownerScope === arguments.currentScope ? arguments.currentMemo : null;
-		var scopeAbove = arguments.currentScope;
-		// Walk outward from the innermost frame. Each frame restores the Scope and memo below it.
-		var frames = arguments.continuations.descendingIterator();
-		while ( frames.hasNext() ) {
-			var frame = frames.next();
-			if ( frame.kind != "CloseLocalScope" && frame.kind != "CloseProvide" ) {
-				continue;
-			}
-			if ( scopeAbove === arguments.ownerScope && !( frame.scope === arguments.ownerScope ) ) {
-				// This frame opened the target Scope: everything outward belongs to enclosing lifetimes.
-				break;
-			}
-			if ( frame.scope === arguments.ownerScope ) {
-				selected = frame.layerMemo;
-			}
-			scopeAbove = frame.scope;
-		}
-		return isNull( selected ) ? new LayerMemo() : selected;
 	}
 
 	/**
@@ -1448,7 +1415,7 @@ class {
 	 */
 	private any function finishExit(
 		required any initialExit,
-		required Scope activeScope,
+		required ScopeState activeScope,
 		boolean closeScope = true,
 		any controlState = null,
 		any diagnostics = null,
@@ -1474,7 +1441,7 @@ class {
 	 */
 	private any function closeOwnedScope(
 		required any initialExit,
-		required Scope activeScope,
+		required ScopeState activeScope,
 		any controlState = null,
 		any diagnostics = null,
 		boolean reportScope = true
@@ -1503,7 +1470,7 @@ class {
 	 */
 	private any function closeLocalScope(
 		required any initialExit,
-		required Scope activeScope,
+		required ScopeState activeScope,
 		any controlState = null,
 		boolean interruptionObserved = false,
 		any diagnostics = null
@@ -1517,7 +1484,7 @@ class {
 	}
 
 	/**
-	 * Hides a provide's builds from later reuse, then stops its build children and releases its services in LIFO order.
+	 * Stops the workflow's children and releases body resources before the Layer's services.
 	 *
 	 * @initialExit Outcome of the provided program, or of a failed build.
 	 * @frame CloseProvide continuation holding the provide's Scope and memo.
@@ -1548,7 +1515,7 @@ class {
 	 * @activeScope Scope whose child lifetime and finalizers are being completed.
 	 * @boundary False during partial build cleanup whose Cause still goes to the requesting run.
 	 */
-	any function closeScopeWithExit( required any initialExit, required Scope activeScope, boolean boundary = true ) {
+	any function closeScopeWithExit( required any initialExit, required ScopeState activeScope, boolean boundary = true ) {
 		var diagnostics = isNull( variables.observer ) ? null : new RunDiagnostics( observer: variables.observer, announce: false );
 		var completedExit = closeOwnedScope( arguments.initialExit, arguments.activeScope, null, diagnostics );
 		if ( !isNull( diagnostics ) ) { diagnostics.complete( completedExit, arguments.boundary ); }
@@ -1681,7 +1648,7 @@ class {
 	private struct function awaitAll(
 		required array programs,
 		required Context inheritedContext,
-		required Scope parentScope,
+		required ScopeState parentScope,
 		required LayerMemo sharedLayerMemo,
 		required struct options,
 		any controlState = null,
@@ -1855,7 +1822,7 @@ class {
 	private any function awaitAny(
 		required array programs,
 		required Context inheritedContext,
-		required Scope parentScope,
+		required ScopeState parentScope,
 		required LayerMemo sharedLayerMemo,
 		any controlState = null,
 		any diagnostics = null
@@ -1876,7 +1843,7 @@ class {
 	private any function awaitFirstSuccess(
 		required array programs,
 		required Context inheritedContext,
-		required Scope parentScope,
+		required ScopeState parentScope,
 		required LayerMemo sharedLayerMemo,
 		any controlState = null,
 		any diagnostics = null
@@ -1896,7 +1863,7 @@ class {
 	private any function awaitRace(
 		required array programs,
 		required Context inheritedContext,
-		required Scope parentScope,
+		required ScopeState parentScope,
 		required LayerMemo sharedLayerMemo,
 		required boolean firstSuccess,
 		any controlState = null,
@@ -1948,7 +1915,7 @@ class {
 		required Effect program,
 		required numeric index,
 		required Context inheritedContext,
-		required Scope parentScope,
+		required ScopeState parentScope,
 		required LayerMemo sharedLayerMemo,
 		required struct completionState
 	) {

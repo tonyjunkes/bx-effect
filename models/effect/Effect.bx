@@ -186,7 +186,7 @@ class {
 	}
 
 	/**
-	 * Succeeds when executed with the Scope owning the current lifetime: the innermost `scoped` region or the run's root.
+	 * Captures a fork target for the current Layer provision, scoped region or run root.
 	 */
 	static Effect function scope() {
 		return new Effect( { kind: "CurrentScope" } );
@@ -228,7 +228,7 @@ class {
 	}
 
 	/**
-	 * Forks internal work into an explicitly owned Scope with the current Context.
+	 * Describes atomic admission into a captured target or an internal Stream worker lifetime.
 	 * @program Child program, including its own local resource lifetime.
 	 * @ownerScope Internal owner responsible for interruption and cleanup claims.
 	 * @interruptWhenClosed Whether a Scope that no longer admits children yields an interrupted Fiber instead of a defect.
@@ -358,25 +358,6 @@ class {
 	}
 
 	/**
-	 * Builds runtime-private Layer provisioning that forks the memo, releases its own builds on exit, and restores Context.
-	 *
-	 * @layer Layer recipe participating in runtime-local build sharing.
-	 * @options Provide options; local: true ignores enclosing builds and starts from an empty memo.
-	 */
-	static Effect function provideLayerInstruction(
-		required Effect program,
-		required any layer,
-		struct options = {}
-	) {
-		return new Effect( {
-			kind : "ProvideLayer",
-			effect : arguments.program,
-			layer : arguments.layer,
-			local : normalizeProvideOptions( arguments.options )
-		} );
-	}
-
-	/**
 	 * Runs a program with a runtime-private Layer memo and restores the previous memo afterward.
 	 *
 	 * @layerMemo Internal memo whose builds the program's provides may reuse.
@@ -398,7 +379,7 @@ class {
 	static Effect function buildLayerInstruction( required any layer, required Context baseContext ) {
 		return new Effect( {
 			kind : "BuildLayer",
-			layer : arguments.layer,
+			layer : arguments.layer.internalRecipe(),
 			baseContext : arguments.baseContext
 		} );
 	}
@@ -973,13 +954,14 @@ class {
 
 	/**
 	 * Starts a child Fiber when executed, admitted to the given Scope instead of the current one.
+	 * Across lifetimes the child uses the target's bindings and Layer builds.
 	 * The target Scope interrupts and awaits the child before running its own finalizers.
 	 * A Scope that is closing or closed yields an already-interrupted Fiber.
 	 *
 	 * @targetScope Scope from `Effect::scope()` that owns the child's lifetime.
 	 */
 	Effect function forkIn( required any targetScope ) {
-		if ( !isObject( arguments.targetScope ) || !structKeyExists( arguments.targetScope, "forkChild" ) ) {
+		if ( !isObject( arguments.targetScope ) || !structKeyExists( arguments.targetScope, "internalTarget" ) ) {
 			throw(
 				type: "bxeffect.InvalidScopeException",
 				message: "Effect.forkIn() requires a Scope obtained from Effect::scope()"
@@ -1057,8 +1039,8 @@ class {
 	 * `cached()` creates a new memo. Concurrent first callers in a run share one in-flight execution, owned by the
 	 * Scope current when `cached()` executes, so interrupting a caller never cancels it for the others. Another run
 	 * that uses the memo executes the program afresh, once, owned by that run's root Scope. An execution stopped by
-	 * its owning Scope is not memoized. The execution uses the Context of the caller that starts it. Use BoxCache
-	 * `getOrSet` for values that must expire or outlive a run.
+	 * its owning Scope is not memoized. A first caller in that Scope supplies the Context. Across lifetimes
+	 * the owner supplies the bindings. Use BoxCache `getOrSet` for values that must expire or outlive a run.
 	 */
 	Effect function cached() {
 		var sourceProgram = this;
@@ -1067,7 +1049,7 @@ class {
 
 	/**
 	 * Supplies a Context or Layer for this program and restores the previous Context afterward.
-	 * A Layer provide reuses enclosing builds, builds the rest privately, and releases them when the program exits.
+	 * A Layer owns the program, awaiting children and releasing local resources before its own services.
 	 *
 	 * @provisioning Context or Layer supplying local service bindings.
 	 * @options Layer options; local: true builds the whole Layer subtree without reusing enclosing builds.
@@ -1083,7 +1065,12 @@ class {
 			return provideContext( arguments.provisioning );
 		}
 		if ( isLayer( arguments.provisioning ) ) {
-			return arguments.provisioning.provide( this, arguments.options );
+			return new Effect( {
+				kind : "ProvideLayer",
+				effect : this,
+				layer : arguments.provisioning,
+				local : normalizeProvideOptions( arguments.options )
+			} );
 		}
 
 		throw(
@@ -1233,8 +1220,7 @@ class {
 	 */
 	private static boolean function isLayer( required any candidate ) {
 		return isObject( arguments.candidate )
-			&& structKeyExists( arguments.candidate, "build" )
-			&& structKeyExists( arguments.candidate, "provide" );
+			&& structKeyExists( arguments.candidate, "internalRecipe" );
 	}
 
 	/**

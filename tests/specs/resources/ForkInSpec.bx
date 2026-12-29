@@ -1,7 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
-import models.effect.Scope@bxeffect;
-import models.effect.Exit@bxeffect;
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
@@ -16,17 +15,12 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "Scope access and forkIn", () => {
 			it( "lazily succeeds with the Scope that owns the current run", () => {
-				var ownerScope = new Scope();
 				var program = Effect::scope();
-				var outcome = new EffectRuntime().runSyncExitWithContext( program, Context::empty(), null, ownerScope );
-				expect( outcome.value() ).toBeSameInstanceAs( ownerScope );
 				var firstRunScope = Effect::runSync( program );
 				var secondRunScope = Effect::runSync( program );
-				expect( firstRunScope ).notToBeSameInstanceAs( ownerScope );
 				expect( secondRunScope ).notToBeSameInstanceAs( firstRunScope );
 				expect( firstRunScope.isClosed() ).toBeTrue();
 				expect( secondRunScope.isClosed() ).toBeTrue();
-				ownerScope.close();
 			} );
 
 			it( "keeps a worker forked from an inner region alive until the outer Scope interrupts and awaits it before its finalizers", () => {
@@ -59,9 +53,10 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "returns an interrupted Fiber without running the child when the Scope is closing or closed", () => {
 				var finishedScope = Effect::runSync( Effect::scope() );
-				var closingScope = new Scope();
+				var closingScope = new ScopeState();
 				closingScope.stopChildren();
-				for ( var targetScope in [ finishedScope, closingScope ] ) {
+				var closingTarget = new EffectRuntime().runSyncExitWithContext( Effect::scope(), Context::empty(), null, closingScope ).value();
+				for ( var targetScope in [ finishedScope, closingTarget ] ) {
 					var calls = new AtomicInteger( 0 );
 					var events = [];
 					var runtime = new EffectRuntime( { observer: ( eventName, details ) => events.append( eventName ) } );
@@ -84,7 +79,7 @@ class extends="testbox.system.BaseSpec" {
 				var tag = ServiceTag::of( "forkIn/Provided" );
 				var builds = new AtomicInteger( 0 );
 				var released = new CopyOnWriteArrayList();
-				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
+				var serviceLayer = Layer::effect( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
 					( value ) => Effect::sync( () => released.add( value ) ) ) );
 				var childProvided = new CountDownLatch( 1 );
 				var provideExited = new CountDownLatch( 1 );
@@ -93,9 +88,9 @@ class extends="testbox.system.BaseSpec" {
 					awaitLatch( provideExited );
 					return { value: value, releasedBeforeUse: released.contains( value ) };
 				} ) ).provide( serviceLayer );
-				var program = Effect::service( tag ).flatMap( () => Effect::scope().flatMap( ( currentScope ) => child.forkIn( currentScope ) ) )
+				var program = Effect::scope().flatMap( owner => child.forkIn( owner )
 					.tap( () => Effect::sync( () => awaitLatch( childProvided ) ) )
-					.provide( serviceLayer )
+					.provide( serviceLayer ) )
 					.tap( () => Effect::sync( () => provideExited.countDown() ) )
 					.flatMap( ( childFiber ) => childFiber.join() );
 
@@ -105,36 +100,35 @@ class extends="testbox.system.BaseSpec" {
 				expect( released.toArray() ).toBe( [ 1, 2 ] );
 			} );
 
-			it( "shares no provide-owned or nested region's build with a targeted child", () => {
+			it( "restores the target's service and memo across a nested Fiber after local release", () => {
 				var tag = ServiceTag::of( "forkIn/Service" );
 				var builds = new AtomicInteger( 0 );
 				var released = new CopyOnWriteArrayList();
-				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
+				var serviceLayer = Layer::effect( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
 					( value ) => Effect::sync( () => released.add( value ) ) ) );
 				var innerClosed = new CountDownLatch( 1 );
 				var child = Effect::sync( () => awaitLatch( innerClosed ) )
-					.flatMap( () => Effect::service( tag )
-						.map( ( value ) => { value: value, releasedBeforeUse: released.contains( value ) } )
-						.provide( serviceLayer ) );
+					.andThen( Effect::service( tag ).zip( Effect::service( tag ).provide( serviceLayer ) ) )
+					.map( values => [ values, released.size(), released.get( 0 ) ] );
 				var program = Effect::service( tag ).flatMap( ( outerValue ) => Effect::scope().flatMap( ( outerScope ) =>
-					Effect::scoped( Effect::service( tag ).provide( serviceLayer ).flatMap( () => child.forkIn( outerScope ) ) )
+					Effect::scoped( child.forkIn( outerScope ).fork().flatMap( nested => nested.join() ).provide( serviceLayer ) )
 						.tap( () => Effect::sync( () => innerClosed.countDown() ) )
 						.flatMap( ( childFiber ) => childFiber.join() )
 						.map( ( childResult ) => { outer: outerValue, child: childResult } )
 				) ).provide( serviceLayer );
 				var outcome = Effect::runSync( program );
 				expect( outcome.outer ).toBe( 1 );
-				expect( outcome.child ).toBe( { value: 3, releasedBeforeUse: false } );
-				expect( builds.get() ).toBe( 3 );
-				expect( released.toArray() ).toBe( [ 2, 3, 1 ] );
+				expect( outcome.child ).toBe( [ [ 1, 1 ], 1, 2 ] );
+				expect( builds.get() ).toBe( 2 );
+				expect( released.toArray() ).toBe( [ 2, 1 ] );
 			} );
 
 			it( "is lazy, validates its target, inherits Context, and leaves the forking Context intact", () => {
 				var tag = ServiceTag::of( "forkIn/Context" );
 				var calls = new AtomicInteger( 0 );
-				var targetScope = new Scope();
 				expect( () => Effect::succeed( 1 ).forkIn( "not a scope" ) ).toThrow( "bxeffect.InvalidScopeException" );
-				var program = Effect::service( tag ).tap( () => Effect::sync( () => calls.incrementAndGet() ) ).forkIn( targetScope )
+				var program = Effect::scope().flatMap( targetScope =>
+					Effect::service( tag ).tap( () => Effect::sync( () => calls.incrementAndGet() ) ).forkIn( targetScope ) )
 					.provideService( tag, "provided" )
 					.flatMap( ( childFiber ) => childFiber.join() )
 					.flatMap( ( childValue ) => Effect::service( tag ).exit().map( ( afterExit ) => [ childValue, afterExit.cause().kind() ] ) );
@@ -142,7 +136,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
 				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
 				expect( calls.get() ).toBe( 2 );
-				new EffectRuntime().closeScopeWithExit( Exit::success( null ), targetScope );
 			} );
 
 			it( "keeps child failures on the child and retains child cleanup failures for the owning Scope", () => {

@@ -1,6 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
-import models.effect.Scope@bxeffect;
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.testing.TestClock@bxeffect;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -13,7 +13,7 @@ class extends="testbox.system.BaseSpec" {
 		describe( "Scope and resource lifecycles", () => {
 
 			it( "closes Scope finalizers once in LIFO order", () => {
-				var activeScope = new Scope();
+				var activeScope = new ScopeState();
 				var events = [];
 				activeScope.addFinalizer( () => events.append( "first" ), Context::empty() );
 				activeScope.addFinalizer( () => events.append( "second" ), Context::empty() );
@@ -34,7 +34,7 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "interrupts admitted children without closing the Scope or its admission", () => {
-				var activeScope = new Scope();
+				var activeScope = new ScopeState();
 				var started = new AtomicInteger( 0 );
 				var pending = futureNew();
 				var program = Effect::fromBoxFuture( () => {

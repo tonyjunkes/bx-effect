@@ -81,8 +81,10 @@ separate = lookup.provide( live ).zip( lookup.provide( live ) );
 A [Stream](streams.md#provide-services-for-one-consumption) keeps its Layer
 through source close. A [ManagedRuntime](managed-runtime.md) owns application
 services across runs. An outer [forkIn](resources.md#forking-into-an-outer-scope)
-or FiberSet member uses its owner's bindings. Pass durable data to the worker
-and look up its services there.
+or FiberSet member uses its owner's bindings, as does [cached work](concurrency.md)
+owned by an enclosing Scope. If the temporary Layer supplied the only
+binding for a required tag, the outer worker gets a missing-service defect.
+Pass durable data to the worker and look up its services there.
 
 ## Missing and optional services
 

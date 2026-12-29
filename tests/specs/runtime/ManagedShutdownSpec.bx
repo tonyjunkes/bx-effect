@@ -16,9 +16,9 @@ class extends="testbox.system.BaseSpec" {
 				var proceed = new CountDownLatch( 1 );
 				var releases = new AtomicInteger();
 				var managed = ManagedRuntime::make( Layer::merge( [
-					Layer::scoped( ServiceTag::of( "shutdown/First" ), Effect::acquireRelease(
+					Layer::effect( ServiceTag::of( "shutdown/First" ), Effect::acquireRelease(
 						Effect::succeed( "first" ), resource => Effect::fail( "first-release" ) ) ),
-					Layer::scoped( ServiceTag::of( "shutdown/Second" ), Effect::acquireRelease(
+					Layer::effect( ServiceTag::of( "shutdown/Second" ), Effect::acquireRelease(
 						Effect::sync( () => { entered.countDown(); awaitGate( proceed ); return "second"; } ),
 						resource => Effect::sync( () => releases.incrementAndGet() )
 							.flatMap( () => Effect::fail( "second-release" ) ) ) )
@@ -46,7 +46,7 @@ class extends="testbox.system.BaseSpec" {
 				var entered = new CountDownLatch( 1 );
 				var finished = new CountDownLatch( 1 );
 				var pending = futureNew();
-				var managed = ManagedRuntime::make( Layer::scoped( ServiceTag::of( "shutdown/Waiter" ),
+				var managed = ManagedRuntime::make( Layer::effect( ServiceTag::of( "shutdown/Waiter" ),
 					Effect::acquireRelease( Effect::succeed( "service" ), resource =>
 						Effect::fromBoxFuture( () => { entered.countDown(); return pending; } )
 							.ensuring( Effect::sync( () => finished.countDown() ) ) ) ) );
