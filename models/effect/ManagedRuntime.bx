@@ -77,7 +77,7 @@ class {
 	 * Starts a managed run and blocks on its public Fiber completion.
 	 */
 	any function runSyncExit( required Effect program ) {
-		return runFork( arguments.program ).await();
+		return runFork( arguments.program ).awaitSync();
 	}
 
 	/**
@@ -168,10 +168,10 @@ class {
 			var buildToStop = variables.buildFiber;
 			var buildToAwait = variables.buildOutcomeFuture;
 			for ( var runFiber in runsToStop ) {
-				runFiber.interrupt();
+				runFiber.requestInterrupt();
 			}
 			if ( !isNull( buildToStop ) ) {
-				buildToStop.interrupt();
+				buildToStop.requestInterrupt();
 			}
 			variables.closeOutcomeFuture = futureNew(
 				() => completeClose( runsToStop, buildToStop, buildToAwait ),

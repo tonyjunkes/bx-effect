@@ -113,7 +113,7 @@ class extends="testbox.system.BaseSpec" {
 				var rootFiber = Effect::runFork( program );
 				try {
 					expect( started.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				} finally {
 					blocked.complete( null );
 				}
@@ -188,7 +188,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( waiterBuilds.get() ).toBe( 1 );
 				} finally {
 					pendingBuild.complete( null );
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( fiber );
 				}
 			} );
@@ -266,10 +266,8 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( ( ignored ) => Effect::service( repository ).provide( shared ) )
 					.fork()
 					.provide( shared )
-					.flatMap( ( childFiber ) => Effect::sync( () => {
-						gate.complete( null );
-						return childFiber.join();
-					} ) );
+					.tap( () => Effect::sync( () => gate.complete( null ) ) )
+					.flatMap( ( childFiber ) => childFiber.join() );
 
 				expect( Effect::runSync( program ) ).toBe( "repository-2" );
 				expect( builds.get() ).toBe( 2 );

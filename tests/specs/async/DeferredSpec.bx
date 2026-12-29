@@ -23,8 +23,8 @@ class extends="testbox.system.BaseSpec" {
 				expect( deferredValue.poll().isPresent() ).toBeFalse();
 				expect( Effect::runSync( deferredValue.succeed( "ready" ) ) ).toBeTrue();
 				expect( Effect::runSync( deferredValue.succeed( "ignored" ) ) ).toBeFalse();
-				expect( firstFiber.join() ).toBe( "ready" );
-				expect( secondFiber.join() ).toBe( "ready" );
+				expect( firstFiber.joinSync() ).toBe( "ready" );
+				expect( secondFiber.joinSync() ).toBe( "ready" );
 				expect( deferredValue.poll().get().value() ).toBe( "ready" );
 			} );
 
@@ -57,7 +57,7 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( () => deferredValue.await() ) );
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
-				interruptedWaiter.interrupt();
+				interruptedWaiter.requestInterrupt();
 				var interruptionExit = AsyncTestSupport::awaitTermination( interruptedWaiter );
 
 				expect( interruptionExit.isFailure() ).toBeTrue();

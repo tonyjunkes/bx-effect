@@ -59,7 +59,7 @@ class extends="testbox.system.BaseSpec" {
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 				expect( blockedPublisher.isDone() ).toBeFalse();
 				expect( Effect::runSync( slowSubscription.take() ) ).toBe( "first" );
-				blockedPublisher.join();
+				blockedPublisher.joinSync();
 				expect( Effect::runSync( fastSubscription.take() ) ).toBe( "second" );
 				expect( Effect::runSync( slowSubscription.take() ) ).toBe( "second" );
 			} );
@@ -76,7 +76,7 @@ class extends="testbox.system.BaseSpec" {
 
 				expect( Effect::runSync( departingSubscription.unsubscribe() ) ).toBeTrue();
 				expect( Effect::runSync( activeSubscription.take() ) ).toBe( "first" );
-				blockedPublisher.join();
+				blockedPublisher.joinSync();
 				expect( Effect::runSync( activeSubscription.take() ) ).toBe( "second" );
 				expect( pubSubSource.subscriberCount() ).toBe( 1 );
 			} );
@@ -140,7 +140,7 @@ class extends="testbox.system.BaseSpec" {
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				Effect::runSync( subscription.unsubscribe() );
-				var takeExit = waitingFiber.await();
+				var takeExit = waitingFiber.awaitSync();
 				expect( takeExit.isFailure() ).toBeTrue();
 				expect( takeExit.cause().kind() ).toBe( "Fail" );
 				expect( takeExit.cause().error()._tag ).toBe( "SubscriptionShutdown" );
@@ -155,7 +155,7 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( () => pubSubSource.publish( "never" ) ) );
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
-				waitingFiber.interrupt();
+				waitingFiber.requestInterrupt();
 				var interruptionExit = AsyncTestSupport::awaitTermination( waitingFiber );
 				expect( interruptionExit.isFailure() ).toBeTrue();
 				expect( interruptionExit.cause().kind() ).toBe( "Interrupt" );
@@ -171,7 +171,7 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( () => subscription.take() ) );
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
-				waitingFiber.interrupt();
+				waitingFiber.requestInterrupt();
 				var interruptionExit = AsyncTestSupport::awaitTermination( waitingFiber );
 				expect( interruptionExit.isFailure() ).toBeTrue();
 				expect( interruptionExit.cause().kind() ).toBe( "Interrupt" );
