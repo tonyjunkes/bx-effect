@@ -1,0 +1,125 @@
+import examples.native.ImportRecords;
+import examples.native.ReadLines;
+import models.effect.Effect@bxeffect;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import tests.resources.AsyncTestSupport;
+import tests.resources.NativeDatabase;
+
+class extends="testbox.system.BaseSpec" {
+	function beforeAll() { variables.database = new NativeDatabase(); }
+	function afterAll() { variables.database.close(); }
+
+	function run() {
+		describe( "Record import", () => {
+			beforeEach( () => {
+				variables.database.reset();
+				variables.path = getTempDirectory() & createUUID() & ".txt";
+			} );
+			afterEach( () => {
+				if ( fileExists( variables.path ) ) { fileDelete( variables.path ); }
+			} );
+
+			it( "reports invalid line numbers and saves remote IDs including a partial last batch", () => {
+				var rejected = [];
+				var program = ImportRecords::from(
+					ReadLines::from( variables.path ), variables.database.name(),
+					id => Effect::succeed( { id: id + 100 } ),
+					error => Effect::sync( () => rejected.append( error ) ),
+					2, 2
+				);
+				fileWrite( variables.path, [ "11", "bad", "13", "0", "14" ].toList( char( 10 ) ) );
+				Effect::runSync( program );
+				expect( rejected ).toBe( [ { _tag: "InvalidRow", rowNumber: 2 }, { _tag: "InvalidRow", rowNumber: 4 } ] );
+				var saved = queryExecute( "SELECT id FROM records ORDER BY id", [], { datasource: variables.database.name() } );
+				expect( queryColumnData( saved, "id" ) ).toBe( [ 111, 113, 114 ] );
+			} );
+
+			it( "retries each transport failure at most twice and never repeats a committed batch", () => {
+				fileWrite( variables.path, "1" & char( 10 ) & "2" );
+				var reads = [];
+				var program = ImportRecords::from(
+					ReadLines::from( variables.path ), variables.database.name(),
+					id => Effect::suspend( () => {
+						reads.append( id );
+						return reads.len() == 2
+							? Effect::succeed( { id: id } )
+							: Effect::fail( { _tag: "HttpTransportError", message: "connection reset" } );
+					} ),
+					error => Effect::fail( error ), 1, 1
+				);
+				var outcome = Effect::runSyncExit( program );
+				expect( outcome.cause().error()._tag ).toBe( "HttpTransportError" );
+				expect( reads ).toBe( [ 1, 1, 2, 2, 2 ] );
+				expect( variables.database.count() ).toBe( 1 );
+			} );
+
+			it( "keeps a status failure and a reader cleanup failure without retrying the request", () => {
+				fileWrite( variables.path, "11" );
+				var reads = new java.util.concurrent.atomic.AtomicInteger();
+				var source = ReadLines::from( variables.path ).ensuring( Effect::fail( { _tag: "CloseError" } ) );
+				var program = ImportRecords::from(
+					source, variables.database.name(),
+					id => Effect::suspend( () => {
+						reads.incrementAndGet();
+						return Effect::fail( { _tag: "HttpStatusError", status: 404 } );
+					} ),
+					error => Effect::fail( error )
+				);
+				var reasons = Effect::runSyncExit( program ).cause().reasons();
+				expect( reasons.len() ).toBe( 2 );
+				expect( reasons[ 1 ].error().status ).toBe( 404 );
+				expect( reasons[ 1 ].isCleanup() ).toBeFalse();
+				expect( reasons[ 2 ].error()._tag ).toBe( "CloseError" );
+				expect( reasons[ 2 ].isCleanup() ).toBeTrue();
+				expect( reads.get() ).toBe( 1 );
+			} );
+
+			it( "cancels only the two admitted reads and finishes their cleanup before reader release", () => {
+				fileWrite( variables.path, [ "1", "2", "3" ].toList( char( 10 ) ) );
+				var pending = [ futureNew(), futureNew(), futureNew() ];
+				var entered = new CountDownLatch( 2 );
+				var events = new java.util.concurrent.CopyOnWriteArrayList();
+				var path = variables.path;
+				var source = ReadLines::from( path ).ensuring( Effect::sync( () => {
+					// On Windows this also verifies that the native handle has been released.
+					fileDelete( path );
+					events.add( "closed" );
+				} ) );
+				var program = ImportRecords::from(
+					source, variables.database.name(),
+					id => Effect::fromBoxFuture( () => {
+						entered.countDown();
+						return pending[ id ];
+					} ).ensuring( Effect::sync( () => events.add( "finished" ) ) ),
+					error => Effect::fail( error ), 2
+				);
+				var worker = Effect::runFork( program );
+				try {
+					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
+				} finally {
+					worker.requestInterrupt();
+					var outcome = AsyncTestSupport::awaitTermination( worker );
+				}
+				expect( outcome.cause().kind() ).toBe( "Interrupt" );
+				expect( pending[ 1 ].isCancelled() ).toBeTrue();
+				expect( pending[ 2 ].isCancelled() ).toBeTrue();
+				expect( pending[ 3 ].isDone() ).toBeFalse();
+				expect( events.toArray() ).toBe( [ "finished", "finished", "closed" ] );
+				expect( variables.database.count() ).toBe( 0 );
+			} );
+
+			it( "rolls back only the batch containing a duplicate ID", () => {
+				fileWrite( variables.path, [ "1", "2", "3", "1" ].toList( char( 10 ) ) );
+				var program = ImportRecords::from(
+					ReadLines::from( variables.path ), variables.database.name(),
+					id => Effect::succeed( { id: id } ),
+					error => Effect::fail( error ), 2, 2
+				);
+				var outcome = Effect::runSyncExit( program );
+				expect( outcome.cause().error()._tag ).toBe( "DatabaseError" );
+				expect( variables.database.count() ).toBe( 2 );
+			} );
+		} );
+	}
+}

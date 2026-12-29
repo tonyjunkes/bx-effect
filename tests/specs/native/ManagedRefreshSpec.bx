@@ -1,0 +1,51 @@
+import examples.native.ManagedRefresh;
+import models.effect.Effect@bxeffect;
+import models.effect.ManagedRuntime@bxeffect;
+import models.effect.context.Layer@bxeffect;
+import models.effect.context.ServiceTag@bxeffect;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+class extends="testbox.system.BaseSpec" {
+
+	function run() {
+		describe( "Request and background refresh", () => {
+			it( "reads through a request override while a refresh and another request share the application client", () => {
+				var tag = ServiceTag::of( "example/Catalog" );
+				var events = new CopyOnWriteArrayList();
+				var refreshing = new CountDownLatch( 1 );
+				var pending = futureNew();
+				var client = {
+					read: key => "cached-" & key,
+					refresh: key => {
+						events.add( "refresh-" & key );
+						refreshing.countDown();
+						return pending;
+					}
+				};
+				var managed = ManagedRuntime::make( Layer::effect( tag, Effect::acquireRelease(
+					Effect::sync( () => { events.add( "open" ); return client; } ),
+					resource => Effect::sync( () => events.add( "close" ) )
+				) ) );
+				try {
+					var program = ManagedRefresh::read( managed, tag, "books" )
+						.provideService( tag, { read: key => "preview-" & key } );
+					expect( events.isEmpty() ).toBeTrue();
+					var response = managed.runSync( program );
+					expect( response.value ).toBe( "preview-books" );
+					expect( refreshing.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
+					expect( managed.runSync( Effect::service( tag ).map( catalog => catalog.read( "books" ) ) ) ).toBe( "cached-books" );
+					expect( response.refresh.isDone() ).toBeFalse();
+					expect( managed.closeFuture().get( 5000 ).isSuccess() ).toBeTrue();
+					expect( response.refresh.awaitSync().cause().isInterrupted() ).toBeTrue();
+					expect( pending.isCancelled() ).toBeTrue();
+					expect( events.toArray() ).toBe( [ "open", "refresh-books", "close" ] );
+				} finally {
+					pending.complete( "updated" );
+					managed.close();
+				}
+			} );
+		} );
+	}
+}
