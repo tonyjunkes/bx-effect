@@ -14,7 +14,7 @@ and sample counts, and every benchmark prints the executor the runtime resolved.
 | `effectRuntimeProfile.bxs` | Java Flight Recorder capture of a prebuilt, warmed `map` or `flatMap` graph (a profiling tool, not a timed benchmark) | Interpreter |
 | `causeBench.bxs` | `mapFailures`, `failures` and `pretty` over balanced and skewed 4,096-leaf Cause trees | Causes |
 | `collectionBench.bxs` | Sequential `forEach` over 10,000 values against a native loop; `all` over 1,000 immediate Effects at concurrency 1, 8, 9, 16, 32, 128 and unbounded; `all` over 96 Effects delayed 3 ms at 1, 8, 9, 16 and unbounded; bounded `forEach` with `discard: true` | Collections |
-| `concurrencyBench.bxs` | 1, 8, 64 and 256 delayed branches under unbounded `all`, with elapsed time checked against the delay | Fibers, executor |
+| `concurrencyBench.bxs` | 128 child joins checked again with `joinSync()` after parent Scope closure, then 1, 8, 64 and 256 delayed branches under unbounded `all`, with elapsed time checked against the delay | Fibers, executor |
 | `concurrentStreamBench.bxs` | Sequential, grouped-`forEach`, ordered and unordered `mapEffect`, and `mergeAll` of eight round-robin partitions, over 96 skewed delayed rows at concurrency 8, checking values and the ordering contract | Streams |
 | `contextScopeBench.bxs` | 100,000 Context lookups; 10,000 `provideService` boundaries; 10,000 acquire/release finalizers | Context, Scope |
 | `layerRuntimeBench.bxs` | 128 concurrent branches with nested provides reusing one enclosing build per run, and 128 sibling provides building one copy each | Layers |

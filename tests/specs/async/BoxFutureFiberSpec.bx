@@ -126,6 +126,7 @@ class extends="testbox.system.BaseSpec" {
 					var queued = runtime.runFork( Effect::sync( () => ran.set( true ) ) );
 					queued.requestInterrupt();
 					expect( queued.poll().get().cause().isInterrupted() ).toBeTrue();
+					expect( AsyncTestSupport::isTerminated( queued ) ).toBeFalse();
 					release.countDown();
 					expect( blocker.get( 5000 ) ).toBeTrue();
 					expect( AsyncTestSupport::awaitTermination( queued ).cause().isInterrupted() ).toBeTrue();
