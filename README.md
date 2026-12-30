@@ -1,8 +1,70 @@
 # BX Effect
 
-Process a batch of records, keep the good rows and report exactly which ones failed.
-BoxLang parses the JSON. BX Effect limits the work to two rows at a time and
-returns a result for each row in input order.
+[![Latest published release](https://img.shields.io/github/v/release/tonyjunkes/bx-effect?style=flat-square&label=published)](https://github.com/tonyjunkes/bx-effect/releases)
+[![MIT license](https://img.shields.io/github/license/tonyjunkes/bx-effect?style=flat-square)](https://github.com/tonyjunkes/bx-effect/blob/main/LICENSE)
+
+BX Effect, inspired by [Effect](https://effect.website/), helps BoxLang applications handle failures, retries, and cleanup
+across a series of operations.
+
+Use ordinary BoxLang functions for local calculations. Reach for BX Effect
+when several steps share a resource or need the same error handling. During
+a file import, for example, BoxLang reads the file and sends HTTP requests.
+BX Effect can limit concurrent requests and run your cleanup code even if
+a request fails.
+
+## Installation
+
+This guide covers the **3.0 preview**, which is under active development.
+For the published version, see the [release documentation][published].
+
+The preview requires [BoxLang](https://boxlang.io/) **1.20.1 or later**
+and **Java 21 or later**. From your project directory, install it with
+[CommandBox](https://www.ortussolutions.com/products/commandbox).
+
+```sh
+box install "ID=tonyjunkes/bx-effect#bx-effect-3.0" directory=boxlang_modules
+```
+
+The package is `bx-effect`. Import it as `bxeffect`. Restart any running
+BoxLang runtime that needs to load the module.
+
+## Quick start
+
+This example reads a name from JSON and falls back to `Guest` if the JSON
+is malformed. Save it as `profile.bxs` and run `boxlang profile.bxs` from
+your project directory.
+
+```boxlang
+import models.effect.Effect@bxeffect;
+
+function readName( body ) {
+	return Effect::try(
+		try: () => jsonDeserialize( body ),
+		catch: error => { _tag: "InvalidJSON" }
+	)
+		.map( profile => profile.name )
+		.catchTag( "InvalidJSON", error => Effect::succeed( "Guest" ) );
+}
+
+println( Effect::runSync( readName( '{"name":"Ada"}' ) ) );
+println( Effect::runSync( readName( "invalid" ) ) );
+```
+
+```text
+Ada
+Guest
+```
+
+An **Effect** describes work to run later. Calling `readName` builds that
+description. `Effect::runSync` runs it and returns the value. On success,
+`map` reads the name. If parsing throws, `Effect::try` labels the failure
+`InvalidJSON`, and `catchTag` handles just that error.
+
+## Process a batch without losing good rows
+
+Save this second example as `import.bxs` and run `boxlang import.bxs`.
+It processes at most two rows at a time. Each result stays in input order,
+so you can report the original row number even if work finishes out of order.
 
 ```boxlang
 import models.effect.Effect@bxeffect;
@@ -17,8 +79,7 @@ program = Effect::forEach(
 	{ concurrency: 2, mode: "result" }
 );
 
-outcomes = Effect::runSync( program );
-for ( outcome in outcomes ) {
+for ( outcome in Effect::runSync( program ) ) {
 	println( outcome.match(
 		record => "Accepted " & record.id,
 		failure => "Rejected row " & failure.rowNumber
@@ -32,80 +93,68 @@ Rejected row 2
 Accepted 13
 ```
 
-`Effect::try` turns a parser exception into an expected error. In `"result"`
-mode that error stays in the second row. A defect, interruption or failed
-cleanup still fails the batch. Without options, `forEach` runs sequentially
-and stops at the first failure.
+By default, `forEach` runs one item at a time and stops at the first
+failure. Here, `mode: "result"` keeps expected errors alongside successful
+values. A defect, interruption, or failed cleanup still fails the batch.
 
-## Installation
+## Build a workflow
 
-Use **BoxLang 1.20.1+** and **Java 21+**. Install with the BoxLang CLI
-or run `box install bx-effect` in CommandBox.
+Use `flatMap` when the next Effect needs the previous result. Use `andThen`
+to run another Effect after success without passing it that result. Use
+`tap` to do something with the value, such as logging it, and keep it for
+the next step.
 
-```sh
-install-bx-module bx-effect
-```
+Choose how to run the whole workflow in your request handler, command, or job.
 
-Restart a running BoxLang runtime so it loads the module as `bxeffect`.
-Save the example above as `import.bxs` and run `boxlang import.bxs`.
-Each BoxLang example on this page runs as a separate script.
-
-## Describe a workflow once
-
-An Effect describes work. Build the chain first, then run it at the edge of
-your command, request or job. Here a malformed profile selects a fallback before
-the greeting is formatted.
-
-```boxlang
-import models.effect.Effect@bxeffect;
-
-greeting = Effect::try(
-	try: () => jsonDeserialize( "invalid" ),
-	catch: error => { _tag: "InvalidProfile" }
-)
-	.catchTag( "InvalidProfile", error => Effect::succeed( { name: "Guest" } ) )
-	.map( profile => "Hello, " & profile.name );
-
-println( Effect::runSync( greeting ) );
-```
-
-```text
-Hello, Guest
-```
-
-Use `map` for a BoxLang function, `flatMap` to choose the next Effect from
-the result, `andThen` for an independent next step and `tap` to run an
-Effect while keeping the value. Choose `runSyncExit` to inspect the full
-outcome, `runFuture` to return a native BoxFuture or `runFork` to manage a
-running Fiber.
-
-## Guides
-
-Start with [your first workflow](docs/getting-started.md). Keep ordinary
-functions for local calculations and use BX Effect where steps share a
-failure policy, a concurrency limit or a resource lifetime.
-
-| I want to… | Guide |
+| When you need to… | Use |
 | --- | --- |
-| Recover a rejected row and diagnose unexpected failures | [Errors and outcomes](docs/error-model.md) |
-| Retry a read within a budget or test a timeout | [Schedules and time](docs/schedules.md) |
-| Run named tasks, join workers or coordinate producers | [Concurrency](docs/concurrency.md) |
-| Close a file even when processing stops early | [Resources](docs/resources.md) |
-| Supply a test client or build dependent services | [Services and Layers](docs/services-and-layers.md) |
-| Share services across requests and shut down workers | [ManagedRuntime](docs/managed-runtime.md) |
-| Process large inputs and flush live batches by size or time | [Streams](docs/streams.md) |
-| Trace waits and send metadata to a logger | [Observability](docs/observability.md) |
+| Return a value or throw on failure | `Effect::runSync( program )` |
+| Inspect success, failure, or interruption | `Effect::runSyncExit( program )` |
+| Work with a native BoxFuture | `Effect::runFuture( program )` |
+| Start work you can join or interrupt | `Effect::runFork( program )` |
 
-## Integrations and reference
+## Guides and examples
 
-The [integration recipes](docs/native-integrations.md) cover native HTTP,
-JDBC transactions, files, validation, BoxCache, logging and scheduled tasks,
-plus explicit WireBox and ColdBox lifecycle hooks.
+Start with [your first workflow][start] or look up a method in the
+[public API][api]. The [integration recipes][recipes] show how to use
+BoxLang HTTP, JDBC transactions, files, validation, BoxCache, logging,
+and scheduled tasks, plus WireBox and ColdBox.
 
-See the [public API](docs/public-api.md) for supported imports, methods and
-defaults. For agent-assisted application development, copy [SKILL.md](SKILL.md)
-to `bx-effect/SKILL.md` in your agent's skills directory.
+| Task | Guide |
+| --- | --- |
+| Recover from expected failures and diagnose defects | [Errors and outcomes][errors] |
+| Retry a request within a time limit | [Schedules and timeouts][time] |
+| Limit parallel work or coordinate workers | [Concurrency][concurrency] |
+| Release a resource when work stops early | [Resources][resources] |
+| Swap a service for a test double | [Services and Layers][services] |
+| Share services across requests | [ManagedRuntime][runtime] |
+| Process a large file in batches | [Streams][streams] |
+| Trace waits and log metadata | [Observability][observability] |
 
-BX Effect takes inspiration from [Effect](https://effect.website/).
-See [Contributing](https://github.com/tonyjunkes/bx-effect/blob/main/CONTRIBUTING.md)
-to report a bug or contribute a change.
+Upgrading from 2.x? See the [3.0 migration notes][migration]. For coding
+agents, copy [SKILL.md][skill] to `bx-effect/SKILL.md` in your agent's
+skills directory.
+
+## Development
+
+See [Contributing][contributing] to report a bug, run the tests, or propose a change.
+
+## License
+
+[MIT](https://github.com/tonyjunkes/bx-effect/blob/main/LICENSE)
+
+[published]: https://github.com/tonyjunkes/bx-effect/blob/main/README.md
+[start]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/getting-started.md
+[api]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/public-api.md
+[recipes]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/native-integrations.md
+[errors]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/error-model.md
+[time]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/schedules.md
+[concurrency]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/concurrency.md
+[resources]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/resources.md
+[services]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/services-and-layers.md
+[runtime]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/managed-runtime.md
+[streams]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/streams.md
+[observability]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/observability.md
+[migration]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/migrating-to-3.0.md
+[skill]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/SKILL.md
+[contributing]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/CONTRIBUTING.md
