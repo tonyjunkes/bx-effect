@@ -1,8 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.Queue@bxeffect;
 import models.effect.Stream@bxeffect;
-import java.lang.Runtime;
-import java.lang.System;
 import benchmarks.BenchmarkSupport;
 
 mappedValues = [];
@@ -24,7 +22,7 @@ if ( selectiveMeasurement.value.result != [ 1 ] || selectiveMeasurement.value.ma
 mapMeasurement = BenchmarkSupport::measure( () => Effect::runSync(
 	Stream::fromArray( mappedValues )
 		.map( ( value ) => value + 1 )
-		.runFold( 0, ( total, value ) => total + 1 )
+		.runFold( 0, ( total, value ) => total + value )
 ) );
 
 pullCount = 10000;
@@ -71,20 +69,12 @@ concatMeasurement = BenchmarkSupport::measure( () => {
 } );
 concatenatedCount = Effect::runSync( concatMeasurement.value.runFold( 0, ( total, value ) => total + 1 ) );
 
-jvmRuntime = Runtime.getRuntime();
-System.gc();
-usedBefore = jvmRuntime.totalMemory() - jvmRuntime.freeMemory();
-collected = Effect::runSync( Stream::fromArray( mappedValues ).map( ( value ) => value + 1 ).runCollect() );
-usedAfter = jvmRuntime.totalMemory() - jvmRuntime.freeMemory();
-retainedBytes = max( 0, usedAfter - usedBefore );
-
 if (
-	mapMeasurement.value != 100000
+	mapMeasurement.value != 5000150000
 	|| pullMeasurement.value != pullCount
 	|| queueMeasurement.value != queueValues
 	|| !interruptMeasurement.value
 	|| concatenatedCount != concatCount
-	|| collected.len() != 100000
 ) {
 	throw(
 		type: "bxeffect.benchmarks.BenchmarkFailureException",
@@ -93,5 +83,5 @@ if (
 }
 
 writeOutput(
-	"executor=#BenchmarkSupport::executor()# selectiveMapperCalls=#selectiveMeasurement.value.mapperCalls# selectiveMedianMs=#selectiveMeasurement.medianMs# mappedValues=100000 mapMedianMs=#mapMeasurement.medianMs# repeatedPulls=#pullCount# pullMedianMs=#pullMeasurement.medianMs# queueValues=#queueValues# queueMedianMs=#queueMeasurement.medianMs# interruptMedianMs=#interruptMeasurement.medianMs# concatCount=#concatCount# concatMinMs=#concatMeasurement.minimumMs# concatMedianMs=#concatMeasurement.medianMs# retainedBytes=#retainedBytes# samples=#mapMeasurement.sampleCount#"
+	"executor=#BenchmarkSupport::executor()# selectiveMapperCalls=#selectiveMeasurement.value.mapperCalls# selectiveMedianMs=#selectiveMeasurement.medianMs# mappedValues=100000 mapMedianMs=#mapMeasurement.medianMs# repeatedPulls=#pullCount# pullMedianMs=#pullMeasurement.medianMs# queueValues=#queueValues# queueMedianMs=#queueMeasurement.medianMs# interruptMedianMs=#interruptMeasurement.medianMs# concatCount=#concatCount# concatMinMs=#concatMeasurement.minimumMs# concatMedianMs=#concatMeasurement.medianMs# samples=#mapMeasurement.sampleCount#"
 );

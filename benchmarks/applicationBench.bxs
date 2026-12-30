@@ -287,4 +287,12 @@ function shutdown() {
 }
 
 shutdown();
+// Summarize only after the last timed batch. Keep raw deltas for comparisons.
+println( "BoxLang #report.boxlang# Java #report.java# executor=#report.executor# module=#report.module#" );
+for ( scenario in report.samples.keyArray().sort( "text" ) ) {
+	batches = report.samples[ scenario ];
+	nsPerOp = batches.map( row => row.ns / row.operations ).sort( "numeric" )[ 3 ];
+	bytesPerOp = batches.map( row => row.bytes / row.operations ).sort( "numeric" )[ 3 ];
+	println( "#scenario# medianNs/op=#round( nsPerOp )# ops/s=#round( 1000000000 / nsPerOp )# bytes/op=#round( bytesPerOp )#" );
+}
 println( "REPORT " & jsonSerialize( report ) );
