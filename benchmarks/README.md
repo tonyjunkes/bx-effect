@@ -212,6 +212,61 @@ check native controls, investigate repeatable regressions and record the
 evidence for accepting any trade-off. Timing flags never change the exit
 code. Failed correctness checks invalidate the comparison.
 
+### 2.0 and 3.0 application samples
+
+On Windows 11 (i9-11900K, Temurin 25.0.5.1, BoxLang 1.20.1+69, `io-tasks`,
+coverage off), `compare.py` compared 2.0 (`b8f9ded`) with 3.0 (`0ca2d2b`)
+in six pairs with alternating order. Each fresh JVM ran two warmups and
+five timed batches. Times are medians of JVM medians. Changes are medians of paired
+percentages, so they can differ from the ratio of the displayed times.
+Both sides passed the work counts above.
+
+| Scenario | 2.0 ms/op | 3.0 ms/op | 3.0 ops/s | Time change | Allocated bytes change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `native.success` | 0.316 | 0.272 | 3,671 | -7.9% | 0.0% |
+| `construct.success` | 0.544 | 0.543 | 1,841 | +2.4% | 0.0% |
+| `request.fresh.success` | 2.339 | 1.983 | 504 | -11.6% | -4.6% |
+| `request.reuse.success` | 1.594 | 1.569 | 637 | +6.7% | -5.3% |
+| `request.observed.success` | 1.473 | 2.094 | 478 | +33.7% | +3.0% |
+| `native.failure` | 0.099 | 0.098 | 10,197 | +9.8% | 0.0% |
+| `construct.failure` | 0.396 | 0.400 | 2,499 | +1.8% | 0.0% |
+| `request.fresh.failure` | 2.640 | 2.632 | 380 | -3.4% | -5.8% |
+| `request.reuse.failure` | 1.968 | 2.078 | 481 | -0.1% | -6.7% |
+| `request.observed.failure` | 2.045 | 2.483 | 403 | +25.2% | +3.4% |
+| `native.early` | 0.070 | 0.075 | 13,336 | -7.1% | 0.0% |
+| `stream.early` | 9.471 | 9.554 | 105 | -5.1% | -5.8% |
+| `native.delayed` | 13.694 | 13.253 | 75 | -3.7% | -0.2% |
+| `bounded.delayed` | 22.564 | 22.978 | 44 | +0.8% | -0.6% |
+| `service.local` | 4.954 | 4.409 | 227 | -6.2% | -7.5% |
+| `managed.cold` | 4.894 | 5.594 | 179 | +6.1% | -1.3% |
+| `managed.warm` | 2.189 | 2.724 | 367 | +25.5% | -2.7% |
+| `managed.shutdown` | 2.684 | 2.469 | 405 | -4.2% | -19.0% |
+
+In six earlier pairs against 2.0, observed success was the only review
+flag at `abbb81d` (+35.6% time, +7.8% bytes). With observers off, fresh
+and reused successes took 4.5% and 6.8% longer and allocated 4.6% and
+5.4% less, respectively. Native success time changed by +1.3%.
+
+Revision `0ca2d2b` checks the observer type and presence of a Fiber ID once
+per diagnostics instance. Only waits and cleanup need a clock read after
+the callback. Multiplying nanoseconds by 0.000001 avoids high-precision
+division.
+
+Three direct pairs against `abbb81d` repeated just the native, reused and
+observed requests with eight warmups and five batches of 64. Observed
+success and failure each allocated about 21 KB less per request in every
+pair. Observed success time changed by -16%, -15% and +29%. The consistent
+saving was allocation. The disabled path is unchanged.
+
+Timing remains sensitive to host load. Native success varied from -19%
+to +197% across the six pairs in the table. Three more pairs against 2.0
+with eight warmups and five batches of 64 requests or warm quotes showed
+`managed.warm` at -9.7%, native success at +22.0% and reused success at
++23.6%. Observed success (+33.5%) and failure (+28.9%) still exceeded
+the review threshold. The opt-in path retains a fresh event per callback
+for isolation, a UUID for correlation across Fibers and fractional timings
+through cleanup. These samples cannot isolate the cost of each guarantee.
+
 ## Running
 
 Run benchmarks from the repository root with the isolated test BoxLang home, so
