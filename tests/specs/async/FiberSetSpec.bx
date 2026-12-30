@@ -83,6 +83,7 @@ class extends="testbox.system.BaseSpec" {
 						.flatMap( () => Effect::sync( () => {
 							return {
 								stoppedAfterClear : stopped.get(),
+								terminatedAfterClear : first.isTerminated() && second.isTerminated(),
 								exits : [ first.awaitSync().cause().kind(), second.awaitSync().cause().kind() ]
 							};
 						} ) ) ) )
@@ -91,6 +92,7 @@ class extends="testbox.system.BaseSpec" {
 						.flatMap( ( laterValue ) => workers.join().map( () => [ cleared, clearedSize, laterValue ] ) ) ) ) );
 				var outcome = Effect::runSync( program );
 				expect( outcome[ 1 ].stoppedAfterClear ).toBe( 2 );
+				expect( outcome[ 1 ].terminatedAfterClear ).toBeTrue();
 				expect( outcome[ 1 ].exits ).toBe( [ "Interrupt", "Interrupt" ] );
 				expect( outcome[ 2 ] ).toBe( 0 );
 				expect( outcome[ 3 ] ).toBe( "after" );

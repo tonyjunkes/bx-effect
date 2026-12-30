@@ -479,9 +479,9 @@ class extends="testbox.system.BaseSpec" {
 								.map( ( finalSize ) => afterClear.append( { finalSize: finalSize } ) ) ) );
 					} );
 					var outcome = Effect::runSync( program );
-					expect( outcome.unstopped ).toBe( 0 );
-					expect( outcome.stopped ).toBe( outcome.started );
-					expect( outcome.finalSize ).toBe( 0 );
+					expect( outcome.unstopped ).toBe( 0, "Unpublished member termination after clear, iteration #iteration#" );
+					expect( outcome.stopped ).toBe( outcome.started, "Unreleased worker after clear, iteration #iteration#" );
+					expect( outcome.finalSize ).toBe( 0, "Nonempty set after drain, iteration #iteration#" );
 				}
 			} );
 
