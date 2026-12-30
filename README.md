@@ -1,7 +1,7 @@
 # BX Effect
 
 [![Latest published release](https://img.shields.io/github/v/release/tonyjunkes/bx-effect?style=flat-square&label=published)](https://github.com/tonyjunkes/bx-effect/releases)
-[![MIT license](https://img.shields.io/github/license/tonyjunkes/bx-effect?style=flat-square)](https://github.com/tonyjunkes/bx-effect/blob/main/LICENSE)
+[![MIT license](https://img.shields.io/github/license/tonyjunkes/bx-effect?style=flat-square)](https://github.com/tonyjunkes/bx-effect/blob/HEAD/LICENSE)
 
 BX Effect, inspired by [Effect](https://effect.website/), helps BoxLang applications handle failures, retries, and cleanup
 across a series of operations.
@@ -14,19 +14,25 @@ a request fails.
 
 ## Installation
 
-This guide covers the **3.0 preview**, which is under active development.
-For the published version, see the [release documentation][published].
+BX Effect 3.0 requires [BoxLang](https://boxlang.io/) **1.20.1 or later**
+and **Java 21 or later**.
 
-The preview requires [BoxLang](https://boxlang.io/) **1.20.1 or later**
-and **Java 21 or later**. From your project directory, install it with
-[CommandBox](https://www.ortussolutions.com/products/commandbox).
+From your project directory, install [BX Effect from ForgeBox](https://www.forgebox.io/view/bx-effect)
+with the BoxLang module manager.
 
 ```sh
-box install "ID=tonyjunkes/bx-effect#bx-effect-3.0" directory=boxlang_modules
+bx-module install bx-effect --local
 ```
 
-The package is `bx-effect`. Import it as `bxeffect`. Restart any running
-BoxLang runtime that needs to load the module.
+If you use [CommandBox](https://www.ortussolutions.com/products/commandbox),
+run this from the directory containing your application's `box.json`.
+
+```sh
+box install bx-effect
+```
+
+Import `bx-effect` as `bxeffect`. If your application is already running,
+restart it to load the module.
 
 ## Quick start
 
@@ -141,20 +147,19 @@ See [Contributing][contributing] to report a bug, run the tests, or propose a ch
 
 ## License
 
-[MIT](https://github.com/tonyjunkes/bx-effect/blob/main/LICENSE)
+[MIT](https://github.com/tonyjunkes/bx-effect/blob/HEAD/LICENSE)
 
-[published]: https://github.com/tonyjunkes/bx-effect/blob/main/README.md
-[start]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/getting-started.md
-[api]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/public-api.md
-[recipes]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/native-integrations.md
-[errors]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/error-model.md
-[time]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/schedules.md
-[concurrency]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/concurrency.md
-[resources]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/resources.md
-[services]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/services-and-layers.md
-[runtime]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/managed-runtime.md
-[streams]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/streams.md
-[observability]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/observability.md
-[migration]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/docs/migrating-to-3.0.md
-[skill]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/SKILL.md
-[contributing]: https://github.com/tonyjunkes/bx-effect/blob/bx-effect-3.0/CONTRIBUTING.md
+[start]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/getting-started.md
+[api]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/public-api.md
+[recipes]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/native-integrations.md
+[errors]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/error-model.md
+[time]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/schedules.md
+[concurrency]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/concurrency.md
+[resources]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/resources.md
+[services]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/services-and-layers.md
+[runtime]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/managed-runtime.md
+[streams]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/streams.md
+[observability]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/observability.md
+[migration]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/migrating-to-3.0.md
+[skill]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/SKILL.md
+[contributing]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/CONTRIBUTING.md
