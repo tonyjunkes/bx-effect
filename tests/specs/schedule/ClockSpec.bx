@@ -11,6 +11,20 @@ class extends="testbox.system.BaseSpec" {
 
 	function run() {
 		describe( "Runtime Clock and TestClock", () => {
+			it( "rejects invalid waits without moving the clock or losing a pending deadline", () => {
+				var runtime = new EffectRuntime( { clock: new TestClock() } );
+				var clock = runtime.clock();
+				var tomorrow = clock.sleep( 1, "day" );
+				for ( var timer in [ clock, new LiveClock() ] ) {
+					expect( () => timer.sleep( -1 ) ).toThrow( type: "bxeffect.InvalidDurationException" );
+				}
+				expect( () => clock.advance( 1, "fortnight" ) ).toThrow( type: "bxeffect.InvalidTimeUnitException" );
+				expect( clock.advance( 23, "h" ) ).toBe( 0 );
+				expect( tomorrow.isDone() ).toBeFalse();
+				expect( clock.advance( 1, "hour" ) ).toBe( 1 );
+				expect( tomorrow.isDone() ).toBeTrue();
+			} );
+
 			it( "maps Schedule singular and short units to their native Clock durations", () => {
 				var clock = new LiveClock();
 				var millisPerUnit = { millisecond: 1, ms: 1, second: 1000, s: 1000, minute: 60000, m: 60000, hour: 3600000, h: 3600000, day: 86400000, d: 86400000 };

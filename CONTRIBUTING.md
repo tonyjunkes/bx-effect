@@ -81,6 +81,12 @@ checkout link. Compilation errors, missing reports or zero hits in `Effect`
 or `EffectRuntime` fail the run. Module activation happens before capture
 and is checked separately by the module specs and installed consumer.
 
+BoxLang can record module imports under the checkout link and instance
+methods under the link's target. [ModuleCoverage](tests/resources/ModuleCoverage.bx)
+adds the hit counts for those two paths before TestBox generates reports.
+Each executable line still counts once. If instance methods appear uncovered
+despite passing specs, check both paths in the profiler.
+
 Open `tests/results/coverage/html/index.html` for line details. The same
 directory tree contains `lcov.info`, `cobertura.xml` and `summary.md` with
 missed lines by file. Coverage has no percentage threshold.
@@ -107,21 +113,26 @@ MiniServer JAR when the launcher is unavailable, or `BX_EFFECT_FRAMEWORK_PORT`
 to override port 8951. The normal CLI suite skips HTTP-only cases. The CLI and
 HTTP suites share `tests/boxlang.json`, which keeps CFML compatibility disabled.
 
-For a production install check, run `pwsh -File tests/consumer/check.ps1` from a
-clean checkout **before** installing development dependencies or creating the
-checkout link. The script installs the whole checkout into a fresh temporary
-directory containing spaces. It compares the package with the public file list,
-checks the loaded module path and public imports, then runs the installed
-README examples in separate CLI processes and compares their output.
+Run the production install check in a clean checkout **before** installing
+development dependencies or creating the checkout link.
+
+```bash
+boxlang --bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/consumer/check.bxs
+```
+
+The BoxLang script uses CommandBox to install into a temporary directory
+containing spaces. It verifies the public file list and executes each
+installed README example in its own CLI process, checking both output and
+the loaded module path. The ordinary suite covers individual operators.
 
 Pull requests to `main`, `develop` and `bx-effect-3.0` and releases from `main`
 share [Linux and Windows verification](.github/workflows). Linux tests the
 minimum, latest stable and snapshot runtimes. Every leg prepares frameworks
-and runs the ordinary suite and executor override. Latest stable also checks
-the production install, package metadata, release automation and ColdBox HTTP.
+and runs the ordinary suite. Latest stable also checks the executor override,
+production install, release automation and ColdBox HTTP.
 It supplies the ordinary JSON report to the coverage command via `--baseline`,
 adds the missed lines to the job summary and uploads the reports on success.
-Windows checks the production install, module activation and HTTP startup and
+Windows checks the production install and HTTP startup and
 shutdown on 1.20.1. Release publishing requires both workflows to pass and
 a `## <version>` heading in `CHANGELOG.md`. Run
 `bash tests/ci/release-workflow-test.sh` to exercise the workflow guards locally.

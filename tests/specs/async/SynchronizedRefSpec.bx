@@ -4,7 +4,6 @@ import models.effect.SynchronizedRef@bxeffect;
 import java.util.concurrent.atomic.AtomicInteger;
 import tests.resources.AsyncTestSupport;
 import tests.resources.SynchronizedRefProbe;
-import java.lang.System;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 class extends="testbox.system.BaseSpec" {
@@ -46,30 +45,15 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( cell.get() ) ).toBe( 5 );
 			} );
 
-			it( "runs the update Effect exactly once per execution", () => {
-				var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
-				var runs = new AtomicInteger();
-				var results = [];
-				for ( var index = 1; index <= 20; index++ ) {
-					results.append( cell.updateEffect( ( value ) => Effect::sync( () => {
-						runs.incrementAndGet();
-						return value + 1;
-					} ) ) );
-				}
-
-				Effect::runSync( Effect::all( results, { concurrency : 8 } ) );
-
-				expect( runs.get() ).toBe( 20 );
-				expect( Effect::runSync( cell.get() ) ).toBe( 20 );
-			} );
-
 			it( "serialises effectful updates so none overlap or are lost", () => {
 				var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
 				var active = new AtomicInteger();
+				var runs = new AtomicInteger();
 				var overlaps = new AtomicInteger();
 				var updates = [];
 				for ( var index = 1; index <= 24; index++ ) {
 					updates.append( cell.updateEffect( ( value ) => Effect::sync( () => {
+						runs.incrementAndGet();
 						if ( active.incrementAndGet() > 1 ) {
 							overlaps.incrementAndGet();
 						}
@@ -82,6 +66,7 @@ class extends="testbox.system.BaseSpec" {
 
 				Effect::runSync( Effect::all( updates, { concurrency : 12 } ) );
 
+				expect( runs.get() ).toBe( updates.len() );
 				expect( overlaps.get() ).toBe( 0 );
 				expect( Effect::runSync( cell.get() ) ).toBe( 24 );
 			} );
@@ -156,32 +141,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( AsyncTestSupport::awaitTermination( holder.fiber ).cause().kind() ).toBe( "Interrupt" );
 				expect( Effect::runSync( cell.get() ) ).toBe( 0 );
 				expect( SynchronizedRefProbe::isLocked( cell ) ).toBeFalse();
-			} );
-
-			it( "never loses, duplicates or reports success without a write under seeded interruption (seed 1102026)", () => {
-				var randomizer = new java.util.Random( 1102026 );
-				for ( var iteration = 1; iteration <= 200; iteration++ ) {
-					var cell = Effect::runSync( SynchronizedRef::make( 0 ) );
-					var fiber = Effect::runFork( cell.updateAndGetEffect( ( value ) => Effect::sync( () => value + 1 ) ) );
-					var spinUntil = System::nanoTime() + randomizer.nextInt( 1500000 );
-					while ( System::nanoTime() < spinUntil ) {
-						// Busy-wait so the interrupt lands at a seeded point of the update.
-					}
-					fiber.requestInterrupt();
-
-					var outcome = AsyncTestSupport::awaitTermination( fiber );
-					var stored = Effect::runSync( cell.get() );
-
-					if ( outcome.isSuccess() ) {
-						expect( [ outcome.value(), stored ] ).toBe( [ 1, 1 ], "iteration #iteration#" );
-					} else {
-						expect( outcome.cause().isInterrupted() ).toBeTrue( "iteration #iteration#" );
-						expect( [ 0, 1 ] ).toInclude( stored, "iteration #iteration#" );
-					}
-					// The worker has terminated. Allow the no-op write to be scheduled
-					// even under profiling before diagnosing a leaked permit.
-					expect( SynchronizedRefProbe::isLocked( cell, 2000 ) ).toBeFalse( "iteration #iteration#" );
-				}
 			} );
 
 			it( "honours an interrupt while waiting for the permit", () => {

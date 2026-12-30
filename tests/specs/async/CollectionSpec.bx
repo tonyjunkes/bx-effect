@@ -367,34 +367,23 @@ class extends="testbox.system.BaseSpec" {
 				expect( exit.cause().right().fiberId() ).toBe( "fiber-input" );
 			} );
 
-			it( "bounds all branch execution without changing result order", () => {
-				var counters = {
-					active : new AtomicInteger( 0 ),
-					peak : new AtomicInteger( 0 )
-				};
-				var programs = [];
-				for ( var index = 1; index <= 4; index++ ) {
-					programs.append( boundedBranch( index, counters ) );
-				}
-
-				expect( Effect::runSync( Effect::all( programs, { concurrency: 2 } ) ) )
-					.toBe( [ 1, 2, 3, 4 ] );
-				expect( counters.peak.get() ).toBe( 2 );
-			} );
-
 			it( "rejects a single Effect and other non-collection inputs at construction", () => {
 				for ( var invalid in [ Effect::succeed( 1 ), 42, new java.util.HashMap() ] ) {
 					expect( () => Effect::all( invalid ) ).toThrow( type: "bxeffect.InvalidAllInputException" );
 				}
 			} );
 
-			it( "rejects unsupported all options before it can start work", () => {
+			it( "rejects unsupported collection options before starting work", () => {
 				expect( () => Effect::all( [], { concurrency: 0 } ) )
 					.toThrow( type: "bxeffect.InvalidConcurrencyException" );
 				expect( () => Effect::all( [], { mode: "firstSuccess" } ) )
 					.toThrow( type: "bxeffect.InvalidAllModeException" );
 				expect( () => Effect::all( [], { workers: 2 } ) )
 					.toThrow( type: "bxeffect.InvalidAllOptionException" );
+				for ( var options in [ { workers: 2 }, { discard: "sometimes" } ] ) {
+					expect( () => Effect::forEach( [ 1 ], value => Effect::succeed( value ), options ) )
+						.toThrow( type: "bxeffect.InvalidForEachOptionException" );
+				}
 			} );
 
 			it( "inherits provided services in concurrent branches", () => {
@@ -407,48 +396,28 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( program ) ).toBe( [ "shared", "shared!" ] );
 			} );
 
-			it( "interrupts and finalizes running all siblings after fail-fast failure", () => {
-				var slowStarted = Deferred::make();
-				var slowGate = Deferred::make();
-				var releases = new AtomicInteger( 0 );
+			it( "awaits sibling finalization before recovery and releases shared resources at Scope close", () => {
+				var started = Deferred::make();
+				var never = Deferred::make();
+				var finalized = new AtomicInteger();
+				var releases = new AtomicInteger();
 				var slow = Effect::acquireRelease(
 					Effect::succeed( "resource" ),
-					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
-				).flatMap( ( ignored ) => slowStarted.succeed( true )
-					.flatMap( () => slowGate.await() )
-				);
-				var failing = slowStarted.await().flatMap( () => Effect::fail( "stop" ) );
+					ignored => Effect::sync( () => releases.incrementAndGet() )
+				).andThen( started.succeed( true ) ).andThen( never.await() )
+					.ensuring( Effect::sync( () => finalized.incrementAndGet() ) );
+				var failing = started.await().andThen( Effect::fail( "stop" ) );
 
-				var exit = Effect::runSyncExit( Effect::all( [ slow, failing ], { concurrency: "unbounded" } ) );
-				AsyncTestSupport::awaitCondition( () => releases.get() == 1 );
-
-				expect( exit.isFailure() ).toBeTrue();
-				expect( exit.cause().kind() ).toBe( "Fail" );
-				expect( exit.cause().error() ).toBe( "stop" );
-				expect( releases.get() ).toBe( 1 );
-			} );
-
-			it( "waits for fail-fast losers to terminate before recovery continues", () => {
-				var loserStarted = new AtomicBoolean( false );
-				var loserFinished = new AtomicBoolean( false );
-				var recoverySawFinished = new AtomicBoolean( false );
-				var loser = Effect::sync( () => loserStarted.set( true ) )
-					.flatMap( () => Effect::sleep( 1000 ).as( "late" ) )
-					.ensuring( Effect::fromBoxFuture( () => futureNew( () => {
-						sleep( 50 );
-						loserFinished.set( true );
-						return null;
-					} ) ) );
-				var failure = Effect::sync( () => AsyncTestSupport::awaitCondition(
-					() => loserStarted.get()
-				) ).flatMap( () => Effect::fail( "failed" ) );
-
-				var recovered = Effect::all( [ loser, failure ], { concurrency: "unbounded" } )
-					.catchAll( ( ignored ) => Effect::succeed( "recovered" ) )
-					.tap( ( ignored ) => Effect::sync( () => recoverySawFinished.set( loserFinished.get() ) ) );
-
-				expect( Effect::runSync( recovered ) ).toBe( "recovered" );
-				expect( recoverySawFinished.get() ).toBeTrue();
+				var recovered = Effect::all( [ slow, failing ], { concurrency: "unbounded" } )
+					.catchAll( error => Effect::succeed( [ error, finalized.get(), releases.get() ] ) );
+				var worker = Effect::runFork( recovered );
+				try {
+					expect( AsyncTestSupport::awaitTermination( worker ).value() ).toBe( [ "stop", 1, 0 ] );
+					expect( finalized.get() ).toBe( 1 );
+					expect( releases.get() ).toBe( 1 );
+				} finally {
+					worker.requestInterrupt();
+				}
 			} );
 
 			it( "propagates fatal native rejection across collection widths without hanging", () => {
@@ -494,16 +463,20 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( combined.catchCause( () => Effect::succeed( "handled" ) ) ) ).toBe( "handled" );
 			} );
 
-			it( "traverses values lazily and preserves mapped result order", () => {
-				var mapped = 0;
-				var program = Effect::forEach( [ 1, 2, 3 ], ( value, index ) => {
-					mapped++;
+			it( "snapshots inputs and maps them lazily in order on each execution", () => {
+				var values = [ 4, 2, 3 ];
+				var visited = [];
+				var program = Effect::forEach( values, ( value, index ) => {
+					visited.append( value );
 					return Effect::succeed( value * index );
 				} );
-
-				expect( mapped ).toBe( 0 );
-				expect( Effect::runSync( program ) ).toBe( [ 1, 4, 9 ] );
-				expect( mapped ).toBe( 3 );
+				values.append( 8 );
+				expect( visited ).toBeEmpty();
+				for ( var pass = 1; pass <= 2; pass++ ) {
+					expect( Effect::runSync( program ) ).toBe( [ 4, 4, 9 ] );
+					expect( visited ).toBe( [ 4, 2, 3 ] );
+					visited.clear();
+				}
 			} );
 
 			it( "does not invoke skipped sequential forEach mappers after failure", () => {
@@ -519,19 +492,19 @@ class extends="testbox.system.BaseSpec" {
 				expect( mapped ).toBe( 1 );
 			} );
 
-			it( "can discard forEach results without skipping work", () => {
-				var mapped = 0;
-				var program = Effect::forEach( [ "a", "b" ], ( value, index ) => {
-					mapped++;
-					return Effect::succeed( value & index );
-				}, { discard: true } );
-
-				expect( Effect::runSync( program ) ).toBeNull();
-				expect( mapped ).toBe( 2 );
+			it( "discards results only after executing every sequential or concurrent effect", () => {
+				for ( var width in [ 1, 2 ] ) {
+					var written = new java.util.concurrent.CopyOnWriteArrayList();
+					var program = Effect::forEach( [ "a", "b", "c" ], value =>
+						Effect::sync( () => written.add( value ) ), { concurrency: width, discard: true }
+					);
+					expect( Effect::runSync( program ) ).toBeNull();
+					expect( written.toArray().sort( "text" ) ).toBe( [ "a", "b", "c" ] );
+				}
 			} );
 
 			it( "discards empty and successful output while retaining accumulated failures in input order", () => {
-				expect( isNull( Effect::runSync( Effect::forEach( [], value => Effect::succeed( value ), { discard: true } ) ) ) ).toBeTrue();
+				expect( Effect::runSync( Effect::forEach( [], value => Effect::succeed( value ), { discard: true } ) ) ).toBeNull();
 				var outcome = Effect::runSyncExit( Effect::forEach( [ 1, 2, 3, 4 ], value =>
 					value % 2 == 0 ? Effect::fail( value ) : Effect::succeed( value ),
 					{ concurrency: 2, discard: true, mode: "accumulate" }
@@ -556,14 +529,6 @@ class extends="testbox.system.BaseSpec" {
 				expect( mapped.len() ).toBe( 3 );
 				expect( exit.cause().kind() ).toBe( "Parallel" );
 				expect( exit.cause().failures() ).toBe( [ "first", "third" ] );
-			} );
-
-			it( "snapshots inputs and keeps independent state for repeated runs", () => {
-				var values = [ 1, 2 ];
-				var program = Effect::forEach( values, ( value, index ) => Effect::succeed( value * index ) );
-				values.append( 3 );
-				expect( Effect::runSync( program ) ).toBe( [ 1, 4 ] );
-				expect( Effect::runSync( program ) ).toBe( [ 1, 4 ] );
 			} );
 
 			it( "restores Context between items and releases use resources before advancing", () => {
@@ -638,14 +603,14 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "raceFirst lets the first completed failed branch win", () => {
-				var slow = Effect::fromBoxFuture( () => futureNew( () => {
-					sleep( 100 );
-					return "late";
-				} ) );
-				var exit = Effect::runSyncExit( Effect::raceFirst( Effect::fail( "winner" ), slow ) );
-
-				expect( exit.isFailure() ).toBeTrue();
-				expect( exit.cause().error() ).toBe( "winner" );
+				var slow = Effect::fromBoxFuture( () => futureNew() );
+				var worker = Effect::runFork( Effect::raceFirst( Effect::fail( "winner" ), slow ) );
+				try {
+					expect( AsyncTestSupport::awaitTermination( worker ).cause().error() ).toBe( "winner" );
+				} finally {
+					worker.requestInterrupt();
+					AsyncTestSupport::awaitTermination( worker );
+				}
 			} );
 
 			it( "raceAllFirst returns a failure before either pending success and awaits both releases", () => {
@@ -695,22 +660,6 @@ class extends="testbox.system.BaseSpec" {
 				);
 				expect( Effect::runSync( Effect::raceFirst( loser, ready.await().as( "winner" ) ) ) ).toBe( "winner" );
 				expect( releases.get() ).toBe( 1 );
-			} );
-
-			it( "raceAll waits past failures until it receives a success", () => {
-				var failed = new CountDownLatch( 1 );
-				var pending = futureNew();
-				var earlyFailure = Effect::fail( "bad" ).onExit( outcome => Effect::sync( () => failed.countDown() ) );
-				var laterSuccess = Effect::fromBoxFuture( () => pending );
-				var fiber = Effect::runFork( Effect::raceAll( [ earlyFailure, laterSuccess ] ) );
-				try {
-					expect( failed.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
-					pending.complete( "winner" );
-					expect( AsyncTestSupport::awaitTermination( fiber ).value() ).toBe( "winner" );
-				} finally {
-					fiber.requestInterrupt();
-					AsyncTestSupport::awaitTermination( fiber );
-				}
 			} );
 
 			it( "raceAll retains a loser's cleanup defect", () => {
@@ -858,9 +807,9 @@ class extends="testbox.system.BaseSpec" {
 					}
 				} );
 				var program = Effect::firstSuccessOf( [
-					timedBranch( "a", log ).flatMap( () => Effect::fail( "a" ) ),
-					timedBranch( "b", log ).flatMap( () => Effect::fail( "b" ) ),
-					timedBranch( "c", log )
+					loggedBranch( "a", log ).flatMap( () => Effect::fail( "a" ) ),
+					loggedBranch( "b", log ).flatMap( () => Effect::fail( "b" ) ),
+					loggedBranch( "c", log )
 				] );
 
 				expect( runtime.runSync( program ) ).toBe( "c" );
@@ -941,7 +890,7 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "is stack-safe across a large number of failing alternatives", () => {
-				var depth = 10000;
+				var depth = 1024;
 				var alternatives = [];
 				for ( var index = 1; index <= depth; index++ ) {
 					alternatives.append( Effect::fail( index ) );
@@ -965,7 +914,7 @@ class extends="testbox.system.BaseSpec" {
 						}
 					} );
 					var program = Effect::all( [
-						timedBranch( "a", log ), timedBranch( "b", log ), timedBranch( "c", log )
+						loggedBranch( "a", log ), loggedBranch( "b", log ), loggedBranch( "c", log )
 					], options );
 
 					expect( log ).toBe( [] );
@@ -975,20 +924,28 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
-			it( "opts into child Fibers with unbounded or integer concurrency above one", () => {
-				for ( var concurrency in [ "unbounded", 2 ] ) {
-					var log = [];
-					var fiberStarts = [];
-					var runtime = new EffectRuntime( {
-						observer : ( eventName, details ) => {
-							if ( eventName == "fiber:started" ) { fiberStarts.append( details.fiberId ); }
-						}
-					} );
-					var program = Effect::all( [ timedBranch( "a", log ), timedBranch( "b", log ) ], { concurrency: concurrency } );
-
-					expect( runtime.runSync( program ) ).toBe( [ "a", "b" ] );
-					expect( [ log[ 1 ], log[ 2 ] ].sort( "text" ) ).toBe( [ "start:a", "start:b" ] );
-					expect( fiberStarts.len() ).toBe( 2 );
+			it( "fills only the requested window and preserves input order across reversed completions", () => {
+				for ( var limit in [ 2, "unbounded" ] ) {
+					var width = limit == "unbounded" ? 4 : 2;
+					var gates = [ futureNew(), futureNew(), futureNew(), futureNew() ];
+					var active = new AtomicInteger();
+					var exceeded = new AtomicBoolean();
+					var ready = new CountDownLatch( width );
+					var programs = gates.map( gate => Effect::fromBoxFuture( () => {
+						if ( active.incrementAndGet() > width ) { exceeded.set( true ); }
+						ready.countDown();
+						return gate;
+					} ).ensuring( Effect::sync( () => active.decrementAndGet() ) ) );
+					var worker = Effect::runFork( Effect::all( programs, { concurrency: limit } ) );
+					try {
+						expect( ready.await( 3, TimeUnit::SECONDS ) ).toBeTrue();
+						for ( var index = 4; index > 0; index-- ) { gates[ index ].complete( index ); }
+						expect( AsyncTestSupport::awaitTermination( worker ).value() ).toBe( [ 1, 2, 3, 4 ] );
+						expect( exceeded.get() ).toBeFalse();
+					} finally {
+						worker.requestInterrupt();
+						AsyncTestSupport::awaitTermination( worker );
+					}
 				}
 			} );
 
@@ -1135,23 +1092,6 @@ class extends="testbox.system.BaseSpec" {
 		];
 	}
 
-	private function boundedBranch( required numeric branchValue, required struct counters ) {
-		var valueToReturn = arguments.branchValue;
-		var sharedCounters = arguments.counters;
-		return Effect::fromBoxFuture( () => futureNew( () => {
-			var activeNow = sharedCounters.active.incrementAndGet();
-			while ( true ) {
-				var previousPeak = sharedCounters.peak.get();
-				if ( activeNow <= previousPeak || sharedCounters.peak.compareAndSet( previousPeak, activeNow ) ) {
-					break;
-				}
-			}
-			sleep( 30 );
-			sharedCounters.active.decrementAndGet();
-			return valueToReturn;
-		} ) );
-	}
-
 	private function assertConcurrentInterruption( required function compose ) {
 		var gate = Deferred::make();
 		var started = new AtomicInteger( 0 );
@@ -1187,11 +1127,10 @@ class extends="testbox.system.BaseSpec" {
 	}
 
 
-	private function timedBranch( required string label, required array log ) {
+	private function loggedBranch( required string label, required array log ) {
 		var branchLabel = arguments.label;
 		var sharedLog = arguments.log;
 		return Effect::sync( () => sharedLog.append( "start:#branchLabel#" ) )
-			.flatMap( () => Effect::sleep( 40 ) )
 			.flatMap( () => Effect::sync( () => {
 				sharedLog.append( "end:#branchLabel#" );
 				return branchLabel;

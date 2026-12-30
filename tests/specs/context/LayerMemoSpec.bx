@@ -249,7 +249,16 @@ class extends="testbox.system.BaseSpec" {
 				expect( builds ).toBe( 0 );
 				expect( Effect::runSync( program ) ).toBe( [ "provided", "outer" ] );
 				expect( events ).toBe( [ "release" ] );
+			} );
+
+			it( "rejects raw bindings and ambiguous Layer lifetime options at construction", () => {
+				var repository = ServiceTag::of( "memo/Repository" );
+				var live = Layer::succeed( repository, "provided" );
+				expect( () => Effect::service( repository ).provide( { repository: "raw" } ) )
+					.toThrow( type: "bxeffect.InvalidProvisionException" );
 				expect( () => Effect::service( repository ).provide( Context::empty(), { local: true } ) )
+					.toThrow( type: "bxeffect.InvalidProvisionException" );
+				expect( () => Effect::service( repository ).provide( live, { local: 1 } ) )
 					.toThrow( type: "bxeffect.InvalidProvisionException" );
 				expect( () => Effect::service( repository ).provide( live, { shared: true } ) )
 					.toThrow( type: "bxeffect.InvalidProvisionException" );

@@ -37,8 +37,7 @@ jobs:
 
       - name: Verify installed consumer
         if: matrix.boxlang-version == 'latest'
-        shell: pwsh
-        run: ./tests/consumer/check.ps1
+        run: boxlang --bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/consumer/check.bxs
 
       - name: Install development dependencies
         run: box install
@@ -67,16 +66,13 @@ jobs:
                then .totalSkipped == .totalSpecs else .totalSkipped == 0 end))' "$RUNNER_TEMP/tests/report.json"
 
       - name: Verify module setting override
+        if: matrix.boxlang-version == 'latest'
         run: |
           boxlang --bx-home .boxlang/test --bx-config tests/boxlang.executor-override.json testbox/system/runners/BoxLangRunner.bx \
             --directory=tests.specs.module --stream --write-report=true --write-json-report=true \
             --reportpath="$RUNNER_TEMP/override" --properties-summary=false --stacktrace=short
           jq -e '.totalFail == 0 and .totalError == 0 and .totalPass > 0' "$RUNNER_TEMP/override/report.json"
           jq -e '.totalSkipped == 0' "$RUNNER_TEMP/override/report.json"
-
-      - name: Inspect package metadata
-        if: matrix.boxlang-version == 'latest'
-        run: box package show
 
       - name: Verify coverage parity
         if: matrix.boxlang-version == 'latest'

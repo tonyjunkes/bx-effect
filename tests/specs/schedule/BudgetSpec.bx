@@ -23,6 +23,16 @@ class extends="testbox.system.BaseSpec" {
 				expect( Schedule::during( 0 ).next( 0, null, 0, 5000 ).continue ).toBeFalse();
 			} );
 
+			it( "preserves the original deadline on either side of a delay policy", () => {
+				var budget = Schedule::during( 100 );
+				var delay = Schedule::spaced( 10 );
+				for ( var policy in [ budget.and( delay ), delay.and( budget ) ] ) {
+					var decision = policy.next( 0, null, 500, 595, 500 );
+					expect( decision.deadline ).toBe( 600 );
+					expect( decision.delay ).toBe( 10 );
+				}
+			} );
+
 			it( "reads budgets through the shared unit aliases and fractional durations", () => {
 				expect( Schedule::during( 2, "s" ).next( 0, null, 0, 1999, 0 ).continue ).toBeTrue();
 				expect( Schedule::during( 2, "seconds" ).next( 0, null, 0, 2000, 0 ).continue ).toBeFalse();

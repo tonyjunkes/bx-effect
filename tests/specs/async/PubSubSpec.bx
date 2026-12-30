@@ -75,6 +75,8 @@ class extends="testbox.system.BaseSpec" {
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
 				expect( Effect::runSync( departingSubscription.unsubscribe() ) ).toBeTrue();
+				expect( departingSubscription.isShutdown() ).toBeTrue();
+				expect( activeSubscription.isShutdown() ).toBeFalse();
 				expect( Effect::runSync( activeSubscription.take() ) ).toBe( "first" );
 				blockedPublisher.joinSync();
 				expect( Effect::runSync( activeSubscription.take() ) ).toBe( "second" );
@@ -115,6 +117,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( pubSubSource.shutdown() ) ).toBeTrue();
 				expect( Effect::runSync( pubSubSource.shutdown() ) ).toBeFalse();
 				expect( pubSubSource.isShutdown() ).toBeTrue();
+				expect( subscription.isShutdown() ).toBeTrue();
 				expect( subscription.poll().isPresent() ).toBeFalse();
 
 				var takeExit = Effect::runSyncExit( subscription.take() );

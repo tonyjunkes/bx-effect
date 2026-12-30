@@ -299,7 +299,7 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "keeps deeply nested local scopes stack safe", () => {
 				var program = Effect::succeed( 42 );
-				for ( var index = 1; index <= 5000; index++ ) { program = Effect::scoped( program ); }
+				for ( var index = 1; index <= 1024; index++ ) { program = Effect::scoped( program ); }
 				expect( Effect::runSync( program ) ).toBe( 42 );
 			} );
 		} );

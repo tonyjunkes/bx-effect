@@ -25,6 +25,13 @@ class extends="testbox.system.BaseSpec" {
 				expect( mapped ).toBe( [ 1, 1 ] );
 			} );
 
+			it( "rejects negative or fractional demand and stops at an exhausted source", () => {
+				var source = Stream::fromArray( [ 1, 2 ] );
+				expect( () => source.take( -1 ) ).toThrow( type: "bxeffect.InvalidStreamCountException" );
+				expect( () => source.drop( 0.5 ) ).toThrow( type: "bxeffect.InvalidStreamCountException" );
+				expect( Effect::runSync( source.takeWhile( value => value < 3 ).runCollect() ) ).toBe( [ 1, 2 ] );
+			} );
+
 			it( "does not evaluate unused values through map, filter, and takeWhile", () => {
 				var mapped = [];
 				var filtered = [];

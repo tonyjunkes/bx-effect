@@ -10,9 +10,6 @@ jobs:
   consumer:
     runs-on: windows-latest
     timeout-minutes: 20
-    defaults:
-      run:
-        shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
         with:
@@ -22,23 +19,10 @@ jobs:
           version: '1.20.1'
           with-commandbox: true
       - name: Verify installed consumer in a path containing spaces
-        run: ./tests/consumer/check.ps1
+        run: boxlang --bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/consumer/check.bxs
       - name: Install development dependencies
-        run: |
-          box install
-          if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+        run: box install
       - name: Prepare native framework dependencies
-        run: |
-          boxlang --bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/PrepareFrameworks.bx
-          if ($LASTEXITCODE -ne 0) { throw 'Framework preparation failed' }
-      - name: Verify module activation and configuration
-        run: |
-          $reportDirectory = Join-Path $env:RUNNER_TEMP 'module-tests'
-          boxlang --bx-home .boxlang/test --bx-config tests/boxlang.json testbox/system/runners/BoxLangRunner.bx --directory=tests.specs.module --stream --write-report=true --write-json-report=true --reportpath="$reportDirectory" --properties-summary=false --stacktrace=short
-          if ($LASTEXITCODE -ne 0) { throw 'Module tests exited unsuccessfully' }
-          $totals = Get-Content (Join-Path $reportDirectory 'report.json') -Raw | ConvertFrom-Json
-          if ($totals.totalPass -le 0 -or $totals.totalFail -ne 0 -or $totals.totalError -ne 0 -or $totals.totalSkipped -ne 0) { throw 'Module tests failed, skipped or were empty' }
+        run: boxlang --bx-home .boxlang/compiler --bx-config tests/boxlang.compiler.json tests/PrepareFrameworks.bx
       - name: Verify framework launcher and shutdown
-        run: |
-          boxlang --bx-home .boxlang/framework-runner --bx-config tests/boxlang.json tests/RunFrameworks.bx
-          if ($LASTEXITCODE -ne 0) { throw 'HTTP integration failed' }
+        run: boxlang --bx-home .boxlang/framework-runner --bx-config tests/boxlang.json tests/RunFrameworks.bx

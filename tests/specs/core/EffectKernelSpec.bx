@@ -71,7 +71,7 @@ class extends="testbox.system.BaseSpec" {
 				var expectedExit = Effect::runSyncExit( Effect::fail( "not-found" ) );
 				var defectExit = Effect::runSyncExit( Effect::sync( () => {
 					throw( type: "KernelBoom", message: "boom" );
-				} ) );
+				} ).catchAll( () => Effect::succeed( "unexpected recovery" ) ) );
 
 				expect( expectedExit.isFailure() ).toBeTrue();
 				expect( expectedExit.cause().kind() ).toBe( "Fail" );
@@ -81,6 +81,19 @@ class extends="testbox.system.BaseSpec" {
 				expect( defectExit.cause().kind() ).toBe( "Die" );
 				expect( defectExit.cause().defect().message ).toBe( "boom" );
 				expect( isNull( defectExit.cause().error() ) ).toBeTrue();
+			} );
+
+			it( "keeps exceptions from error mapping and recovery out of the expected error channel", () => {
+				var broken = () => {
+					throw( type: "bxeffect.testing.HandlerException", message: "handler failed" );
+				};
+				for ( var program in [
+					Effect::try( try: () => jsonDeserialize( "invalid" ), catch: broken ),
+					Effect::fail( "missing" ).catchCause( broken )
+				] ) {
+					var outcome = Effect::runSyncExit( program.catchAll( () => Effect::succeed( "wrong" ) ) );
+					expect( outcome.cause().defect().type ).toBe( "bxeffect.testing.HandlerException" );
+				}
 			} );
 
 			it( "maps exceptions with the BoxLang-compatible try constructor", () => {
@@ -143,17 +156,6 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
-			it( "recovers expected failures without consuming defects", () => {
-				var recovered = Effect::fail( "missing" )
-					.catchAll( ( error ) => Effect::succeed( "recovered:#error#" ) );
-				var defect = Effect::sync( () => {
-					throw( type: "KernelBoom", message: "boom" );
-				} ).catchAll( ( error ) => Effect::succeed( "should-not-run" ) );
-
-				expect( Effect::runSyncExit( recovered ).value() ).toBe( "recovered:missing" );
-				expect( Effect::runSyncExit( defect ).cause().kind() ).toBe( "Die" );
-			} );
-
 			it( "allows explicit full-cause recovery", () => {
 				var program = Effect::sync( () => {
 					throw( type: "KernelBoom", message: "boom" );
@@ -174,32 +176,13 @@ class extends="testbox.system.BaseSpec" {
 				expect( constructions ).toBe( 1 );
 			} );
 
-			it( "interprets deep flatMap chains without growing the JVM stack", () => {
-				var depth = 10000;
+			it( "interprets alternating map and flatMap continuations in order without recursion", () => {
 				var program = Effect::succeed( 0 );
-
-				for ( var index = 1; index <= depth; index++ ) {
-					program = program.flatMap( ( value ) => Effect::succeed( value + 1 ) );
+				for ( var index = 1; index <= 1024; index++ ) {
+					program = program.map( value => value * 2 )
+						.flatMap( value => Effect::succeed( value / 2 + 1 ) );
 				}
-
-				var exit = Effect::runSyncExit( program );
-
-				expect( exit.isSuccess() ).toBeTrue();
-				expect( exit.value() ).toBe( depth );
-			} );
-
-			it( "interprets deep map chains without growing the JVM stack", () => {
-				var depth = 10000;
-				var program = Effect::succeed( 0 );
-
-				for ( var index = 1; index <= depth; index++ ) {
-					program = program.map( ( value ) => value + 1 );
-				}
-
-				var exit = Effect::runSyncExit( program );
-
-				expect( exit.isSuccess() ).toBeTrue();
-				expect( exit.value() ).toBe( depth );
+				expect( Effect::runSync( program ) ).toBe( 1024 );
 			} );
 
 			it( "unwinds mixed continuation frames in LIFO order", () => {

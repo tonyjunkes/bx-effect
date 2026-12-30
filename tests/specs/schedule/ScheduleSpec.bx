@@ -34,6 +34,24 @@ class extends="testbox.system.BaseSpec" {
 				expect( untilThree.next( 0, 3 ).continue ).toBeFalse();
 			} );
 
+			it( "rejects malformed policies and negative delays before execution", () => {
+				var program = Effect::succeed( "ready" );
+				expect( () => program.retry( { retries: 2 } ) ).toThrow( type: "bxeffect.InvalidScheduleException" );
+				expect( () => program.repeat( { times: -1 } ) ).toThrow( type: "bxeffect.InvalidScheduleException" );
+				expect( () => Schedule::spaced( -1 ) ).toThrow( type: "bxeffect.InvalidScheduleException" );
+				expect( () => Effect::sleep( -1 ) ).toThrow( type: "bxeffect.InvalidDurationException" );
+			} );
+
+			it( "propagates a throwing schedule predicate as a defect with the input that triggered it", () => {
+				var policy = Schedule::recurs( 1 ).whileInput( value => {
+					throw( type: "bxeffect.testing.PolicyException", message: "bad policy for #value#" );
+				} );
+				var retryOutcome = Effect::runSyncExit( Effect::fail( "busy" ).retry( policy ) );
+				var repeatOutcome = Effect::runSyncExit( Effect::succeed( "ready" ).repeat( policy ) );
+				expect( retryOutcome.cause().defect().message ).toBe( "bad policy for busy" );
+				expect( repeatOutcome.cause().defect().message ).toBe( "bad policy for ready" );
+			} );
+
 			it( "keeps jittered delays inside the configured range", () => {
 				var jittered = Schedule::spaced( 100 ).jittered( 0.5, 1.5 );
 				var distinct = {};

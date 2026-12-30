@@ -42,6 +42,9 @@ class {
 				browser: { outputDir: output & "/html" }
 			} }
 		);
+		var generator = new tests.resources.ModuleCoverage();
+		if ( !generator.configure() ) { reject( "BoxLang coverage is unavailable." ); }
+		suite.getCoverageService().setCoverageGenerator( generator );
 		println( suite.run() );
 		var results = suite.getResult();
 		var actual = outcomes( results.getMemento(), root, directory );

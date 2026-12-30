@@ -14,6 +14,25 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "ManagedRuntime", () => {
 
+			it( "retains the body and cleanup failures at the throwing boundary and stays usable", () => {
+				var tag = ServiceTag::of( "managed/Client" );
+				var managed = ManagedRuntime::make( Layer::succeed( tag, "ready" ) );
+				try {
+					var boundaryError = null;
+					try {
+						managed.runSync( Effect::fail( "write" ).ensuring( Effect::fail( "rollback" ) ) );
+					} catch ( any error ) {
+						boundaryError = error;
+					}
+					expect( boundaryError.type ).toBe( "bxeffect.EffectFailureException" );
+					expect( boundaryError.extendedInfo.failures() ).toBe( [ "write", "rollback" ] );
+					expect( boundaryError.extendedInfo.right().isCleanup() ).toBeTrue();
+					expect( managed.runSync( Effect::service( tag ) ) ).toBe( "ready" );
+				} finally {
+					managed.close();
+				}
+			} );
+
 			it( "reports a failed release once when shutdown interrupts a successful run during cleanup", () => {
 				var entered = new java.util.concurrent.CountDownLatch( 1 );
 				var resume = new java.util.concurrent.CountDownLatch( 1 );

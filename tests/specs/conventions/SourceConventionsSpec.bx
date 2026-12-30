@@ -29,7 +29,10 @@ class extends="testbox.system.BaseSpec" {
 		describe( "BoxLang source conventions", () => {
 
 			it( "finds the checkout sources", () => {
-				expect( variables.sources.len() ).toBeGT( 100 );
+				var paths = variables.sources.map( source => source.path );
+				for ( var path in [ "ModuleConfig.bx", "models/effect/Effect.bx", "tests/Coverage.bx", "examples/native/ImportRecords.bx", "benchmarks/applicationBench.bxs" ] ) {
+					expect( paths ).toInclude( path );
+				}
 			} );
 
 			it( "indents with tabs and uses LF line endings", () => {
