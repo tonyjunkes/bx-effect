@@ -230,6 +230,12 @@ Scope the first caller's Context is visible. When the caller is inside a
 shorter lifetime, the shared execution uses the owner's bindings. A missing
 dependency there is a defect. Avoid capturing shorter-lived handles.
 
+Every reader gets the complete Exit, including any cleanup failures. If all
+readers leave before receiving it, the owning Scope reports the unobserved
+cleanup once when it closes. A reader in an enclosing Scope may still be
+waiting at that point. If it also leaves without receiving the Exit, the
+run reports the cleanup when it ends.
+
 ## Semaphore
 
 `Semaphore` limits how many Fibers run a critical section at once. Waiters

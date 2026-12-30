@@ -984,19 +984,16 @@ class {
 			// Claim recovery before opening its replacement so this operator cannot
 			// repeatedly recover a failure from the recovery Stream itself.
 			var failedCursor = stateToUse.cursor;
-			return failedCursor.close().exit().flatMap( ( closeExit ) => {
-				// A failed release prevents replacement acquisition and retains the
-				// original pull Cause followed by the cleanup Cause.
-				if ( closeExit.isFailure() ) {
-					return Effect::haltInstruction( Cause::sequential( pullCause, closeExit.cause().asCleanup() ) );
-				}
-				return Effect::suspend( () => recoveryHandler( pullCause ).openCursor() ).flatMap(
+			// Keep the failed close on the failure path through pending interruption.
+			return failedCursor.close().foldCause(
+				closeCause => Effect::haltInstruction( Cause::sequential( pullCause, closeCause.asCleanup() ) ),
+				() => Effect::suspend( () => recoveryHandler( pullCause ).openCursor() ).flatMap(
 					( recoveryCursor ) => {
 						stateToUse.cursor = recoveryCursor;
 						return recoveryCursor.pull( requested );
 					}
-				);
-			} );
+				)
+			);
 		}, stateToUse.typed );
 	}
 

@@ -219,6 +219,37 @@ class extends="testbox.system.BaseSpec" {
 				expect( calls.get() ).toBe( 1 );
 			} );
 
+			it( "retains only unobserved cleanup when the sole reader leaves before the shared failure", () => {
+				var releasing = futureNew();
+				var resume = futureNew();
+				var finished = futureNew();
+				// The reader has terminated by interruption. Only the shared child
+				// can complete normally before the owner leaves its Scope.
+				var runtime = new EffectRuntime( { observer: ( eventName, details ) => {
+					if ( eventName == "fiber:completed" ) { finished.complete( true ); }
+				} } );
+				var source = Effect::fail( "read" ).ensuring( Effect::fromBoxFuture( () => {
+					releasing.complete( true );
+					return resume;
+				} ).andThen( Effect::fail( "release" ) ) );
+				var program = Effect::scoped( source.cached().flatMap( memo =>
+					memo.fork().flatMap( reader =>
+						Effect::fromBoxFuture( () => releasing ).andThen( reader.interrupt() )
+							.andThen( Effect::sync( () => resume.complete( true ) ) )
+							.andThen( Effect::fromBoxFuture( () => finished ) )
+					)
+				) );
+				var owner = runtime.runFork( program.exit() );
+				try {
+					var outcome = AsyncTestSupport::awaitTermination( owner ).value();
+					expect( outcome.isFailure() ).toBeTrue();
+					expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:release:cleanup" ] );
+				} finally {
+					resume.complete( true );
+					owner.requestInterrupt();
+				}
+			} );
+
 			it( "does not cancel the shared run when the caller that started it is interrupted", () => {
 				var waiting = new CopyOnWriteArrayList();
 				var calls = new AtomicInteger( 0 );
@@ -359,6 +390,18 @@ class extends="testbox.system.BaseSpec" {
 				expect( calls.get() ).toBe( 1 );
 			} );
 
+			it( "leaves a failure completed during shutdown to the outer reader even if it resumes after close", () => {
+				var terminal = readDuringShutdown( false );
+				for ( var outcome in terminal.value().value() ) {
+					expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:read:primary", "Fail:release:cleanup" ] );
+				}
+			} );
+
+			it( "retains cleanup at run close if the last outer reader cancels before consuming the published failure", () => {
+				var terminal = readDuringShutdown( true );
+				expect( describeReasons( terminal.cause() ) ).toBe( [ "Fail:release:cleanup" ] );
+			} );
+
 			it( "retries for an outer caller and reports failed cleanup once when the owner interrupts a failed body during release", () => {
 				for ( var failRelease in [ true, false ] ) {
 					var closing = futureNew();
@@ -449,6 +492,67 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 		} );
+	}
+
+	/** Holds the outer reader between publication and replay while the local Scope closes. */
+	private any function readDuringShutdown( required boolean cancelReader ) {
+		var blocked = new CopyOnWriteArrayList();
+		var first = futureNew();
+		var releasing = futureNew();
+		var resume = futureNew();
+		var published = futureNew();
+		var closed = futureNew();
+		var readerId = "";
+		var calls = new AtomicInteger();
+		var runtime = new EffectRuntime( { observer: ( eventName, details ) => {
+			if ( eventName == "effect:resumed" && details.fiberId == readerId ) {
+				published.complete( true );
+				closed.get( 5000 );
+			}
+		} } );
+		// Cancellation runs this callback on the closing thread, before
+		// shutdown can signal the next child (the shared execution).
+		var signalled = first.onError( error => {
+			resume.complete( true );
+			return published.get( 5000 );
+		} );
+		var source = Effect::sync( () => calls.incrementAndGet() ).andThen( Effect::fail( "read" ) )
+			.ensuring( Effect::fromBoxFuture( () => {
+				releasing.complete( true );
+				return resume;
+			} ).andThen( Effect::fail( "release" ) ) );
+		var localExit = null;
+		var cancel = arguments.cancelReader;
+		var program = Effect::scope().flatMap( outer => {
+			var caller = null;
+			return Effect::scoped(
+				AsyncTestSupport::recordWorker( blocked ).andThen( Effect::fromBoxFuture( () => first ) ).fork()
+					.andThen( Effect::sync( () => AsyncTestSupport::awaitBlockedWorkers( blocked, 1 ) ) )
+					.andThen( source.cached() ).flatMap( memo => ( cancel ? memo : memo.exit().zip( memo.exit() ) ).forkIn( outer ) )
+					.flatMap( reader => {
+						caller = reader;
+						readerId = reader.id();
+						return Effect::fromBoxFuture( () => releasing );
+					} )
+			).exit().flatMap( outcome => {
+				localExit = outcome;
+				if ( cancel ) { caller.requestInterrupt(); }
+				closed.complete( true );
+				return caller.await();
+			} );
+		} );
+		var owner = runtime.runFork( program );
+		try {
+			var terminal = AsyncTestSupport::awaitTermination( owner, 10000 );
+			expect( signalled.get( 5000 ) ).toBeTrue();
+			expect( calls.get() ).toBe( 1 );
+			expect( localExit.isSuccess() ).toBeTrue( localExit.isSuccess() ? "" : localExit.cause().pretty() );
+			return terminal;
+		} finally {
+			resume.complete( true );
+			closed.complete( true );
+			owner.requestInterrupt();
+		}
 	}
 
 	private array function describeReasons( required any failureCause ) {

@@ -49,6 +49,38 @@ class extends="testbox.system.BaseSpec" {
 				expect( releases ).toBe( 1 );
 			} );
 
+			it( "keeps the pull and failed inner release when interrupted during outer release before recovery", () => {
+				var closing = futureNew();
+				var resume = futureNew();
+				var recovered = false;
+				var source = Stream::acquireRelease(
+					Effect::succeed( "outer" ),
+					outer => Effect::fromBoxFuture( () => {
+						closing.complete( true );
+						return resume;
+					} ),
+					outer => Stream::acquireRelease(
+						Effect::succeed( "inner" ), inner => Effect::fail( "release" ), inner => Stream::fail( "pull" )
+					)
+				).catchAll( error => {
+					recovered = true;
+					return Stream::succeed( "replacement" );
+				} );
+				var worker = Effect::runFork( source.runDrain() );
+				try {
+					closing.get( 5000 );
+				} finally {
+					worker.requestInterrupt();
+					resume.complete( true );
+				}
+				var failureCause = AsyncTestSupport::awaitTermination( worker ).cause();
+				expect( failureCause.isInterrupted() ).toBeTrue();
+				expect( failureCause.failures() ).toBe( [ "pull", "release" ] );
+				expect( failureCause.reasons().filter( reason => reason.kind() == "Fail" )
+					.map( reason => reason.isCleanup() ) ).toBe( [ false, true ] );
+				expect( recovered ).toBeFalse();
+			} );
+
 			it( "does not retain a completed PubSub consumer in bounded backpressure", () => {
 				var pubSubSource = PubSub::bounded( 1 );
 				try {
