@@ -24,7 +24,7 @@ boxlang --bx-home .boxlang/test --bx-config tests/boxlang.json testbox/system/ru
 
 `test:prepare` first links `.boxlang/modules/bxeffect` to the checkout, a
 junction on Windows and a symbolic link elsewhere. The test configs load the
-module only from that link, so a neighbouring folder, such as another worktree
+module only from that link, so a neighboring folder, such as another worktree
 or project, is never loaded in its place. It then rebuilds the pinned
 ColdBox/cbproxies sources using the selected runtime's native compiler. Their published package contains snapshot-generated
 bytecode that stable runtimes may not load. Source checksums, compilation results,

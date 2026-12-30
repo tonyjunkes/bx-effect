@@ -81,7 +81,7 @@ required service.
 
 **Interruption**
 
-An outcome indicating that work was cancelled. Requesting interruption does
+An outcome indicating that work was canceled. Requesting interruption does
 not guarantee that the work has already stopped.
 
 **Cause**
