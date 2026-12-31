@@ -127,7 +127,6 @@ framework_preparation() {
 }
 verification_matrix() {
   local version
-  triggers "$pr" | grep -Fxq '      - bx-effect-3.0'
   grep -Fxq "          version: '1.20.1'" "$windows"
   jq -e '.boxlang.minimumVersion == "1.20.1" and .devDependencies.testbox == "7.3.1" and ((.dependencies // {}) | length) == 0' "$root/box.json"
   for version in "          - '1.20.1'" '          - latest' '          - snapshot'; do

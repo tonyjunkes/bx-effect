@@ -125,7 +125,7 @@ containing spaces. It verifies the public file list and executes each
 installed README example in its own CLI process, checking both output and
 the loaded module path. The ordinary suite covers individual operators.
 
-Pull requests to `main`, `develop` and `bx-effect-3.0` and releases from `main`
+Pull requests to `main` and `develop` and releases from `main`
 share [Linux and Windows verification](.github/workflows). Linux tests the
 minimum, latest stable and snapshot runtimes. Every leg prepares frameworks
 and runs the ordinary suite. Latest stable also checks the executor override,
