@@ -120,15 +120,28 @@ class {
 			var rightDecision = rightSchedule.next( recurrence, value, scheduledAt, nowMillis, startedAt );
 			var leftDelay = toMillis( leftDecision.delay, leftDecision.unit );
 			var rightDelay = toMillis( rightDecision.delay, rightDecision.unit );
-			var nextDelay = leftDecision.continue && rightDecision.continue
-				? min( leftDelay, rightDelay )
-				: ( leftDecision.continue ? leftDelay : rightDelay );
+			var leftPermits = permitsStart( leftDecision, leftDelay, nowMillis );
+			var rightPermits = permitsStart( rightDecision, rightDelay, nowMillis );
+			if ( leftPermits && rightPermits ) {
+				return {
+					continue : true,
+					deadline : alternativeDeadline( leftDecision, rightDecision ),
+					delay : min( leftDelay, rightDelay ),
+					unit : "milliseconds",
+					nextScheduledAt : firstScheduledAt( leftDecision, rightDecision )
+				};
+			}
+			// Keep one policy's delay with its own deadline. When neither fits, a later
+			// maxDelay() may still shorten the wait, so leave the budget check to the runtime.
+			var useLeft = leftPermits || ( !rightPermits && leftDecision.continue
+				&& ( !rightDecision.continue || leftDelay <= rightDelay ) );
+			var chosen = useLeft ? leftDecision : rightDecision;
 			return {
-				continue : leftDecision.continue || rightDecision.continue,
-				deadline : alternativeDeadline( leftDecision, rightDecision ),
-				delay : nextDelay,
+				continue : chosen.continue,
+				deadline : chosen.deadline ?: null,
+				delay : useLeft ? leftDelay : rightDelay,
 				unit : "milliseconds",
-				nextScheduledAt : firstScheduledAt( leftDecision, rightDecision )
+				nextScheduledAt : chosen.nextScheduledAt ?: null
 			};
 		} );
 	}
@@ -433,14 +446,14 @@ class {
 		return min( arguments.leftDecision.deadline, arguments.rightDecision.deadline );
 	}
 
-	/** Either continuing policy can allow a start, including one with no deadline. */
+	/** Whether a policy continues and its own delay ends inside its own budget. */
+	private static boolean function permitsStart( required struct decision, required numeric delay, required numeric nowMillis ) {
+		return arguments.decision.continue && ( isNull( arguments.decision.deadline )
+			|| arguments.nowMillis + arguments.delay < arguments.decision.deadline );
+	}
+
+	/** Two permitting policies share the later deadline, so a late wake can still satisfy either. */
 	private static any function alternativeDeadline( required struct leftDecision, required struct rightDecision ) {
-		if ( !arguments.leftDecision.continue ) {
-			return arguments.rightDecision.deadline ?: null;
-		}
-		if ( !arguments.rightDecision.continue ) {
-			return arguments.leftDecision.deadline ?: null;
-		}
 		if ( isNull( arguments.leftDecision.deadline ) || isNull( arguments.rightDecision.deadline ) ) {
 			return null;
 		}

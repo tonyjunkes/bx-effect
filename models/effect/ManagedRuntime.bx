@@ -229,21 +229,22 @@ class {
 			variables.managedMemo = buildMemo;
 			variables.buildFiber = buildFiber;
 			variables.buildOutcomeFuture = buildOutcome;
-			// Publish the attempt before attaching a callback that may run inline.
-			// A successful future also serves later runs without per-run Context futures.
-			buildFiber.terminationFuture().handle( ( buildExit, error ) => {
-				try {
-					if ( !isNull( error ) ) { buildOutcome.completeExceptionally( error ); }
-					else { buildOutcome.complete( finishBuildAttempt( buildExit, buildScope ) ); }
-				} catch ( any completionError ) {
-					buildOutcome.completeExceptionally( completionError );
-				}
-				return null;
-			} );
-			return { closed: false, outcomeFuture: buildOutcome, layerMemo: buildMemo };
 		} finally {
 			variables.lock.unlock();
 		}
+		// Publish the attempt first and attach outside the lock: a build that already
+		// failed runs its finalizers inline here.
+		// A successful future also serves later runs without per-run Context futures.
+		buildFiber.terminationFuture().handle( ( buildExit, error ) => {
+			try {
+				if ( !isNull( error ) ) { buildOutcome.completeExceptionally( error ); }
+				else { buildOutcome.complete( finishBuildAttempt( buildExit, buildScope ) ); }
+			} catch ( any completionError ) {
+				buildOutcome.completeExceptionally( completionError );
+			}
+			return null;
+		} );
+		return { closed: false, outcomeFuture: buildOutcome, layerMemo: buildMemo };
 	}
 
 	/**

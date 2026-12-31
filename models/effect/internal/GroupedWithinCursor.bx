@@ -39,7 +39,7 @@ class {
 	Effect function open( required any source ) {
 		// An empty Layer owns the pull lifetime without adding bindings or
 		// hiding builds inherited from the consumer behind a fresh memo.
-		return variables.pump.open( arguments.source, Layer::merge( [] ) ).as( this );
+		return Effect::handoffInstruction( variables.pump.open( arguments.source, Layer::merge( [] ) ).as( this ) );
 	}
 
 	/**

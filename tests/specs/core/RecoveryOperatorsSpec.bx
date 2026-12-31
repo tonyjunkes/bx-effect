@@ -249,6 +249,22 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSync( program.provideService( tag, "outer" ) ) ).toBe( "outer" );
 			} );
 
+			it( "runs whole collections inside a handler that received the Fiber's interruption", () => {
+				var pending = futureNew();
+				var waiting = futureNew();
+				var steps = [ 1, 2 ].map( value => Effect::succeed( value ) );
+				var fiber = Effect::runFork( Effect::fromBoxFuture( () => { waiting.complete( true ); return pending; } )
+					.catchCause( failureCause => Effect::forEach( [ 1, 2 ], value => Effect::succeed( value ) )
+						.zip( Effect::all( steps ) )
+						.zip( Effect::all( steps, { concurrency: 2 } ) )
+						.zip( Effect::race( Effect::succeed( "first" ), Effect::fail( "second" ) ) ) ) );
+				waiting.get( 5000 );
+				fiber.requestInterrupt();
+				var outcome = AsyncTestSupport::awaitTermination( fiber );
+				expect( outcome.isSuccess() ).toBeTrue( outcome.isSuccess() ? "" : outcome.cause().pretty() );
+				expect( outcome.value() ).toBe( [ [ [ [ 1, 2 ], [ 1, 2 ] ], [ 1, 2 ] ], "first" ] );
+			} );
+
 			it( "ends in interruption when the Fiber is interrupted while the handler runs", () => {
 				var handlerStarted = Deferred::make();
 				var fiber = Effect::runFork( Effect::die( "bug" ).catchDefect( ( defect ) => handlerStarted.succeed( true )

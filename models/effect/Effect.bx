@@ -254,8 +254,20 @@ class {
 	}
 
 	/**
+	 * Lets the program's outermost step receive an opened cursor before pending interruption is observed.
+	 * Without it, an interruption between opening and ownership would lose the cursor and its release.
+	 *
+	 * @program Map, flatMap, foldCause or acquireUseRelease step that only wraps or stores the cursor.
+	 */
+	static Effect function handoffInstruction( required Effect program ) {
+		var instruction = structCopy( arguments.program.instructionNode() );
+		instruction.handoff = true;
+		return new Effect( instruction );
+	}
+
+	/**
 	 * Transfers child cleanup ownership before exposing its already-completed outcome.
-	 * @childFiber Child Fiber owning cleanup provenance.
+	 * @childFiber Child Fiber, or another source of `takeCleanupFailure()`, owning cleanup provenance.
 	 * @outcome Completed child Exit.
 	 */
 	static Effect function adoptFiberExitInstruction( required any childFiber, required any outcome ) {

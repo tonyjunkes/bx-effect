@@ -1,3 +1,5 @@
+import models.effect.Deferred@bxeffect;
+import models.effect.Queue@bxeffect;
 import models.effect.Effect@bxeffect;
 import models.effect.internal.LayerRecipe@bxeffect;
 import models.effect.Cause@bxeffect;
@@ -312,6 +314,34 @@ class extends="testbox.system.BaseSpec" {
 				expect( result[ 1 ] ).toBe( "outer" );
 				expect( result[ 2 ].failures() ).toBe( [ "body", "child", "local", "service" ] );
 				expect( result[ 2 ].reasons().map( reason => reason.isCleanup() ) ).toBe( [ false, true, true, true ] );
+			} );
+
+			it( "keeps a service's own worker running until the body's resources and children have finished", () => {
+				var writer = ServiceTag::of( "memoFork/QueueWriter" );
+				var events = new ConcurrentLinkedQueue();
+				var live = Layer::effect( writer, Effect::suspend( () => {
+					var inbox = Queue::unbounded();
+					var work = null;
+					work = () => inbox.take().flatMap( message => {
+						events.add( message.text );
+						return message.written.succeed( true );
+					} ).flatMap( () => work() );
+					return Effect::suspend( work ).fork().as( { write: text => {
+						var written = Deferred::make();
+						return inbox.offer( { text: text, written: written } ).andThen( written.await() );
+					} } );
+				} ).tap( service => Effect::acquireRelease( Effect::succeed( null ), () => Effect::sync( () => events.add( "service closed" ) ) ) ) );
+				var body = Effect::service( writer ).flatMap( service =>
+					Effect::acquireRelease( Effect::succeed( null ), () => service.write( "release" ).timeout( 5, "seconds" ) )
+						.andThen( Effect::sleep( 10000 ).ensuring( service.write( "child" ).timeout( 5, "seconds" ) ).fork() )
+						.andThen( service.write( "body" ) )
+				);
+				var outcome = Effect::runSyncExit( body.provide( live ) );
+				expect( outcome.isSuccess() ).toBeTrue( outcome.isSuccess() ? "" : outcome.cause().pretty() );
+				var log = events.toArray();
+				expect( log[ log.len() ] ).toBe( "service closed" );
+				expect( log[ log.len() - 1 ] ).toBe( "release" );
+				expect( log ).toInclude( "body" );
 			} );
 
 			it( "does not reuse a released provide build from a Fiber that outlives the provide", () => {

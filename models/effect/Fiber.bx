@@ -213,6 +213,15 @@ class {
 	}
 
 	/**
+	 * Internal: lets the owning Scope forget this Fiber once its cleanup failure is claimed.
+	 *
+	 * @listener Zero-argument callback run at most once.
+	 */
+	void function onCleanupClaimed( required function listener ) {
+		variables.control.onCleanupClaimed( arguments.listener );
+	}
+
+	/**
 	 * Selects the future whose completion this handle reports as public completion.
 	 */
 	private any function completionSource() {

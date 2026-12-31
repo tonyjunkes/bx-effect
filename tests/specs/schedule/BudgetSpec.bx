@@ -96,6 +96,33 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+			it( "never pairs one alternative's delay with the other's budget", () => {
+				var cases = [
+					// 30 s fits once, then only the 200 s policy may start.
+					{ policy: Schedule::spaced( 30 ).upTo( 60 ).or( Schedule::spaced( 200 ) ), starts: [ 0, 30, 230, 430 ] },
+					{ policy: Schedule::spaced( 200 ).or( Schedule::spaced( 30 ).upTo( 60 ) ), starts: [ 0, 30, 230, 430 ] },
+					// The first policy never fits its own budget. The second fits once.
+					{ policy: Schedule::spaced( 120 ).upTo( 60 ).or( Schedule::spaced( 200 ).upTo( 300 ) ), starts: [ 0, 200 ] },
+					{ policy: Schedule::spaced( 120 ).upTo( 60 ).or( Schedule::spaced( 400 ).upTo( 300 ) ), starts: [ 0 ] },
+					// A cap applied after or() can still bring a wait inside its budget.
+					{ policy: Schedule::spaced( 120 ).upTo( 60 ).or( Schedule::spaced( 400 ).upTo( 50 ) ).maxDelay( 25 ), starts: [ 0, 25, 50 ] }
+				];
+				for ( var example in cases ) {
+					var now = 0;
+					var starts = [];
+					// Advance by exactly the requested delay, so only the policy decides each start.
+					var clock = {
+						now: () => now,
+						sleep: ( duration, unit ) => { now += duration; return futureNew( () => null ); }
+					};
+					new EffectRuntime( { clock: clock } ).runSyncExit(
+						Effect::suspend( () => { starts.append( now ); return Effect::fail( "busy" ); } )
+							.retry( example.policy.and( Schedule::recurs( 3 ) ) )
+					);
+					expect( starts ).toBe( example.starts );
+				}
+			} );
+
 			it( "keeps the failed attempt when a retry wakes at the deadline", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );

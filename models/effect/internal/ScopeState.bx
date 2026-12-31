@@ -117,9 +117,8 @@ class {
 			variables.children.add( childFiber );
 			var childToRemove = childFiber;
 			childFiber.terminationFuture().then( ( ignored ) => {
-				if ( !childToRemove.hasCleanupFailure() ) {
-					variables.children.remove( childToRemove );
-				}
+				// Keep a failed release until someone claims it, then forget the child.
+				childToRemove.onCleanupClaimed( () => variables.children.remove( childToRemove ) );
 				return null;
 			} );
 			return childFiber;

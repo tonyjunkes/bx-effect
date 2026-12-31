@@ -334,7 +334,8 @@ class {
 						kind : "FoldCause",
 						onFailure : current.onFailure,
 						onSuccess : current.onSuccess,
-						typedRecovery : structKeyExists( current, "typedRecovery" )
+						typedRecovery : structKeyExists( current, "typedRecovery" ),
+						handoff : structKeyExists( current, "handoff" )
 					} );
 					current = current.effect.instructionNode();
 					break;
@@ -503,6 +504,7 @@ class {
 		if ( successFrame.kind == "RegisterUseFinalizer" ) {
 			state.continuations.addLast( {
 				kind : "Ensuring",
+				handoff : successFrame.handoff,
 				handler : resourceReleaseHandler( successFrame.release, current.value )
 			} );
 			current = resourceUseInstruction( successFrame.use, current.value );
@@ -529,11 +531,21 @@ class {
 			return current;
 		}
 		if ( successFrame.kind == "ProvideLayer" ) {
-			// Keep the build Scope through the body. Its later acquisitions
-			// release first, after all children have finished.
+			try {
+				// The body needs its own lifetime: its releases may call a service
+				// whose worker Fibers stop when the build Scope closes.
+				var bodyScope = state.scope.openLocalScope( state.context, state.layerMemo );
+			} catch ( any error ) {
+				return interruptionOrDefectInstruction( error, state.controlState );
+			}
+			state.continuations.addLast( {
+				kind : "CloseLocalScope",
+				scope : state.scope,
+				layerMemo : state.layerMemo
+			} );
+			state.scope = bodyScope;
 			state.context = state.context.merge( current.value );
-			current = successFrame.effect.instructionNode();
-			return current;
+			return successFrame.effect.instructionNode();
 		}
 		if ( successFrame.kind == "CompleteLayerBuild" ) {
 			try {
@@ -1186,6 +1198,7 @@ class {
 			case "AcquireUseRelease":
 				state.continuations.addLast( {
 					kind : "RegisterUseFinalizer",
+					handoff : structKeyExists( current, "handoff" ),
 					use : current.use,
 					release : current.release
 				} );
@@ -1387,7 +1400,11 @@ class {
 		if ( arguments.instruction.kind != "Succeed" || arguments.continuations.isEmpty() ) {
 			return false;
 		}
-		var frameKind = arguments.continuations.peekLast().kind;
+		var nextFrame = arguments.continuations.peekLast();
+		if ( structKeyExists( nextFrame, "handoff" ) && nextFrame.handoff ) {
+			return true;
+		}
+		var frameKind = nextFrame.kind;
 		return frameKind == "RegisterFinalizer"
 			|| frameKind == "RegisterUseFinalizer"
 			|| frameKind == "CloseLocalScope"
@@ -1645,12 +1662,16 @@ class {
 		if ( !isNull( state.controlState ) && state.controlState.isInterrupted() ) {
 			var fiberId = state.controlState.fiberId();
 			var prior = progress.failureCause;
+			// An item left the interruption unhandled, so it ends the collection too.
 			if ( !isNull( prior ) && CauseRecovery::interruptsFiber( prior, fiberId ) ) {
 				return haltInstruction( prior );
 			}
-			var interruption = Cause::interrupt( fiberId );
-			return haltInstruction( !isNull( prior ) && prior.hasCleanup()
-				? Cause::sequential( interruption, prior ) : interruption );
+			// Once a handler has received the interruption, its remaining items still run.
+			if ( !state.interruptionObserved ) {
+				var interruption = Cause::interrupt( fiberId );
+				return haltInstruction( !isNull( prior ) && prior.hasCleanup()
+					? Cause::sequential( interruption, prior ) : interruption );
+			}
 		}
 		if ( progress.index > instruction.values.len() ) {
 			return !isNull( progress.failureCause )
@@ -1691,6 +1712,7 @@ class {
 	) {
 		var programs = instruction.effects;
 		var controlState = state.controlState;
+		var waitControl = collection.waitControl;
 		var options = instruction.options;
 		var discardResults = structKeyExists( options, "discard" ) && options.discard;
 		if ( programs.len() == 0 ) {
@@ -1708,8 +1730,8 @@ class {
 			// Drain published failures before admitting more work, including the initial window.
 			var canAdmit = nextIndex <= programs.len() && running.count() < concurrencyLimit;
 			var completedResult = canAdmit && ( running.isEmpty() || options.mode == "accumulate" )
-				? null : awaitCompletion( collection, controlState, !canAdmit );
-			if ( !isNull( controlState ) && controlState.isInterrupted() ) {
+				? null : awaitCompletion( collection, waitControl, !canAdmit );
+			if ( !isNull( waitControl ) && waitControl.isInterrupted() ) {
 				return finishCollection( collection, controlState );
 			}
 			if ( isNull( completedResult ) ) {
@@ -1775,6 +1797,8 @@ class {
 	private struct function completionQueue( required struct state ) {
 		return {
 			target: state.scope.target( state.context, state.layerMemo ),
+			// A handler that already received this Fiber's interruption may still run collections.
+			waitControl: state.interruptionObserved ? null : state.controlState,
 			lock: new java.util.concurrent.locks.ReentrantLock(), queue: new ArrayDeque(), signal: null,
 			running: structNew( "ordered" ), earlierCleanup: null, diagnostics: state.diagnostics
 		};
@@ -1860,9 +1884,10 @@ class {
 	) {
 		var programs = instruction.effects;
 		var controlState = state.controlState;
+		var waitControl = collection.waitControl;
 		var running = collection.running;
 		for ( var index = 1; index <= programs.len(); index++ ) {
-			if ( !isNull( controlState ) && controlState.isInterrupted() ) {
+			if ( !isNull( waitControl ) && waitControl.isInterrupted() ) {
 				return finishCollection( collection, controlState );
 			}
 			startQueuedChild( programs[ index ], index, collection );
@@ -1870,8 +1895,8 @@ class {
 		var failuresByIndex = {};
 
 		while ( running.count() > 0 ) {
-			var completed = awaitCompletion( collection, controlState );
-			if ( !isNull( controlState ) && controlState.isInterrupted() ) {
+			var completed = awaitCompletion( collection, waitControl );
+			if ( !isNull( waitControl ) && waitControl.isInterrupted() ) {
 				return finishCollection( collection, controlState );
 			}
 			structDelete( running, completed.index );
@@ -1979,10 +2004,10 @@ class {
 	/**
 	 * Claims a completed child's cleanup and transfers it to this run's control.
 	 *
-	 * @childFiber Completed child whose terminal cleanup may be unclaimed.
+	 * @childFiber Completed child, or a cached execution's claim, whose cleanup may be unclaimed.
 	 * @controlState Optional parent Fiber control.
 	 */
-	private any function observeChildCleanup( required Fiber childFiber, any controlState = null ) {
+	private any function observeChildCleanup( required any childFiber, any controlState = null ) {
 		var cleanupCause = arguments.childFiber.takeCleanupFailure();
 		if ( !isNull( cleanupCause ) ) {
 			recordCleanup( cleanupCause, arguments.controlState );

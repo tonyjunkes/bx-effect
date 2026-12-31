@@ -158,7 +158,7 @@ class {
 	}
 
 	/**
-	 * Acquires per-consumer resources with both early cursor release and an idempotent Scope fallback.
+	 * Acquires per-consumer resources, released once by cursor close or as soon as opening fails or is interrupted.
 	 *
 	 * @acquire Effect producing the resource; failed acquisition does not register release.
 	 * @release Callback receiving the acquired resource and returning its cleanup Effect.
@@ -173,21 +173,18 @@ class {
 		var releaseFunction = arguments.release;
 		var useFunction = arguments.use;
 		return new Stream( () => {
-			var released = new java.util.concurrent.atomic.AtomicBoolean( false );
-			// Cursor close releases early; Scope cleanup is the acquisition fallback.
-			// Both paths share one claim, including when release itself fails.
-			var releaseOnce = ( resource ) => Effect::suspend( () =>
-				released.compareAndSet( false, true ) ? releaseFunction( resource ) : Effect::succeed( null )
-			);
-			return Effect::acquireRelease( acquireProgram, releaseOnce ).flatMap( ( resource ) =>
-				Effect::suspend( () => useFunction( resource ).openCursor() ).foldCause(
-					( acquisitionCause ) => Effect::haltInstruction( acquisitionCause ).ensuring( releaseOnce( resource ) ),
-					( innerCursor ) => Effect::succeed( new StreamCursor(
+			// The use boundary owns the resource until the cursor does. Handoffs keep
+			// interruption from arriving between those two owners.
+			return Effect::handoffInstruction( Effect::acquireUseRelease(
+				acquireProgram,
+				( resource ) => Effect::handoffInstruction( Effect::suspend( () => useFunction( resource ).openCursor() ).map(
+					( innerCursor ) => new StreamCursor(
 						( demand ) => innerCursor.pull( demand ),
-						() => innerCursor.close().ensuring( releaseOnce( resource ) )
-					) )
-				)
-			);
+						() => innerCursor.close().ensuring( Effect::suspend( () => releaseFunction( resource ) ) )
+					)
+				) ),
+				( resource, openingExit ) => openingExit.isSuccess() ? Effect::succeed( null ) : releaseFunction( resource )
+			) );
 		} );
 	}
 
@@ -212,9 +209,7 @@ class {
 	 */
 	static Stream function fromPubSub( required any pubSubSource ) {
 		var sourcePubSub = arguments.pubSubSource;
-		return new Stream( () => Effect::acquireRelease(
-			sourcePubSub.subscribe(), ( subscription ) => subscription.unsubscribe().asVoid()
-		).map(
+		return new Stream( () => Effect::handoffInstruction( sourcePubSub.subscribe().map(
 			( subscription ) => new StreamCursor(
 				() => subscription.take()
 					.map( ( value ) => attempt( [ value ] ) )
@@ -222,7 +217,7 @@ class {
 					.catchTag( "SubscriptionShutdown", ( ignored ) => Effect::succeed( attempt() ) ),
 				() => subscription.unsubscribe().asVoid()
 			)
-		) );
+		) ) );
 	}
 
 	/**
@@ -299,9 +294,9 @@ class {
 			}
 			if ( limit > 1 ) {
 				var sourceStream = this;
-				return new Stream( () => Effect::scope().flatMap( ( currentScope ) => sourceStream.openCursor().map(
+				return new Stream( () => Effect::scope().flatMap( ( currentScope ) => Effect::handoffInstruction( sourceStream.openCursor().map(
 					( sourceCursor ) => new ConcurrentMapCursor( sourceCursor, mapValue, limit, unordered, currentScope.runRoot() )
-				) ) );
+				) ) ) );
 			}
 		}
 		return transformCursor( ( sourceCursor ) => new StreamCursor(
@@ -456,11 +451,11 @@ class {
 		if ( arguments.duration < 0 ) {
 			throw( type: "bxeffect.InvalidDurationException", message: "Stream.groupedWithin() requires a non-negative duration" );
 		}
-		if ( limit == 1 || arguments.duration == 0 ) { return grouped( 1 ); }
-		var duration = arguments.duration;
-		var unit = arguments.unit;
+		// Convert first so an unknown unit fails here even when no timer is needed.
+		var delay = SleepDuration::milliseconds( arguments.duration, arguments.unit );
+		if ( limit == 1 || delay == 0 ) { return grouped( 1 ); }
 		return new Stream( () => new Effect( { kind: "CurrentClock" } ).flatMap( clock =>
-			new GroupedWithinCursor( limit, SleepDuration::milliseconds( duration, unit ), clock ).open( source )
+			new GroupedWithinCursor( limit, delay, clock ).open( source )
 		) );
 	}
 
@@ -534,7 +529,7 @@ class {
 	Stream function flatMap( required function mapper ) {
 		var outerStream = this;
 		var mapValue = arguments.mapper;
-		return new Stream( () => outerStream.openCursor().map( ( outerCursor ) => {
+		return new Stream( () => Effect::handoffInstruction( outerStream.openCursor().map( ( outerCursor ) => {
 			var flatMapState = {
 				outer : outerCursor,
 				inner : null,
@@ -547,7 +542,7 @@ class {
 					? flatMapState.outer.close()
 					: flatMapState.inner.close().ensuring( flatMapState.outer.close() )
 			);
-		} ) );
+		} ) ) );
 	}
 
 	/**
@@ -581,13 +576,13 @@ class {
 	Stream function ensuring( required Effect finalizer ) {
 		var sourceStream = this;
 		var finalizerProgram = arguments.finalizer;
-		return new Stream( () => sourceStream.openCursor()
-			.catchCause( ( openingCause ) => Effect::haltInstruction( openingCause ).ensuring( finalizerProgram ) )
-			.map( ( sourceCursor ) => new StreamCursor(
+		return new Stream( () => Effect::handoffInstruction( sourceStream.openCursor().foldCause(
+			( openingCause ) => Effect::haltInstruction( openingCause ).ensuring( finalizerProgram ),
+			( sourceCursor ) => Effect::succeed( new StreamCursor(
 				( demand ) => sourceCursor.pull( demand ),
 				() => sourceCursor.close().ensuring( finalizerProgram )
 			) )
-		);
+		) ) );
 	}
 
 	/**
@@ -602,12 +597,12 @@ class {
 			return new Stream( () => new StreamPump().open( sourceStream, provided ) );
 		}
 		// An existing Context only changes visible bindings.
-		return new Stream( () => sourceStream.openCursor().provide( provided ).map(
+		return new Stream( () => Effect::handoffInstruction( sourceStream.openCursor().provide( provided ).map(
 			( sourceCursor ) => new StreamCursor(
 				( demand ) => sourceCursor.pull( demand ).provide( provided ),
 				() => sourceCursor.close().provide( provided )
 			)
-		) );
+		) ) );
 	}
 
 	/**
@@ -709,7 +704,7 @@ class {
 	private Stream function transformCursor( required function transformation ) {
 		var sourceStream = this;
 		var transform = arguments.transformation;
-		return new Stream( () => sourceStream.openCursor().map( transform ) );
+		return new Stream( () => Effect::handoffInstruction( sourceStream.openCursor().map( transform ) ) );
 	}
 
 	/**
@@ -724,7 +719,7 @@ class {
 		var recoveryHandler = arguments.handler;
 		var shouldRecover = arguments.predicate;
 		var typedRecovery = arguments.typed;
-		return new Stream( () => recoverCause(
+		return new Stream( () => Effect::handoffInstruction( recoverCause(
 			sourceStream.openCursor(),
 			( openingCause ) => shouldRecover( openingCause )
 				? Effect::suspend( () => recoveryHandler( openingCause ).openCursor() )
@@ -741,7 +736,7 @@ class {
 					() => recoveryState.cursor.close()
 				) );
 			}
-		) );
+		) ) );
 	}
 
 	/**
@@ -869,7 +864,7 @@ class {
 	 */
 	private static Effect function openConcatParts( required array parts ) {
 		var streams = arguments.parts;
-		return streams[ 1 ].openCursor().map( ( firstCursor ) => {
+		return Effect::handoffInstruction( streams[ 1 ].openCursor().map( ( firstCursor ) => {
 			var concatState = {
 				streams : streams,
 				index : 1,
@@ -881,7 +876,7 @@ class {
 					? Effect::succeed( null )
 					: concatState.current.close()
 			);
-		} );
+		} ) );
 	}
 
 	/**
@@ -898,21 +893,30 @@ class {
 				return Effect::succeed( attempt() );
 			}
 			stateToUse.index++;
-			return stateToUse.streams[ stateToUse.index ].openCursor().flatMap( ( nextCursor ) => {
+			return Effect::handoffInstruction( stateToUse.streams[ stateToUse.index ].openCursor().flatMap( ( nextCursor ) => {
 				stateToUse.current = nextCursor;
 				return Effect::suspend( () => concatPartsPull( stateToUse, requested ) );
-			} );
+			} ) );
 		}
 		return stateToUse.current.pull( requested ).flatMap( ( batchAttempt ) => {
 			if ( batchAttempt.isPresent() ) {
 				return Effect::succeed( batchAttempt );
 			}
-			var completedCursor = stateToUse.current;
-			stateToUse.current = null;
-			return completedCursor.close().flatMap(
-				( ignored ) => Effect::suspend( () => concatPartsPull( stateToUse, requested ) )
-			);
+			// Keep the cursor reachable until its release has finished.
+			return closeCompletely( stateToUse.current ).flatMap( ( ignored ) => {
+				stateToUse.current = null;
+				return Effect::suspend( () => concatPartsPull( stateToUse, requested ) );
+			} );
 		} );
+	}
+
+	/**
+	 * Closes a cursor in the middle of a consumption as cleanup, so interruption cannot stop it halfway.
+	 *
+	 * @cursor Exhausted or failed cursor whose resources precede the next source.
+	 */
+	private static Effect function closeCompletely( required any cursor ) {
+		return Effect::succeed( null ).ensuring( arguments.cursor.close() );
 	}
 
 	/**
@@ -931,22 +935,21 @@ class {
 				if ( innerAttempt.isPresent() ) {
 					return Effect::succeed( innerAttempt );
 				}
-				var completedInner = stateToUse.inner;
-				stateToUse.inner = null;
-				return completedInner.close().flatMap(
-					( ignored ) => Effect::suspend( () => flatMapPull( stateToUse, mapValue, requested ) )
-				);
+				return closeCompletely( stateToUse.inner ).flatMap( ( ignored ) => {
+					stateToUse.inner = null;
+					return Effect::suspend( () => flatMapPull( stateToUse, mapValue, requested ) );
+				} );
 			} );
 		}
 		if ( stateToUse.index <= stateToUse.pending.len() ) {
 			var outerValue = stateToUse.pending[ stateToUse.index ];
 			stateToUse.index++;
-			return Effect::suspend( () => mapValue( outerValue ).openCursor() ).flatMap(
+			return Effect::handoffInstruction( Effect::suspend( () => mapValue( outerValue ).openCursor() ).flatMap(
 				( innerCursor ) => {
 					stateToUse.inner = innerCursor;
 					return Effect::suspend( () => flatMapPull( stateToUse, mapValue, requested ) );
 				}
-			);
+			) );
 		}
 		return stateToUse.outer.pull( 1 ).flatMap( ( outerAttempt ) => {
 			if ( !outerAttempt.isPresent() ) {
@@ -985,14 +988,14 @@ class {
 			// repeatedly recover a failure from the recovery Stream itself.
 			var failedCursor = stateToUse.cursor;
 			// Keep the failed close on the failure path through pending interruption.
-			return failedCursor.close().foldCause(
+			return closeCompletely( failedCursor ).foldCause(
 				closeCause => Effect::haltInstruction( Cause::sequential( pullCause, closeCause.asCleanup() ) ),
-				() => Effect::suspend( () => recoveryHandler( pullCause ).openCursor() ).flatMap(
+				() => Effect::handoffInstruction( Effect::suspend( () => recoveryHandler( pullCause ).openCursor() ).flatMap(
 					( recoveryCursor ) => {
 						stateToUse.cursor = recoveryCursor;
 						return recoveryCursor.pull( requested );
 					}
-				)
+				) )
 			);
 		}, stateToUse.typed );
 	}

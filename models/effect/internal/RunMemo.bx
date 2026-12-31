@@ -166,7 +166,7 @@ class {
 		// The owner waits for publication before claiming child cleanup. Leave
 		// interrupted attempts on the child. Only replayable failures transfer.
 		if ( memoized && !isNull( arguments.worker ) && arguments.worker.hasCleanupFailure() ) {
-			replay = retainUntilRead( arguments.runRoot, arguments.entry, arguments.worker.takeCleanupFailure(), replay );
+			replay = retainUntilRead( arguments.runRoot, arguments.entry, arguments.worker.takeCleanupFailure(), arguments.outcome );
 		}
 		if ( arguments.entry.outcome.complete( { replay: replay, memoized: memoized } ) && !memoized ) {
 			forget( arguments.runRoot, arguments.entry );
@@ -174,19 +174,20 @@ class {
 	}
 
 	/** Keeps the cleanup claim separate from the complete failure replayed to every reader. */
-	private Effect function retainUntilRead( required any runRoot, required struct entry, required Cause cleanup, required Effect replay ) {
+	private Effect function retainUntilRead( required any runRoot, required struct entry, required Cause cleanup, required any outcome ) {
 		var memoEntry = arguments.entry;
-		var failure = arguments.replay;
+		var failure = arguments.outcome;
 		memoEntry.pending = new AtomicReference( arguments.cleanup );
 		if ( memoEntry.ownerState !== arguments.runRoot ) {
 			memoEntry.ownerState.addFinalizer( () => memoEntry.outsideReaders.get() == 0
 				? unobservedCleanup( memoEntry ) : Effect::succeed( null ), Context::empty() );
 		}
-		return Effect::suspend( () => {
-			// Return Halt directly so pending interruption cannot erase a claimed failure.
-			memoEntry.pending.set( null );
-			return failure;
-		} );
+		// The first reader takes the claim onto its own Fiber, so a losing or unjoined
+		// child still reports it. Adoption and the failure form a single step, leaving
+		// no gap for pending interruption to erase a claimed failure.
+		return Effect::adoptFiberExitInstruction(
+			{ takeCleanupFailure: () => memoEntry.pending.getAndSet( null ) }, failure
+		);
 	}
 
 	/**

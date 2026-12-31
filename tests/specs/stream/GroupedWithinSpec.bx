@@ -44,6 +44,8 @@ class extends="testbox.system.BaseSpec" {
 				expect( () => rows.groupedWithin( 0, 1 ) ).toThrow( "bxeffect.InvalidStreamCountException" );
 				expect( () => rows.groupedWithin( 1.5, 1 ) ).toThrow( "bxeffect.InvalidStreamCountException" );
 				expect( () => rows.groupedWithin( 2, -1 ) ).toThrow( "bxeffect.InvalidDurationException" );
+				expect( () => rows.groupedWithin( 2, 1, "fortnights" ) ).toThrow( "bxeffect.InvalidTimeUnitException" );
+				expect( () => rows.groupedWithin( 1, 1, "fortnights" ) ).toThrow( "bxeffect.InvalidTimeUnitException" );
 				expect( Effect::runSync( rows.groupedWithin( 2, 0 ).runCollect() ) ).toBe( [ [ 1 ], [ 2 ], [ 3 ] ] );
 			} );
 

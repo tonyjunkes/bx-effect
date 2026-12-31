@@ -297,6 +297,20 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+			it( "forgets a finished child once its failed release has been claimed", () => {
+				var enclosing = new ScopeState();
+				var failing = Effect::fail( "work" ).ensuring( Effect::fail( "release" ) );
+				var claimed = failing.fork().flatMap( child => child.join().exit() );
+				var unclaimed = failing.fork().flatMap( child => child.await() );
+				var runtime = new EffectRuntime();
+				runtime.runSyncExitWithContext( claimed.andThen( claimed ), Context::empty(), null, enclosing );
+				AsyncTestSupport::awaitCondition( () => enclosing.stopChildren().isEmpty() );
+				var second = new ScopeState();
+				runtime.runSyncExitWithContext( unclaimed, Context::empty(), null, second );
+				expect( second.shutdownChildren().failures() ).toBe( [ "release" ] );
+				expect( second.stopChildren() ).toBeEmpty();
+			} );
+
 			it( "keeps deeply nested local scopes stack safe", () => {
 				var program = Effect::succeed( 42 );
 				for ( var index = 1; index <= 1024; index++ ) { program = Effect::scoped( program ); }

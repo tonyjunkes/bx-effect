@@ -250,6 +250,23 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+			it( "reports a failed release read only by a race loser or an unjoined child", () => {
+				var source = Effect::fail( "read" ).ensuring( Effect::fail( "release" ) );
+				var readers = [
+					// The winner succeeds only after the losing reader has received the failure.
+					memo => Effect::suspend( () => {
+						var read = Deferred::make();
+						return Effect::race( memo.ensuring( read.succeed( true ) ), read.await().as( "winner" ) );
+					} ),
+					memo => memo.fork().flatMap( child => child.await() ).as( "finished" )
+				];
+				for ( var read in readers ) {
+					var outcome = Effect::runSyncExit( source.cached().flatMap( read ) );
+					expect( outcome.isFailure() ).toBeTrue();
+					expect( describeReasons( outcome.cause() ) ).toBe( [ "Fail:release:cleanup" ] );
+				}
+			} );
+
 			it( "does not cancel the shared run when the caller that started it is interrupted", () => {
 				var waiting = new CopyOnWriteArrayList();
 				var calls = new AtomicInteger( 0 );
