@@ -11,6 +11,12 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+		static.Exit = Exit;
+	}
+
 	variables.source = null;
 	variables.mapper = null;
 	variables.permits = null;
@@ -61,21 +67,21 @@ class {
 	 */
 	Effect function pull( numeric demand = 2147483647 ) {
 		var requested = arguments.demand;
-		return Effect::suspend( () => {
-			if ( variables.closed.get() || requested <= 0 ) { return Effect::succeed( attempt() ); }
+		return static.Effect::suspend( () => {
+			if ( variables.closed.get() || requested <= 0 ) { return static.Effect::succeed( attempt() ); }
 			// Refill only on the next demand: take(1) must not start a replacement.
-			var refill = variables.owePermit ? variables.permits.release() : Effect::succeed( null );
+			var refill = variables.owePermit ? variables.permits.release() : static.Effect::succeed( null );
 			variables.owePermit = false;
-			return Effect::startStreamMapInstruction( this ).flatMap( () => refill ).flatMap( () => nextValue() );
+			return static.Effect::startStreamMapInstruction( this ).flatMap( () => refill ).flatMap( () => nextValue() );
 		} );
 	}
 
 	/** Keeps the source producer alive after exhaustion until the cursor closes. */
 	Effect function producerProgram() {
-		return Effect::scoped( produce().flatMap( () => Effect::fromBoxFuture( () => variables.holdOpen ) )
+		return static.Effect::scoped( produce().flatMap( () => static.Effect::fromBoxFuture( () => variables.holdOpen ) )
 			// Pulls may acquire resources in this Scope. Finish their users before release,
 			// leaving mapper cleanup claims with the consumer to avoid duplicate Causes.
-			.ensuring( Effect::sync( () => variables.mapperScope.stopChildren() ).asVoid() ) );
+			.ensuring( static.Effect::sync( () => variables.mapperScope.stopChildren() ).asVoid() ) );
 	}
 
 	/** Reports whether the interpreter has installed the producer handle. */
@@ -104,8 +110,8 @@ class {
 			}
 			var value = batch.get()[ 1 ];
 			var index = variables.nextInput++;
-			return Effect::forkInScopeInstruction(
-				Effect::scoped( Effect::suspend( () => variables.mapper( value ) ) ),
+			return static.Effect::forkInScopeInstruction(
+				static.Effect::scoped( static.Effect::suspend( () => variables.mapper( value ) ) ),
 				variables.mapperScope, false, start => trackMapper( start(), index )
 			).flatMap( () => produce() );
 		} );
@@ -137,7 +143,7 @@ class {
 
 	/** Drains observed failures before delivering a ready value or awaiting another event. */
 	private Effect function nextValue() {
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			var notification = variables.events.poll();
 			if ( notification.isPresent() ) {
 				return acceptEvent( notification.get() ).flatMap( () => nextValue() );
@@ -152,10 +158,10 @@ class {
 				else { variables.nextOutput++; }
 				variables.delivered++;
 				variables.owePermit = true;
-				return Effect::succeed( attempt( [ value ] ) );
+				return static.Effect::succeed( attempt( [ value ] ) );
 			}
 			return variables.sourceDone && variables.delivered == variables.total
-				? Effect::succeed( attempt() )
+				? static.Effect::succeed( attempt() )
 				: variables.events.take().flatMap( event => acceptEvent( event ) ).flatMap( () => nextValue() );
 		} );
 	}
@@ -169,14 +175,14 @@ class {
 		if ( notification.kind == "end" ) {
 			variables.sourceDone = true;
 			variables.total = notification.total;
-			return Effect::succeed( null );
+			return static.Effect::succeed( null );
 		}
 		if ( !isNull( notification.error ) ) {
 			// Canceled public completion has no Exit; close collects terminal cleanup.
-			if ( ThrowablePolicy::isCancellation( notification.error ) ) { return Effect::succeed( null ); }
-			return Effect::sync( () => throw( object: notification.error ) );
+			if ( ThrowablePolicy::isCancellation( notification.error ) ) { return static.Effect::succeed( null ); }
+			return static.Effect::sync( () => throw( object: notification.error ) );
 		}
-		return Effect::adoptFiberExitInstruction( notification.fiber, notification.outcome ).map( value => {
+		return static.Effect::adoptFiberExitInstruction( notification.fiber, notification.outcome ).map( value => {
 			if ( notification.kind == "mapped" ) {
 				variables.ready[ notification.index ] = value;
 				if ( variables.unordered ) { variables.deliveryOrder.addLast( notification.index ); }
@@ -187,17 +193,17 @@ class {
 
 	/** Stops admission, awaits producer and mapper cleanup, then closes the upstream cursor. */
 	Effect function close() {
-		return Effect::suspend( () => {
-			if ( !variables.closed.compareAndSet( false, true ) ) { return Effect::succeed( null ); }
-			return Effect::sync( () => {
-				if ( isNull( variables.producer ) ) { return Exit::success( null ); }
+		return static.Effect::suspend( () => {
+			if ( !variables.closed.compareAndSet( false, true ) ) { return static.Effect::succeed( null ); }
+			return static.Effect::sync( () => {
+				if ( isNull( variables.producer ) ) { return static.Exit::success( null ); }
 				variables.producer.requestInterrupt();
 				variables.producer.awaitTermination();
 				var cleanup = variables.producer.takeCleanupFailure();
-				return isNull( cleanup ) ? Exit::success( null ) : Exit::failure( cleanup );
-			} ).flatMap( outcome => Effect::fromExit( outcome ) )
-				.ensuring( Effect::sync( () => variables.mapperScope.shutdownChildren() ).flatMap( failureCause =>
-					isNull( failureCause ) ? Effect::succeed( null ) : Effect::failCause( failureCause ) ) )
+				return isNull( cleanup ) ? static.Exit::success( null ) : static.Exit::failure( cleanup );
+			} ).flatMap( outcome => static.Effect::fromExit( outcome ) )
+				.ensuring( static.Effect::sync( () => variables.mapperScope.shutdownChildren() ).flatMap( failureCause =>
+					isNull( failureCause ) ? static.Effect::succeed( null ) : static.Effect::failCause( failureCause ) ) )
 				.ensuring( variables.source.close() ).ensuring( variables.events.shutdown() );
 		} );
 	}

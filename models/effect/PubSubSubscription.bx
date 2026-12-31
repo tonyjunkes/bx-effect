@@ -7,6 +7,11 @@ import bxModules.bxEffect.models.effect.Effect;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.pubSubSource = null;
 	variables.items = new java.util.ArrayDeque();
 	variables.shutdown = new java.util.concurrent.atomic.AtomicBoolean( false );
@@ -25,7 +30,7 @@ class {
 	 * Describes an interruptible take coordinated by the parent hub.
 	 */
 	Effect function take() {
-		return Effect::takeSubscriptionInstruction( this );
+		return static.Effect::takeSubscriptionInstruction( this );
 	}
 
 	/**
@@ -41,7 +46,7 @@ class {
 	Effect function unsubscribe() {
 		var parentPubSub = variables.pubSubSource;
 		var subscriptionSource = this;
-		return Effect::sync( () => parentPubSub.unsubscribeNative( subscriptionSource ) );
+		return static.Effect::sync( () => parentPubSub.unsubscribeNative( subscriptionSource ) );
 	}
 
 	/**

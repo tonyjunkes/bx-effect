@@ -89,8 +89,9 @@ failure and `repeat` returns the last successful value. At second 59 of a
 The runtime uses the delay after **all** modifiers, including ones after
 `upTo`. A later `maxDelay` can shorten a wait enough to fit. A later
 `addDelay` can put it over budget. With `and`, the earlier deadline applies.
-With `or`, either continuing policy can permit a start. To limit the whole
-choice, put `upTo` after `or`.
+With `or`, either continuing policy can permit a start, and each policy's delay
+is checked against its own budget. To limit the whole choice, put `upTo` after
+`or`.
 
 A running attempt may finish after the budget. Its value or failure still
 counts. To request interruption of an active attempt, add a timeout.

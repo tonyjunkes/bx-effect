@@ -10,12 +10,12 @@ class {
 	 * @errorValue Expected error whose tag or metadata is inspected.
 	 */
 	static string function resolve( required any errorValue ) {
-		var explicitTag = readExplicitTag( arguments.errorValue );
+		var explicitTag = static.readExplicitTag( arguments.errorValue );
 		if ( !isNull( explicitTag ) ) {
 			return explicitTag.toString();
 		}
 
-		var metadata = readMetadata( arguments.errorValue );
+		var metadata = static.readMetadata( arguments.errorValue );
 		if (
 			!isNull( metadata )
 			&& structKeyExists( metadata, "annotations" )

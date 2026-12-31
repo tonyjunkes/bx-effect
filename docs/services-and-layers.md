@@ -44,9 +44,12 @@ item = Effect::runSync( lookup.provide( live ) );
 `lookup.provide( live )` creates a Scope for this workflow. On every exit,
 the Scope stops and awaits ordinary children, then releases local resources
 before the services built here. Releases run once in reverse acquisition
-order, and a failure does not prevent later releases. The outer Context is
-restored before the next step or outer recovery. Return the item, since the
-client has closed by the time the caller receives it.
+order, and a failure does not prevent later releases. A worker Fiber that a
+service starts while it is built keeps running until the workflow's children
+and local resources have finished, then stops before its service is released.
+
+The outer Context is restored before the next step or outer recovery. Return
+the item, since the client has closed by the time the caller receives it.
 
 Use `Layer::succeed(tag, value)` for a ready-made service. To let a later
 recipe read or override an earlier service, combine recipes in declaration

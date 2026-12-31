@@ -10,6 +10,10 @@ import bxModules.bxEffect.models.effect.internal.LayerRecipe;
  */
 class {
 
+	static {
+		static.EffectModule = Effect;
+	}
+
 	/** Internal: wraps a recipe created by the Layer constructors. */
 	Layer function init( required LayerRecipe recipe ) {
 		variables.recipe = arguments.recipe;
@@ -25,7 +29,7 @@ class {
 		var providedTag = arguments.tag;
 		var providedService = arguments.service;
 		return LayerRecipe::make( ( baseContext ) =>
-			Effect::succeed( baseContext.add( providedTag, providedService ) )
+			static.EffectModule::succeed( baseContext.add( providedTag, providedService ) )
 		);
 	}
 
@@ -83,9 +87,9 @@ class {
 	 * @layers Ordered Layer recipes; later builders receive earlier outputs.
 	 */
 	private static Effect function buildMerged( required Context baseContext, required array layers ) {
-		var buildProgram = Effect::succeed( arguments.baseContext );
+		var buildProgram = static.EffectModule::succeed( arguments.baseContext );
 		for ( var layerValue in arguments.layers ) {
-			buildProgram = appendLayer( buildProgram, layerValue );
+			buildProgram = static.appendLayer( buildProgram, layerValue );
 		}
 		return buildProgram;
 	}
@@ -99,7 +103,7 @@ class {
 	private static Effect function appendLayer( required Effect accumulated, required Layer nextLayer ) {
 		var layerToBuild = arguments.nextLayer;
 		return arguments.accumulated.flatMap(
-			( buildContext ) => Effect::buildLayerInstruction( layerToBuild, buildContext )
+			( buildContext ) => static.EffectModule::buildLayerInstruction( layerToBuild, buildContext )
 		);
 	}
 

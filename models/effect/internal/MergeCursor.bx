@@ -12,6 +12,11 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.sources = [];
 	variables.limit = 0;
 	variables.events = null;
@@ -45,10 +50,10 @@ class {
 	 */
 	Effect function pull( numeric demand = 2147483647 ) {
 		var requested = arguments.demand;
-		return Effect::suspend( () => {
-			if ( variables.closed.get() || requested <= 0 ) { return Effect::succeed( attempt() ); }
+		return static.Effect::suspend( () => {
+			if ( variables.closed.get() || requested <= 0 ) { return static.Effect::succeed( attempt() ); }
 			// Refill only on the next demand: take(1) must not start a replacement pull.
-			var admission = variables.started ? Effect::succeed( null ) : startPumps();
+			var admission = variables.started ? static.Effect::succeed( null ) : startPumps();
 			variables.started = true;
 			// An owing pump waits on its gate, so its gate is still registered.
 			for ( var index in variables.pendingRefills ) {
@@ -61,16 +66,16 @@ class {
 
 	/** Activates sources in declaration order while the concurrency limit allows. */
 	private Effect function startPumps() {
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			if ( variables.active >= variables.limit || variables.nextSource > variables.sources.len() ) {
-				return Effect::succeed( null );
+				return static.Effect::succeed( null );
 			}
 			var index = variables.nextSource++;
 			variables.active++;
 			var gate = Semaphore::make( 1 );
 			variables.gates[ index ] = gate;
 			// The pump Scope owns every pump, so close can stop one even before its handle is observed here.
-			return Effect::forkInScopeInstruction( pumpProgram( index, gate ), variables.pumpScope ).flatMap( fiber => {
+			return static.Effect::forkInScopeInstruction( pumpProgram( index, gate ), variables.pumpScope ).flatMap( fiber => {
 				publishOnCompletion( fiber, index );
 				return startPumps();
 			} );
@@ -87,7 +92,7 @@ class {
 		var sourceGate = arguments.gate;
 		var sourceStream = variables.sources[ sourceIndex ];
 		// Pulls may acquire resources in this Scope; they stay alive until the source cursor closes.
-		return Effect::scoped( Effect::acquireUseRelease(
+		return static.Effect::scoped( static.Effect::acquireUseRelease(
 			sourceStream.openCursor(),
 			sourceCursor => pumpPulls( sourceIndex, sourceCursor, sourceGate ),
 			sourceCursor => sourceCursor.close()
@@ -121,12 +126,12 @@ class {
 		var sourceGate = arguments.gate;
 		var eventQueue = arguments.notifications;
 		return cursorToPull.pull( 1 ).flatMap( batch => {
-			if ( !batch.isPresent() ) { return Effect::succeed( null ); }
+			if ( !batch.isPresent() ) { return static.Effect::succeed( null ); }
 			if ( batch.get().len() == 0 ) {
-				return Effect::suspend( () => pumpPull( sourceIndex, cursorToPull, sourceGate, eventQueue ) );
+				return static.Effect::suspend( () => pumpPull( sourceIndex, cursorToPull, sourceGate, eventQueue ) );
 			}
 			return eventQueue.offer( { kind: "value", index: sourceIndex, values: batch.get() } )
-				.flatMap( () => Effect::suspend( () => pumpPulls( sourceIndex, cursorToPull, sourceGate ) ) );
+				.flatMap( () => static.Effect::suspend( () => pumpPulls( sourceIndex, cursorToPull, sourceGate ) ) );
 		} );
 	}
 
@@ -151,7 +156,7 @@ class {
 	 */
 	private Effect function nextValue( required numeric demand ) {
 		var requested = arguments.demand;
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			var notification = variables.events.poll();
 			if ( notification.isPresent() ) {
 				return acceptEvent( notification.get() ).flatMap( () => nextValue( requested ) );
@@ -163,10 +168,10 @@ class {
 					variables.pendingRefills.append( arrived.index );
 					delivered.append( arrived.values, true );
 				}
-				return Effect::succeed( attempt( delivered ) );
+				return static.Effect::succeed( attempt( delivered ) );
 			}
 			return variables.active == 0 && variables.nextSource > variables.sources.len()
-				? Effect::succeed( attempt() )
+				? static.Effect::succeed( attempt() )
 				: variables.events.take().flatMap( event => acceptEvent( event ) ).flatMap( () => nextValue( requested ) );
 		} );
 	}
@@ -179,14 +184,14 @@ class {
 		var notification = arguments.event;
 		if ( notification.kind == "value" ) {
 			variables.ready.addLast( notification );
-			return Effect::succeed( null );
+			return static.Effect::succeed( null );
 		}
 		if ( !isNull( notification.error ) ) {
 			// Canceled public completion has no Exit; close collects terminal cleanup.
-			if ( ThrowablePolicy::isCancellation( notification.error ) ) { return Effect::succeed( null ); }
-			return Effect::sync( () => throw( object: notification.error ) );
+			if ( ThrowablePolicy::isCancellation( notification.error ) ) { return static.Effect::succeed( null ); }
+			return static.Effect::sync( () => throw( object: notification.error ) );
 		}
-		return Effect::adoptFiberExitInstruction( notification.fiber, notification.outcome ).flatMap( () => {
+		return static.Effect::adoptFiberExitInstruction( notification.fiber, notification.outcome ).flatMap( () => {
 			// An ended source frees its slot for the next declared source.
 			variables.active--;
 			structDelete( variables.gates, notification.index );
@@ -196,10 +201,10 @@ class {
 
 	/** Stops admission, interrupts and awaits every pump, which closes its source, then shuts events down. */
 	Effect function close() {
-		return Effect::suspend( () => {
-			if ( !variables.closed.compareAndSet( false, true ) ) { return Effect::succeed( null ); }
-			return Effect::sync( () => variables.pumpScope.shutdownChildren() ).flatMap( failureCause =>
-				isNull( failureCause ) ? Effect::succeed( null ) : Effect::failCause( failureCause ) )
+		return static.Effect::suspend( () => {
+			if ( !variables.closed.compareAndSet( false, true ) ) { return static.Effect::succeed( null ); }
+			return static.Effect::sync( () => variables.pumpScope.shutdownChildren() ).flatMap( failureCause =>
+				isNull( failureCause ) ? static.Effect::succeed( null ) : static.Effect::failCause( failureCause ) )
 				.ensuring( variables.events.shutdown() );
 		} );
 	}

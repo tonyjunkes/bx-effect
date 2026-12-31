@@ -362,7 +362,8 @@ children of that Scope, admitted the same way as
 [`forkIn`](resources.md#forking-into-an-outer-scope).
 
 - `run( effect )` forks a member under the set's owner and returns its
-  Fiber. A longer-lived member cannot inherit a temporary caller binding.
+  Fiber. A member uses the bindings of the set's owner, so provide any service
+  it needs where the set is made.
   Each member leaves the set before its Fiber reports completion. Interrupting
   the caller of `run` never leaves an untracked member.
 - `join()` is fail-fast. As soon as any member ends with an expected failure or

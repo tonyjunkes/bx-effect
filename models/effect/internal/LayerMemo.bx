@@ -1,4 +1,7 @@
+import bxModules.bxEffect.models.effect.internal.LayerMemo as LayerMemoClass;
 import bxModules.bxEffect.models.effect.Exit;
+
+import java.util.Objects;
 
 /**
  * Runtime-private Layer build coordination for one owning lifetime: a provide,
@@ -10,6 +13,8 @@ import bxModules.bxEffect.models.effect.Exit;
  * a later provision can retry.
  */
 class {
+
+	static { static.self = null; static.Exit = Exit; }
 
 	variables.outcomes = new java.util.concurrent.ConcurrentHashMap();
 	variables.parentMemo = null;
@@ -29,7 +34,7 @@ class {
 	 * Creates a child memo that reuses this memo's builds without writing back to it.
 	 */
 	LayerMemo function fork() {
-		return new LayerMemo( this );
+		return static.create( this );
 	}
 
 	/**
@@ -94,7 +99,7 @@ class {
 	 * @value Context containing only explicit Layer outputs, excluding inherited bindings.
 	 */
 	LayerMemo function completeSuccess( required any outcomeFuture, required any value ) {
-		arguments.outcomeFuture.complete( Exit::success( arguments.value ) );
+		arguments.outcomeFuture.complete( static.Exit::success( arguments.value ) );
 		return this;
 	}
 
@@ -113,8 +118,16 @@ class {
 		variables.outcomes.remove( arguments.layerId, arguments.outcomeFuture );
 		// Conditional removal cannot erase a newer attempt. Existing waiters still
 		// hold the old future and must all receive this attempt's original Cause.
-		arguments.outcomeFuture.complete( Exit::failure( arguments.failureCause ) );
+		arguments.outcomeFuture.complete( static.Exit::failure( arguments.failureCause ) );
 		return this;
+	}
+
+	/**
+	 * Constructs through a held class reference, avoiding a class lookup for each value.
+	 */
+	private static LayerMemo function create( any parentMemo = null ) {
+		if ( isNull( static.self ) ) { static.self = Objects::requireNonNull( LayerMemoClass ); }
+		return static.self.init( arguments.parentMemo );
 	}
 
 }

@@ -184,7 +184,7 @@ class {
 	 */
 	Cause function asCleanup() {
 		var provenance = new java.lang.Object();
-		return rebuildLeaves( ( leaf ) => leaf.isCleanup() ? null : copyLeaf( leaf, leaf.error(), provenance ) );
+		return rebuildLeaves( ( leaf ) => leaf.isCleanup() ? null : static.copyLeaf( leaf, leaf.error(), provenance ) );
 	}
 
 	/**
@@ -254,7 +254,7 @@ class {
 	Cause function mapFailures( required function mapper ) {
 		var failureMapper = arguments.mapper;
 		return rebuildLeaves( ( leaf ) => leaf.kind() == "Fail"
-			? copyLeaf( leaf, failureMapper( leaf.error() ), leaf.cleanupToken() )
+			? static.copyLeaf( leaf, failureMapper( leaf.error() ), leaf.cleanupToken() )
 			: null
 		);
 	}

@@ -1,3 +1,4 @@
+import bxModules.bxEffect.models.effect.Effect as EffectClass;
 import bxModules.bxEffect.models.effect.Fiber;
 import ortus.boxlang.runtime.async.BoxFuture;
 import bxModules.bxEffect.models.effect.Cause;
@@ -12,6 +13,8 @@ import bxModules.bxEffect.models.effect.internal.ErrorTagResolver;
 import bxModules.bxEffect.models.effect.internal.RunMemo;
 import bxModules.bxEffect.models.effect.Schedule;
 
+import java.util.Objects;
+
 /**
  * A lazy description of an effectful computation.
  *
@@ -19,6 +22,11 @@ import bxModules.bxEffect.models.effect.Schedule;
  * evaluated exclusively by EffectRuntime at an explicit execution boundary.
  */
 class {
+
+	static {
+		static.self = null;
+		static.runtimeClass = null;
+	}
 
 	variables.instruction = {};
 
@@ -38,7 +46,7 @@ class {
 	 * @value Value carried by this operation; may be null.
 	 */
 	static Effect function succeed( any value ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Succeed",
 			value : arguments.value
 		} );
@@ -48,7 +56,7 @@ class {
 	 * Describes an expected failure, recoverable with catchAll.
 	 */
 	static Effect function fail( required any error ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Fail",
 			error : arguments.error
 		} );
@@ -60,7 +68,7 @@ class {
 	 * @thunk Zero-argument callback returning a value; executed once per run.
 	 */
 	static Effect function sync( required function thunk ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Sync",
 			thunk : arguments.thunk
 		} );
@@ -73,7 +81,7 @@ class {
 	 * @catch Exception-to-expected-error mapper; defaults to returning the exception unchanged.
 	 */
 	static Effect function try( required function try, function catch = ( error ) -> error ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Try",
 			thunk : arguments.try,
 			errorMapper : arguments.catch
@@ -86,7 +94,7 @@ class {
 	 * @thunk Zero-argument callback returning the next Effect; executed once per evaluation.
 	 */
 	static Effect function suspend( required function thunk ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Suspend",
 			thunk : arguments.thunk
 		} );
@@ -101,9 +109,9 @@ class {
 	static Effect function fromAttempt( required any valueAttempt, required function onEmpty ) {
 		var sourceAttempt = arguments.valueAttempt;
 		var emptyHandler = arguments.onEmpty;
-		return Effect::suspend( () => sourceAttempt.isPresent()
-			? Effect::succeed( sourceAttempt.get() )
-			: Effect::fail( emptyHandler() )
+		return static.suspend( () => sourceAttempt.isPresent()
+			? static.succeed( sourceAttempt.get() )
+			: static.fail( emptyHandler() )
 		);
 	}
 
@@ -112,8 +120,8 @@ class {
 	 */
 	static Effect function fromResult( required Result outcome ) {
 		return arguments.outcome.isSuccess()
-			? Effect::succeed( arguments.outcome.value() )
-			: Effect::fail( arguments.outcome.error() );
+			? static.succeed( arguments.outcome.value() )
+			: static.fail( arguments.outcome.error() );
 	}
 
 	/**
@@ -123,29 +131,29 @@ class {
 	 */
 	static Effect function fromExit( required any outcome ) {
 		return arguments.outcome.isSuccess()
-			? Effect::succeed( arguments.outcome.value() )
-			: Effect::failCause( arguments.outcome.cause() );
+			? static.succeed( arguments.outcome.value() )
+			: static.failCause( arguments.outcome.cause() );
 	}
 
 	/**
 	 * Describes an existing complete Cause, preserving its identity and structure.
 	 */
 	static Effect function failCause( required Cause failureCause ) {
-		return Effect::haltInstruction( arguments.failureCause );
+		return static.haltInstruction( arguments.failureCause );
 	}
 
 	/**
 	 * Describes an explicit defect; catchAll does not recover this channel.
 	 */
 	static Effect function die( required any defect ) {
-		return Effect::failCause( Cause::die( arguments.defect ) );
+		return static.failCause( Cause::die( arguments.defect ) );
 	}
 
 	/**
 	 * Looks up a service at execution time; a missing binding is a wiring defect.
 	 */
 	static Effect function service( required ServiceTag tag ) {
-		return new Effect( {
+		return static.create( {
 			kind : "AccessService",
 			tag : arguments.tag
 		} );
@@ -157,7 +165,7 @@ class {
 	 * bound to null reads as absent.
 	 */
 	static Effect function serviceOption( required ServiceTag tag ) {
-		return new Effect( {
+		return static.create( {
 			kind : "AccessServiceOption",
 			tag : arguments.tag
 		} );
@@ -170,7 +178,7 @@ class {
 	 * @release Callback receiving the acquired resource and returning its cleanup Effect.
 	 */
 	static Effect function acquireRelease( required Effect acquire, required function release ) {
-		return new Effect( {
+		return static.create( {
 			kind : "AcquireRelease",
 			acquire : arguments.acquire,
 			release : arguments.release
@@ -183,14 +191,14 @@ class {
 	 * @program Effect whose acquisitions and forked children belong to the local Scope.
 	 */
 	static Effect function scoped( required Effect program ) {
-		return new Effect( { kind: "Scoped", effect: arguments.program } );
+		return static.create( { kind: "Scoped", effect: arguments.program } );
 	}
 
 	/**
 	 * Captures a fork target for the current Layer provision, scoped region or run root.
 	 */
 	static Effect function scope() {
-		return new Effect( { kind: "CurrentScope" } );
+		return static.create( { kind: "CurrentScope" } );
 	}
 
 	/**
@@ -199,7 +207,7 @@ class {
 	 * @futureFactory Zero-argument factory returning a native BoxFuture at execution time.
 	 */
 	static Effect function fromBoxFuture( required function futureFactory ) {
-		return new Effect( {
+		return static.create( {
 			kind : "AsyncFuture",
 			futureFactory : arguments.futureFactory
 		} );
@@ -213,7 +221,7 @@ class {
 	 * @catch Callback receiving the operation failure without native completion wrappers.
 	 */
 	static Effect function tryBoxFuture( required function try, function catch = ( error ) => error ) {
-		return new Effect( {
+		return static.create( {
 			kind : "TryFuture",
 			futureFactory : arguments.try,
 			errorMapper : arguments.catch
@@ -225,7 +233,7 @@ class {
 	 * @cursor Per-consumption concurrent mapping state.
 	 */
 	static Effect function startStreamMapInstruction( required any cursor ) {
-		return new Effect( { kind: "StartStreamMap", cursor: arguments.cursor } );
+		return static.create( { kind: "StartStreamMap", cursor: arguments.cursor } );
 	}
 
 	/**
@@ -250,7 +258,7 @@ class {
 		if ( !isNull( arguments.admitChild ) ) {
 			instruction.admitChild = arguments.admitChild;
 		}
-		return new Effect( instruction );
+		return static.create( instruction );
 	}
 
 	/**
@@ -262,7 +270,7 @@ class {
 	static Effect function handoffInstruction( required Effect program ) {
 		var instruction = structCopy( arguments.program.instructionNode() );
 		instruction.handoff = true;
-		return new Effect( instruction );
+		return static.create( instruction );
 	}
 
 	/**
@@ -271,7 +279,7 @@ class {
 	 * @outcome Completed child Exit.
 	 */
 	static Effect function adoptFiberExitInstruction( required any childFiber, required any outcome ) {
-		return new Effect( { kind: "AdoptFiberExit", fiber: arguments.childFiber, outcome: arguments.outcome } );
+		return static.create( { kind: "AdoptFiberExit", fiber: arguments.childFiber, outcome: arguments.outcome } );
 	}
 
 	/**
@@ -286,7 +294,7 @@ class {
 		required function use,
 		required function release
 	) {
-		return new Effect( {
+		return static.create( {
 			kind : "AcquireUseRelease",
 			acquire : arguments.acquire,
 			use : arguments.use,
@@ -300,7 +308,7 @@ class {
 	 * @permitSource Internal Semaphore exposing native interruptible acquisition.
 	 */
 	static Effect function acquireSemaphoreInstruction( required any permitSource ) {
-		return new Effect( {
+		return static.create( {
 			kind : "SemaphoreAcquire",
 			permitSource : arguments.permitSource
 		} );
@@ -313,7 +321,7 @@ class {
 	 * @value Value carried by this operation; may be null.
 	 */
 	static Effect function offerQueueInstruction( required any queueSource, any value ) {
-		return new Effect( {
+		return static.create( {
 			kind : "QueueOffer",
 			queueSource : arguments.queueSource,
 			value : arguments.value
@@ -326,7 +334,7 @@ class {
 	 * @queueSource Application-owned Queue; this operation does not transfer ownership.
 	 */
 	static Effect function takeQueueInstruction( required any queueSource ) {
-		return new Effect( {
+		return static.create( {
 			kind : "QueueTake",
 			queueSource : arguments.queueSource
 		} );
@@ -339,7 +347,7 @@ class {
 	 * @value Value carried by this operation; may be null.
 	 */
 	static Effect function publishPubSubInstruction( required any pubSubSource, any value ) {
-		return new Effect( {
+		return static.create( {
 			kind : "PubSubPublish",
 			pubSubSource : arguments.pubSubSource,
 			value : arguments.value
@@ -352,7 +360,7 @@ class {
 	 * @pubSubSource Parent PubSub hub coordinating subscription state and waits.
 	 */
 	static Effect function subscribePubSubInstruction( required any pubSubSource ) {
-		return new Effect( {
+		return static.create( {
 			kind : "PubSubSubscribe",
 			pubSubSource : arguments.pubSubSource
 		} );
@@ -364,7 +372,7 @@ class {
 	 * @subscriptionSource Subscription whose parent hub coordinates the wait.
 	 */
 	static Effect function takeSubscriptionInstruction( required any subscriptionSource ) {
-		return new Effect( {
+		return static.create( {
 			kind : "PubSubTake",
 			subscriptionSource : arguments.subscriptionSource
 		} );
@@ -376,7 +384,7 @@ class {
 	 * @layerMemo Internal memo whose builds the program's provides may reuse.
 	 */
 	static Effect function useLayerMemoInstruction( required Effect program, required any layerMemo ) {
-		return new Effect( {
+		return static.create( {
 			kind : "UseLayerMemo",
 			effect : arguments.program,
 			layerMemo : arguments.layerMemo
@@ -390,7 +398,7 @@ class {
 	 * @baseContext Input service bindings available to the Layer build.
 	 */
 	static Effect function buildLayerInstruction( required any layer, required Context baseContext ) {
-		return new Effect( {
+		return static.create( {
 			kind : "BuildLayer",
 			layer : arguments.layer.internalRecipe(),
 			baseContext : arguments.baseContext
@@ -427,19 +435,19 @@ class {
 				message: "Effect.all() requires an array or a struct of Effects"
 			);
 		}
-		var normalizedOptions = normalizeAllOptions( arguments.options );
+		var normalizedOptions = static.normalizeAllOptions( arguments.options );
 		if ( normalizedOptions.concurrency == 1 ) {
 			normalizedOptions.discard = false;
-			return new Effect( {
+			return static.create( {
 				kind : "ForEach",
-				values : copyEffects( arguments.effects ),
+				values : static.copyEffects( arguments.effects ),
 				mapper : ( branch ) => branch,
 				options : normalizedOptions
 			} );
 		}
-		return new Effect( {
+		return static.create( {
 			kind : "All",
-			effects : copyEffects( arguments.effects ),
+			effects : static.copyEffects( arguments.effects ),
 			options : normalizedOptions
 		} );
 	}
@@ -482,26 +490,26 @@ class {
 			discardResults = arguments.options.discard;
 		}
 
-		var normalizedOptions = normalizeAllOptions( allOptions );
+		var normalizedOptions = static.normalizeAllOptions( allOptions );
 		normalizedOptions.discard = discardResults;
 		if ( normalizedOptions.concurrency == 1 ) {
 			var snapshot = [];
 			for ( var value in arguments.values ) { snapshot.append( value ); }
-			return new Effect( { kind: "ForEach", values: snapshot, mapper: arguments.mapper, options: normalizedOptions } );
+			return static.create( { kind: "ForEach", values: snapshot, mapper: arguments.mapper, options: normalizedOptions } );
 		}
 
 		var programs = [];
 		// Capture each value/index now, but invoke its mapper only inside Suspend.
 		// This preserves laziness even when all() later starts branches concurrently.
 		for ( var index = 1; index <= arguments.values.len(); index++ ) {
-			programs.append( forEachProgram(
+			programs.append( static.forEachProgram(
 				arguments.values[ index ],
 				index,
 				arguments.mapper
 			) );
 		}
 
-		return new Effect( { kind: "All", effects: programs, options: normalizedOptions } );
+		return static.create( { kind: "All", effects: programs, options: normalizedOptions } );
 	}
 
 	/**
@@ -527,7 +535,7 @@ class {
 				message: "Effect.raceAll() requires at least one Effect"
 			);
 		}
-		return new Effect( { kind: "FirstSuccess", effects: copyEffects( arguments.effects ) } );
+		return static.create( { kind: "FirstSuccess", effects: static.copyEffects( arguments.effects ) } );
 	}
 
 	/**
@@ -552,7 +560,7 @@ class {
 				message: "Effect.raceAllFirst() requires at least one Effect"
 			);
 		}
-		return new Effect( { kind: "Race", effects: copyEffects( arguments.effects ) } );
+		return static.create( { kind: "Race", effects: static.copyEffects( arguments.effects ) } );
 	}
 
 	/**
@@ -570,7 +578,7 @@ class {
 				message: "Effect.firstSuccessOf() requires at least one Effect"
 			);
 		}
-		var alternatives = copyEffects( arguments.effects );
+		var alternatives = static.copyEffects( arguments.effects );
 		// Fold from the right so each fallback is entered after its predecessor's recovery frame is popped.
 		var program = alternatives[ alternatives.len() ];
 		for ( var index = alternatives.len() - 1; index >= 1; index-- ) {
@@ -588,7 +596,7 @@ class {
 		if ( arguments.duration < 0 ) {
 			throw( type: "bxeffect.InvalidDurationException", message: "Effect.sleep() requires a non-negative duration" );
 		}
-		return new Effect( {
+		return static.create( {
 			kind : "Sleep",
 			duration : arguments.duration,
 			unit : arguments.unit
@@ -601,7 +609,7 @@ class {
 	 * @failureCause Complete Cause to preserve, including composite structure.
 	 */
 	static Effect function haltInstruction( required any failureCause ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Halt",
 			cause : arguments.failureCause
 		} );
@@ -617,9 +625,9 @@ class {
 	static Effect function typedRecoveryInstruction(
 		required Effect program,
 		required function onFailure,
-		function onSuccess = ( value ) => Effect::succeed( value )
+		function onSuccess = ( value ) => static.succeed( value )
 	) {
-		return new Effect( {
+		return static.create( {
 			kind : "FoldCause",
 			effect : arguments.program,
 			onFailure : arguments.onFailure,
@@ -634,7 +642,7 @@ class {
 	 * @mapper Callback receiving a success value and returning its replacement.
 	 */
 	Effect function map( required function mapper ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Map",
 			effect : this,
 			mapper : arguments.mapper
@@ -647,7 +655,7 @@ class {
 	 * @mapper Callback receiving a success value and returning the next Effect.
 	 */
 	Effect function flatMap( required function mapper ) {
-		return new Effect( {
+		return static.create( {
 			kind : "FlatMap",
 			effect : this,
 			mapper : arguments.mapper
@@ -660,7 +668,7 @@ class {
 	 * @nextEffect Description to run after discarding this Effect's success value.
 	 */
 	Effect function andThen( required Effect nextEffect ) {
-		return new Effect( {
+		return static.create( {
 			kind : "AndThen",
 			effect : this,
 			nextEffect : arguments.nextEffect
@@ -689,15 +697,15 @@ class {
 			( failureCause ) => {
 				var recoverable = CauseRecovery::recoverableFailure( failureCause );
 				if ( !recoverable.isPresent() ) {
-					return Effect::haltInstruction( failureCause );
+					return static.haltInstruction( failureCause );
 				}
 				var observedError = recoverable.get().error();
-				return Effect::suspend( () => errorHandler( observedError ) ).foldCause(
-					( handlerCause ) => Effect::haltInstruction( Cause::sequential( failureCause, handlerCause ) ),
-					( ignored ) => Effect::haltInstruction( failureCause )
+				return static.suspend( () => errorHandler( observedError ) ).foldCause(
+					( handlerCause ) => static.haltInstruction( Cause::sequential( failureCause, handlerCause ) ),
+					( ignored ) => static.haltInstruction( failureCause )
 				);
 			},
-			( value ) => Effect::succeed( value )
+			( value ) => static.succeed( value )
 		);
 	}
 
@@ -708,12 +716,12 @@ class {
 	 */
 	Effect function tapCause( required function handler ) {
 		var causeHandler = arguments.handler;
-		return catchCause( ( failureCause ) => Effect::suspend( () => causeHandler( failureCause ) )
+		return catchCause( ( failureCause ) => static.suspend( () => causeHandler( failureCause ) )
 			.foldCause(
-				( handlerCause ) => Effect::haltInstruction(
+				( handlerCause ) => static.haltInstruction(
 					Cause::sequential( failureCause, handlerCause )
 				),
-				( ignored ) => Effect::haltInstruction( failureCause )
+				( ignored ) => static.haltInstruction( failureCause )
 			)
 		);
 	}
@@ -723,8 +731,8 @@ class {
 	 */
 	Effect function exit() {
 		return foldCause(
-			( failureCause ) => Effect::succeed( Exit::failure( failureCause ) ),
-			( value ) => Effect::succeed( Exit::success( value ) )
+			( failureCause ) => static.succeed( Exit::failure( failureCause ) ),
+			( value ) => static.succeed( Exit::success( value ) )
 		);
 	}
 
@@ -772,7 +780,7 @@ class {
 	 * @onSuccess Callback receiving the success value and returning the next Effect.
 	 */
 	Effect function foldCause( required function onFailure, required function onSuccess ) {
-		return new Effect( {
+		return static.create( {
 			kind : "FoldCause",
 			effect : this,
 			onFailure : arguments.onFailure,
@@ -788,7 +796,7 @@ class {
 	Effect function catchCause( required function handler ) {
 		return foldCause(
 			arguments.handler,
-			( value ) => Effect::succeed( value )
+			( value ) => static.succeed( value )
 		);
 	}
 
@@ -809,8 +817,8 @@ class {
 	Effect function mapError( required function mapper ) {
 		var errorMapper = arguments.mapper;
 		return foldCause(
-			( failureCause ) => Effect::haltInstruction( failureCause.mapFailures( errorMapper ) ),
-			( value ) => Effect::succeed( value )
+			( failureCause ) => static.haltInstruction( failureCause.mapFailures( errorMapper ) ),
+			( value ) => static.succeed( value )
 		);
 	}
 
@@ -867,7 +875,7 @@ class {
 	 */
 	Effect function result() {
 		return map( ( value ) => Result::success( value ) )
-			.catchAll( ( error ) => Effect::succeed( Result::failure( error ) ) );
+			.catchAll( ( error ) => static.succeed( Result::failure( error ) ) );
 	}
 
 	/**
@@ -875,7 +883,7 @@ class {
 	 * A Cause with a defect, a retained cleanup failure, or only interruption propagates unchanged.
 	 */
 	Effect function ignore() {
-		return catchAll( ( ignored ) => Effect::succeed( null ) ).asVoid();
+		return catchAll( ( ignored ) => static.succeed( null ) ).asVoid();
 	}
 
 	/**
@@ -897,12 +905,12 @@ class {
 	 */
 	Effect function catchDefect( required function handler ) {
 		var defectHandler = arguments.handler;
-		return Effect::typedRecoveryInstruction( this, ( failureCause ) => {
+		return static.typedRecoveryInstruction( this, ( failureCause ) => {
 			var recoverable = CauseRecovery::recoverableDefect( failureCause );
 			if ( recoverable.isPresent() ) {
 				return defectHandler( recoverable.get().defect() );
 			}
-			return Effect::haltInstruction( failureCause );
+			return static.haltInstruction( failureCause );
 		} );
 	}
 
@@ -915,12 +923,12 @@ class {
 	private Effect function recoverFirstFailure( required function predicate, required function handler ) {
 		var shouldRecover = arguments.predicate;
 		var errorHandler = arguments.handler;
-		return Effect::typedRecoveryInstruction( this, ( failureCause ) => {
+		return static.typedRecoveryInstruction( this, ( failureCause ) => {
 			var recoverable = CauseRecovery::recoverableFailure( failureCause );
 			if ( recoverable.isPresent() && shouldRecover( recoverable.get().error() ) ) {
 				return errorHandler( recoverable.get().error() );
 			}
-			return Effect::haltInstruction( failureCause );
+			return static.haltInstruction( failureCause );
 		} );
 	}
 
@@ -934,8 +942,8 @@ class {
 		var filterPredicate = arguments.predicate;
 		var failureFactory = arguments.onFalse;
 		return flatMap( ( value ) => filterPredicate( value )
-			? Effect::succeed( value )
-			: Effect::fail( failureFactory( value ) )
+			? static.succeed( value )
+			: static.fail( failureFactory( value ) )
 		);
 	}
 
@@ -953,7 +961,7 @@ class {
 	 * @handler Callback receiving the completed Exit and returning a cleanup Effect.
 	 */
 	Effect function onExit( required function handler ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Ensuring",
 			effect : this,
 			handler : arguments.handler
@@ -968,7 +976,7 @@ class {
 		var cleanupEffect = arguments.cleanup;
 		return onExit( ( completedExit ) => completedExit.isFailure() && completedExit.cause().isInterrupted()
 			? cleanupEffect
-			: Effect::succeed( null )
+			: static.succeed( null )
 		);
 	}
 
@@ -976,7 +984,7 @@ class {
 	 * Starts a child Fiber when executed, owned by the current runtime Scope.
 	 */
 	Effect function fork() {
-		return new Effect( {
+		return static.create( {
 			kind : "Fork",
 			effect : this
 		} );
@@ -1006,7 +1014,7 @@ class {
 	 * @policy Schedule-compatible object or shorthand struct with a times count.
 	 */
 	Effect function retry( required any policy ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Retry",
 			effect : this,
 			schedule : Schedule::coerce( arguments.policy )
@@ -1019,7 +1027,7 @@ class {
 	 * @policy Schedule-compatible object or shorthand struct with a times count.
 	 */
 	Effect function repeat( required any policy ) {
-		return new Effect( {
+		return static.create( {
 			kind : "Repeat",
 			effect : this,
 			schedule : Schedule::coerce( arguments.policy )
@@ -1038,7 +1046,7 @@ class {
 		var timeoutUnit = arguments.unit;
 		return Effect::raceFirst(
 			sourceProgram,
-			Effect::sleep( timeoutDuration, timeoutUnit ).flatMap( () => Effect::fail( {
+			Effect::sleep( timeoutDuration, timeoutUnit ).flatMap( () => static.fail( {
 				_tag : "TimeoutError",
 				duration : timeoutDuration,
 				unit : timeoutUnit
@@ -1085,8 +1093,8 @@ class {
 	 * @options Layer options; local: true builds the whole Layer subtree without reusing enclosing builds.
 	 */
 	Effect function provide( required any provisioning, struct options = {} ) {
-		if ( isContext( arguments.provisioning ) ) {
-			if ( normalizeProvideOptions( arguments.options ) ) {
+		if ( static.isContext( arguments.provisioning ) ) {
+			if ( static.normalizeProvideOptions( arguments.options ) ) {
 				throw(
 					type: "bxeffect.InvalidProvisionException",
 					message: "Effect.provide() option [local] applies only to a Layer"
@@ -1095,11 +1103,11 @@ class {
 			return provideContext( arguments.provisioning );
 		}
 		if ( LayerRecipe::isLayer( arguments.provisioning ) ) {
-			return new Effect( {
+			return static.create( {
 				kind : "ProvideLayer",
 				effect : this,
 				layer : arguments.provisioning,
-				local : normalizeProvideOptions( arguments.options )
+				local : static.normalizeProvideOptions( arguments.options )
 			} );
 		}
 
@@ -1124,7 +1132,7 @@ class {
 	 * @providedContext Context merged into the current bindings for the nested program.
 	 */
 	private Effect function provideContext( required Context providedContext ) {
-		return new Effect( {
+		return static.create( {
 			kind : "ProvideContext",
 			effect : this,
 			context : arguments.providedContext
@@ -1232,7 +1240,7 @@ class {
 		var valueToMap = arguments.value;
 		var indexToMap = arguments.index;
 		var mapperToRun = arguments.mapper;
-		return Effect::suspend( () => mapperToRun( valueToMap, indexToMap ) );
+		return static.suspend( () => mapperToRun( valueToMap, indexToMap ) );
 	}
 
 	/**
@@ -1256,35 +1264,53 @@ class {
 	 * Executes immediately with a new runtime and waits for root cleanup.
 	 */
 	static any function runSyncExit( required Effect effect ) {
-		return new EffectRuntime().runSyncExit( arguments.effect );
+		return static.defaultRuntime().runSyncExit( arguments.effect );
 	}
 
 	/**
 	 * Starts execution on a new runtime without blocking the caller.
 	 */
 	static BoxFuture function runFuture( required Effect effect ) {
-		return new EffectRuntime().runFuture( arguments.effect );
+		return static.defaultRuntime().runFuture( arguments.effect );
 	}
 
 	/**
 	 * Starts execution on a new runtime without blocking the caller.
 	 */
 	static BoxFuture function runFutureExit( required Effect effect ) {
-		return new EffectRuntime().runFutureExit( arguments.effect );
+		return static.defaultRuntime().runFutureExit( arguments.effect );
 	}
 
 	/**
 	 * Starts an owned root execution on a new runtime.
 	 */
 	static Fiber function runFork( required Effect effect ) {
-		return new EffectRuntime().runFork( arguments.effect );
+		return static.defaultRuntime().runFork( arguments.effect );
 	}
 
 	/**
 	 * Executes immediately and unwraps success; a failed Exit throws EffectFailureException.
 	 */
 	static any function runSync( required Effect effect ) {
-		return new EffectRuntime().runSync( arguments.effect );
+		return static.defaultRuntime().runSync( arguments.effect );
+	}
+
+	/**
+	 * Constructs through a held class reference. `new` resolves the class again on each call,
+	 * which costs several times more than building the value.
+	 */
+	private static Effect function create( required struct instruction ) {
+		// A class cannot refer to itself while its static block runs.
+		if ( isNull( static.self ) ) { static.self = Objects::requireNonNull( EffectClass ); }
+		return static.self.init( arguments.instruction );
+	}
+
+	/**
+	 * Creates the default runtime for one execution boundary.
+	 */
+	private static any function defaultRuntime() {
+		if ( isNull( static.runtimeClass ) ) { static.runtimeClass = Objects::requireNonNull( EffectRuntime ); }
+		return static.runtimeClass.init();
 	}
 
 }

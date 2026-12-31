@@ -14,6 +14,13 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+		static.Exit = Exit;
+		static.Cause = Cause;
+	}
+
 	variables.future = null;
 	variables.fiberId = "";
 	variables.control = null;
@@ -51,7 +58,7 @@ class {
 	 */
 	Effect function await() {
 		var child = this;
-		return Effect::fromBoxFuture( () => child.terminationFuture() );
+		return static.Effect::fromBoxFuture( () => child.terminationFuture() );
 	}
 
 	/**
@@ -70,8 +77,8 @@ class {
 		} catch ( any error ) {
 			ThrowablePolicy::rethrowIfFatal( error );
 			return variables.control.isInterrupted()
-				? Exit::failure( Cause::interrupt( variables.fiberId ) )
-				: Exit::failure( Cause::die( error ) );
+				? static.Exit::failure( static.Cause::interrupt( variables.fiberId ) )
+				: static.Exit::failure( static.Cause::die( error ) );
 		}
 	}
 
@@ -81,7 +88,7 @@ class {
 	Effect function join() {
 		var child = this;
 		return this.await()
-			.flatMap( ( outcome ) => Effect::adoptFiberExitInstruction( child, outcome ) );
+			.flatMap( ( outcome ) => static.Effect::adoptFiberExitInstruction( child, outcome ) );
 	}
 
 	/**
@@ -113,7 +120,7 @@ class {
 	 */
 	Effect function interrupt() {
 		var child = this;
-		return Effect::fromBoxFuture( () => child.requestInterrupt().terminationFuture() );
+		return static.Effect::fromBoxFuture( () => child.requestInterrupt().terminationFuture() );
 	}
 
 	/**

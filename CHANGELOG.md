@@ -18,6 +18,8 @@ now requires BoxLang 1.20.1 or later and Java 21 or later.
   Use `raceAll` or `raceAllFirst` for collections.
 - Retry budgets limit new attempts. `groupedWithin` batches Stream items by
   size or time. Runtime diagnostics include run identifiers, timings and waits.
+- Building and running Effects is faster: typical requests take 20-50% less
+  time than in 2.0, and Streams that run an Effect per value less than half.
 
 ## 2.0.0 - 11-28-2026
 

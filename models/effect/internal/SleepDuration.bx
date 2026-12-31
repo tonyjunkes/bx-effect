@@ -17,7 +17,7 @@ class {
 	/** Keeps fractional milliseconds when computing a deadline. */
 	static numeric function milliseconds( required numeric duration, required string unit ) {
 		try {
-			var timeUnit = java.util.concurrent.TimeUnit::valueOf( uCase( nativeUnit( arguments.unit ) ) );
+			var timeUnit = java.util.concurrent.TimeUnit::valueOf( uCase( static.nativeUnit( arguments.unit ) ) );
 		} catch ( java.lang.IllegalArgumentException unknown ) {
 			throw( type: "bxeffect.InvalidTimeUnitException", message: "Unsupported time unit [#arguments.unit#]" );
 		}

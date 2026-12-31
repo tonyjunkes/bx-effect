@@ -1,4 +1,7 @@
+import bxModules.bxEffect.models.effect.Exit as ExitClass;
 import bxModules.bxEffect.models.effect.Cause;
+
+import java.util.Objects;
 
 /**
  * The complete result of running an Effect.
@@ -6,6 +9,8 @@ import bxModules.bxEffect.models.effect.Cause;
  * defects, and interruption. Inspect the branch before using payload accessors.
  */
 class {
+
+	static { static.self = null; }
 
 	variables.exitKind = "";
 	variables.exitValue = null;
@@ -30,7 +35,7 @@ class {
 	 * @value Value carried by this operation; may be null.
 	 */
 	static any function success( any value ) {
-		return new Exit( exitKind: "Success", exitValue: arguments.value );
+		return static.create( "Success", arguments.value );
 	}
 
 	/**
@@ -39,7 +44,7 @@ class {
 	 * @failureCause Complete Cause to preserve, including composite structure.
 	 */
 	static any function failure( required Cause failureCause ) {
-		return new Exit( exitKind: "Failure", exitValue: arguments.failureCause );
+		return static.create( "Failure", arguments.failureCause );
 	}
 
 	boolean function isSuccess() {
@@ -74,6 +79,14 @@ class {
 		return isSuccess()
 			? arguments.onSuccess( variables.exitValue )
 			: arguments.onFailure( variables.exitValue );
+	}
+
+	/**
+	 * Constructs through a held class reference, avoiding a class lookup for each value.
+	 */
+	private static any function create( required string exitKind, any exitValue ) {
+		if ( isNull( static.self ) ) { static.self = Objects::requireNonNull( ExitClass ); }
+		return static.self.init( arguments.exitKind, arguments.exitValue );
 	}
 
 }

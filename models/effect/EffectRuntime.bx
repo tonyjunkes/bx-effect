@@ -16,6 +16,7 @@ import bxModules.bxEffect.models.effect.internal.ScopeState;
 import bxModules.bxEffect.models.effect.internal.ChildCleanup;
 
 import java.util.ArrayDeque;
+import java.util.Objects;
 
 /**
  * Iterative Effect interpreter. Async waits intentionally occur on BoxLang's
@@ -29,6 +30,24 @@ import java.util.ArrayDeque;
  * Observer callbacks are diagnostic-only.
  */
 class {
+
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Exit = Exit;
+		static.Cause = Cause;
+		static.Context = Context;
+		static.ScopeStateClass = Objects::requireNonNull( ScopeState );
+		static.LayerMemoClass = Objects::requireNonNull( LayerMemo );
+		static.FiberClass = Objects::requireNonNull( Fiber );
+		static.FiberControlClass = Objects::requireNonNull( FiberControl );
+		static.Effect = Effect;
+		static.Result = Result;
+		static.CauseRecovery = CauseRecovery;
+		static.ThrowablePolicy = ThrowablePolicy;
+		static.ChildCleanup = ChildCleanup;
+		static.ScopeClass = Objects::requireNonNull( Scope );
+		static.ClockClass = Objects::requireNonNull( Clock );
+	}
 
 	variables.executorName = null;
 	variables.clock = null;
@@ -45,7 +64,7 @@ class {
 			: null;
 		variables.clock = structKeyExists( arguments.options, "clock" )
 			? arguments.options.clock
-			: new Clock();
+			: static.ClockClass.init();
 		variables.observer = structKeyExists( arguments.options, "observer" )
 			? arguments.options.observer
 			: null;
@@ -76,7 +95,7 @@ class {
 	 * @program Effect to execute at this boundary.
 	 */
 	any function runSyncExit( required Effect program ) {
-		return runSyncExitWithContext( arguments.program, Context::empty() );
+		return runSyncExitWithContext( arguments.program, static.Context::empty() );
 	}
 
 	/**
@@ -95,7 +114,7 @@ class {
 	 * @program Effect to execute at this boundary.
 	 */
 	BoxFuture function runFutureExit( required Effect program ) {
-		return runFutureExitWithContext( arguments.program, Context::empty() );
+		return runFutureExitWithContext( arguments.program, static.Context::empty() );
 	}
 
 	/**
@@ -104,7 +123,7 @@ class {
 	 * @program Effect to execute at this boundary.
 	 */
 	Fiber function runFork( required Effect program ) {
-		return runForkWithContext( arguments.program, Context::empty() );
+		return runForkWithContext( arguments.program, static.Context::empty() );
 	}
 
 	/**
@@ -185,7 +204,7 @@ class {
 		any parentDiagnostics = null
 	) {
 		var fiberId = createUUID();
-		var controlState = new FiberControl( fiberId );
+		var controlState = static.FiberControlClass.init( fiberId );
 		var programToRun = arguments.program;
 		var contextToUse = arguments.initialContext;
 		var scopeToUse = arguments.sharedScope;
@@ -212,11 +231,11 @@ class {
 				terminationFuture.complete( completedExit );
 				return completedExit;
 			} catch ( any error ) {
-				terminationFuture.complete( Exit::failure( Cause::die( error ) ) );
+				terminationFuture.complete( static.Exit::failure( static.Cause::die( error ) ) );
 				throw( object: error );
 			}
 		}, executor());
-		return new Fiber(
+		return static.FiberClass.init(
 			future: runtimeFuture,
 			fiberId: fiberId,
 			control: controlState,
@@ -259,8 +278,8 @@ class {
 		var state = {
 			diagnostics : diagnostics,
 			context : arguments.initialContext,
-			scope : ownsScope ? new ScopeState() : arguments.sharedScope,
-			layerMemo : isNull( arguments.sharedLayerMemo ) ? new LayerMemo() : arguments.sharedLayerMemo,
+			scope : ownsScope ? static.ScopeStateClass.init() : arguments.sharedScope,
+			layerMemo : isNull( arguments.sharedLayerMemo ) ? static.LayerMemoClass.init() : arguments.sharedLayerMemo,
 			continuations : continuations,
 			controlState : arguments.controlState,
 			interruptionObserved : false
@@ -278,19 +297,19 @@ class {
 				&& !isResourceHandoff( current, continuations )
 			) {
 				state.interruptionObserved = true;
-				if ( current.kind != "Halt" || !CauseRecovery::interruptsFiber( current.cause, arguments.controlState.fiberId() ) ) {
-					var interruption = Cause::interrupt( arguments.controlState.fiberId() );
+				if ( current.kind != "Halt" || !static.CauseRecovery::interruptsFiber( current.cause, arguments.controlState.fiberId() ) ) {
+					var interruption = static.Cause::interrupt( arguments.controlState.fiberId() );
 					// A release, join or collection may already have claimed cleanup.
 					// Deliver interruption without dropping those failures or replaying them at Scope close.
 					current = haltInstruction( current.kind == "Halt" && ( current.cause.hasCleanup() || current.cause.isInterrupted() )
-						? Cause::sequential( interruption, current.cause )
+						? static.Cause::sequential( interruption, current.cause )
 						: interruption );
 				}
 			}
 			switch ( current.kind ) {
 				case "Succeed":
 					if ( continuations.isEmpty() ) {
-						return finishExit( Exit::success( current.value ), state.scope, ownsScope, arguments.controlState, diagnostics, arguments.finalizing );
+						return finishExit( static.Exit::success( current.value ), state.scope, ownsScope, arguments.controlState, diagnostics, arguments.finalizing );
 					}
 					var successFrame = continuations.removeLast();
 					try {
@@ -318,7 +337,7 @@ class {
 					break;
 
 				case "Fail":
-					current = haltInstruction( Cause::fail( current.error ) );
+					current = haltInstruction( static.Cause::fail( current.error ) );
 					break;
 
 				case "FlatMap":
@@ -344,7 +363,7 @@ class {
 					var unwound = unwindFailure( current, state );
 					current = unwound.current;
 					if ( !unwound.recovered ) {
-						return finishExit( Exit::failure( current.cause ), state.scope, ownsScope, arguments.controlState, diagnostics, arguments.finalizing );
+						return finishExit( static.Exit::failure( current.cause ), state.scope, ownsScope, arguments.controlState, diagnostics, arguments.finalizing );
 					}
 					break;
 
@@ -452,7 +471,7 @@ class {
 			if ( current.kind != "Try" || ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) ) {
 				return interruptionOrDefectInstruction( error, arguments.controlState );
 			}
-			ThrowablePolicy::rethrowIfFatal( error );
+			static.ThrowablePolicy::rethrowIfFatal( error );
 			try {
 				return { kind: "Fail", error: current.errorMapper( error ) };
 			} catch ( any mapperError ) {
@@ -476,7 +495,7 @@ class {
 		if ( successFrame.kind == "ForEach" ) {
 			if ( !successFrame.instruction.options.discard ) {
 				successFrame.values.append( successFrame.instruction.options.mode == "result"
-					? Result::success( current.value ) : current.value );
+					? static.Result::success( current.value ) : current.value );
 			}
 			return sequentialForEach( successFrame, state );
 		}
@@ -489,14 +508,14 @@ class {
 			return current;
 		}
 		if ( successFrame.kind == "CloseProvide" ) {
-			var provideExit = closeProvide( Exit::success( current.value ), successFrame, state.controlState, state.interruptionObserved, state.diagnostics );
+			var provideExit = closeProvide( static.Exit::success( current.value ), successFrame, state.controlState, state.interruptionObserved, state.diagnostics );
 			state.scope = successFrame.scope;
 			state.layerMemo = successFrame.layerMemo;
 			state.context = successFrame.context;
 			return exitInstruction( provideExit );
 		}
 		if ( successFrame.kind == "CloseLocalScope" ) {
-			var localExit = closeLocalScope( Exit::success( current.value ), state.scope, state.controlState, state.interruptionObserved, state.diagnostics );
+			var localExit = closeLocalScope( static.Exit::success( current.value ), state.scope, state.controlState, state.interruptionObserved, state.diagnostics );
 			state.scope = successFrame.scope;
 			state.layerMemo = successFrame.layerMemo;
 			return exitInstruction( localExit );
@@ -516,16 +535,16 @@ class {
 			try {
 				state.scope.addRelease( releaseFunction, acquiredResource, state.context );
 			} catch ( any error ) {
-				ThrowablePolicy::rethrowIfFatal( error );
-				var registrationCause = Cause::die( error );
+				static.ThrowablePolicy::rethrowIfFatal( error );
+				var registrationCause = static.Cause::die( error );
 				// The Scope rejected ownership after acquisition succeeded;
 				// release here and retain both registration and cleanup failures.
 				var releaseExit = executeFrameFinalizer(
 					resourceReleaseHandler( releaseFunction, acquiredResource ),
-					Exit::failure( registrationCause ), state.context, state.diagnostics
+					static.Exit::failure( registrationCause ), state.context, state.diagnostics
 				);
 				current = haltInstruction( releaseExit.isFailure()
-					? Cause::sequential( registrationCause, retainCleanup( releaseExit.cause(), state.controlState ) )
+					? static.Cause::sequential( registrationCause, retainCleanup( releaseExit.cause(), state.controlState ) )
 					: registrationCause );
 			}
 			return current;
@@ -567,7 +586,7 @@ class {
 		if ( successFrame.kind == "Ensuring" ) {
 			var finalizerExit = executeFrameFinalizer(
 				successFrame.handler,
-				Exit::success( current.value ),
+				static.Exit::success( current.value ),
 				state.context, state.diagnostics
 			);
 			if ( finalizerExit.isFailure() ) {
@@ -695,7 +714,7 @@ class {
 				continue;
 			}
 			if ( failureFrame.kind == "CloseProvide" || failureFrame.kind == "CloseLocalScope" ) {
-				var failedExit = Exit::failure( current.cause );
+				var failedExit = static.Exit::failure( current.cause );
 				if ( failureFrame.kind == "CloseProvide" ) {
 					failedExit = closeProvide( failedExit, failureFrame, state.controlState, state.interruptionObserved, state.diagnostics );
 					state.context = failureFrame.context;
@@ -714,12 +733,12 @@ class {
 			if ( failureFrame.kind == "Ensuring" ) {
 				var cleanupExit = executeFrameFinalizer(
 					failureFrame.handler,
-					Exit::failure( current.cause ),
+					static.Exit::failure( current.cause ),
 					state.context, state.diagnostics
 				);
 				if ( cleanupExit.isFailure() ) {
 					current = haltInstruction(
-						Cause::sequential( current.cause, retainCleanup( cleanupExit.cause(), state.controlState ) )
+						static.Cause::sequential( current.cause, retainCleanup( cleanupExit.cause(), state.controlState ) )
 					);
 				}
 				continue;
@@ -730,7 +749,7 @@ class {
 				var options = failureFrame.instruction.options;
 				if ( options.mode == "failFast" ) { continue; }
 				if ( options.mode == "result" ) {
-					var resultExit = collectionResult( Exit::failure( current.cause ) );
+					var resultExit = collectionResult( static.Exit::failure( current.cause ) );
 					if ( resultExit.isFailure() ) {
 						// Recheck cancellation after any failed-body finalizer.
 						recovered = true;
@@ -739,14 +758,14 @@ class {
 					if ( !options.discard ) { failureFrame.values.append( resultExit.value() ); }
 				} else {
 					failureFrame.failureCause = isNull( failureFrame.failureCause )
-						? current.cause : Cause::parallel( failureFrame.failureCause, current.cause );
+						? current.cause : static.Cause::parallel( failureFrame.failureCause, current.cause );
 				}
 				current = sequentialForEach( failureFrame, state );
 				recovered = true;
 				break;
 			}
 			if ( failureFrame.kind == "Retry" ) {
-				var retryable = CauseRecovery::recoverableFailure( current.cause );
+				var retryable = static.CauseRecovery::recoverableFailure( current.cause );
 				if ( !retryable.isPresent() ) {
 					continue;
 				}
@@ -829,7 +848,7 @@ class {
 						arguments.controlState
 					);
 					return offerOutcome.isInterrupted
-						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						? haltInstruction( static.Cause::interrupt( arguments.controlState.fiberId() ) )
 						: offerOutcome.isShutdown
 						? {
 							kind : "Fail",
@@ -843,7 +862,7 @@ class {
 				case "QueueTake":
 					var takeOutcome = current.queueSource.takeNative( arguments.controlState );
 					return takeOutcome.isInterrupted
-						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						? haltInstruction( static.Cause::interrupt( arguments.controlState.fiberId() ) )
 						: takeOutcome.isShutdown
 						? {
 							kind : "Fail",
@@ -860,7 +879,7 @@ class {
 						arguments.controlState
 					);
 					return publishOutcome.isInterrupted
-						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						? haltInstruction( static.Cause::interrupt( arguments.controlState.fiberId() ) )
 						: publishOutcome.isShutdown
 							? {
 								kind : "Fail",
@@ -876,7 +895,7 @@ class {
 						arguments.controlState
 					);
 					return subscribeOutcome.isInterrupted
-						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						? haltInstruction( static.Cause::interrupt( arguments.controlState.fiberId() ) )
 						: subscribeOutcome.isShutdown
 							? {
 								kind : "Fail",
@@ -892,7 +911,7 @@ class {
 						arguments.controlState
 					);
 					return subscriptionOutcome.isInterrupted
-						? haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) )
+						? haltInstruction( static.Cause::interrupt( arguments.controlState.fiberId() ) )
 						: subscriptionOutcome.isPubSubShutdown
 							? {
 								kind : "Fail",
@@ -1056,7 +1075,7 @@ class {
 				try {
 					// Each provide forks the memo: it reuses enclosing builds, keeps
 					// its own private, and releases them through its own Scope.
-					var provideMemo = current.local ? new LayerMemo() : state.layerMemo.fork();
+					var provideMemo = current.local ? static.LayerMemoClass.init() : state.layerMemo.fork();
 					var provideScope = state.scope.openLocalScope( state.context, state.layerMemo );
 					state.continuations.addLast( {
 						kind : "CloseProvide",
@@ -1072,9 +1091,9 @@ class {
 					} );
 					state.scope = provideScope;
 					state.layerMemo = provideMemo;
-					current = Effect::buildLayerInstruction(
+					current = static.Effect::buildLayerInstruction(
 						current.layer,
-						Context::empty()
+						static.Context::empty()
 					).instructionNode();
 				} catch ( any error ) {
 					current = interruptionOrDefectInstruction( error, state.controlState );
@@ -1089,7 +1108,7 @@ class {
 							kind : "RestoreMemo",
 							layerMemo : state.layerMemo
 						} );
-						state.layerMemo = new LayerMemo();
+						state.layerMemo = static.LayerMemoClass.init();
 						current = current.layer.build( current.baseContext ).instructionNode();
 						break;
 					}
@@ -1176,7 +1195,7 @@ class {
 					state.scope = openedScope;
 					// Children share local builds; restoring the parent memo avoids
 					// reusing services that this local lifetime has released.
-					state.layerMemo = new LayerMemo();
+					state.layerMemo = static.LayerMemoClass.init();
 					current = current.effect.instructionNode();
 				} catch ( any error ) {
 					current = interruptionOrDefectInstruction( error, state.controlState );
@@ -1184,7 +1203,7 @@ class {
 				break;
 
 			case "CurrentScope":
-				current = { kind: "Succeed", value: new Scope( state.scope, state.context, state.layerMemo ) };
+				current = { kind: "Succeed", value: static.ScopeClass.init( state.scope, state.context, state.layerMemo ) };
 				break;
 
 			case "AcquireRelease":
@@ -1247,10 +1266,10 @@ class {
 		} catch ( any error ) {
 			if ( instructionKind == "TryFuture" && !invalidFuture
 				&& ( isNull( arguments.controlState ) || !arguments.controlState.isInterrupted() )
-				&& !ThrowablePolicy::isCancellation( error ) ) {
-				ThrowablePolicy::rethrowIfFatal( error );
+				&& !static.ThrowablePolicy::isCancellation( error ) ) {
+				static.ThrowablePolicy::rethrowIfFatal( error );
 				try {
-					return { kind: "Fail", error: arguments.instruction.errorMapper( ThrowablePolicy::unwrapCompletion( error ) ) };
+					return { kind: "Fail", error: arguments.instruction.errorMapper( static.ThrowablePolicy::unwrapCompletion( error ) ) };
 				} catch ( any mapperError ) {
 					return interruptionOrDefectInstruction( mapperError, arguments.controlState );
 				}
@@ -1291,8 +1310,8 @@ class {
 	 * @throwableValue Thrown value or native throwable wrapper to inspect.
 	 */
 	private struct function defectInstruction( required any throwableValue ) {
-		ThrowablePolicy::rethrowIfFatal( arguments.throwableValue );
-		return haltInstruction( Cause::die( arguments.throwableValue ) );
+		static.ThrowablePolicy::rethrowIfFatal( arguments.throwableValue );
+		return haltInstruction( static.Cause::die( arguments.throwableValue ) );
 	}
 
 	/**
@@ -1313,17 +1332,17 @@ class {
 	 */
 	private Fiber function interruptedFiber( any parentDiagnostics = null ) {
 		var fiberId = createUUID();
-		var controlState = new FiberControl( fiberId );
+		var controlState = static.FiberControlClass.init( fiberId );
 		controlState.interrupt();
 		var diagnostics = isNull( parentDiagnostics ) ? null : parentDiagnostics.child( fiberId );
-		var interruptedExit = Exit::failure( Cause::interrupt( fiberId ) );
+		var interruptedExit = static.Exit::failure( static.Cause::interrupt( fiberId ) );
 		controlState.completeCleanup( interruptedExit );
 		var completionFuture = futureNew();
 		completionFuture.complete( interruptedExit );
 		var terminationFuture = futureNew();
 		terminationFuture.complete( interruptedExit );
 		if ( !isNull( diagnostics ) ) { diagnostics.complete( interruptedExit ); }
-		return new Fiber(
+		return static.FiberClass.init(
 			future: completionFuture,
 			fiberId: fiberId,
 			control: controlState,
@@ -1344,10 +1363,10 @@ class {
 		boolean nativeCancellation = false
 	) {
 		if ( !isNull( arguments.controlState ) && arguments.controlState.isInterrupted() ) {
-			return haltInstruction( Cause::interrupt( arguments.controlState.fiberId() ) );
+			return haltInstruction( static.Cause::interrupt( arguments.controlState.fiberId() ) );
 		}
-		if ( arguments.nativeCancellation && ThrowablePolicy::isCancellation( arguments.throwableValue ) ) {
-			return haltInstruction( Cause::interrupt( isNull( arguments.controlState ) ? "external" : arguments.controlState.fiberId() ) );
+		if ( arguments.nativeCancellation && static.ThrowablePolicy::isCancellation( arguments.throwableValue ) ) {
+			return haltInstruction( static.Cause::interrupt( isNull( arguments.controlState ) ? "external" : arguments.controlState.fiberId() ) );
 		}
 		return defectInstruction( arguments.throwableValue );
 	}
@@ -1361,7 +1380,7 @@ class {
 	private boolean function consumesOwnInterruption( required Cause failureCause, any controlState = null ) {
 		return !isNull( arguments.controlState )
 			&& arguments.controlState.isInterrupted()
-			&& CauseRecovery::interruptsFiber( arguments.failureCause, arguments.controlState.fiberId() );
+			&& static.CauseRecovery::interruptsFiber( arguments.failureCause, arguments.controlState.fiberId() );
 	}
 
 	/**
@@ -1422,7 +1441,7 @@ class {
 	private function function resourceReleaseHandler( required function release, any resource ) {
 		var releaseResource = arguments.release;
 		var ownedResource = arguments.resource;
-		return ( completedExit ) => Effect::suspend( () => releaseResource( ownedResource, completedExit ) );
+		return ( completedExit ) => static.Effect::suspend( () => releaseResource( ownedResource, completedExit ) );
 	}
 
 	/**
@@ -1553,8 +1572,8 @@ class {
 	) {
 		var completedExit = closeOwnedScope( arguments.initialExit, arguments.activeScope, arguments.controlState, diagnostics );
 		if ( !arguments.interruptionObserved && completedExit.isFailure() && !isNull( arguments.controlState )
-			&& arguments.controlState.isInterrupted() && !CauseRecovery::interruptsFiber( completedExit.cause(), arguments.controlState.fiberId() ) ) {
-			return Exit::failure( Cause::sequential( Cause::interrupt( arguments.controlState.fiberId() ), completedExit.cause() ) );
+			&& arguments.controlState.isInterrupted() && !static.CauseRecovery::interruptsFiber( completedExit.cause(), arguments.controlState.fiberId() ) ) {
+			return static.Exit::failure( static.Cause::sequential( static.Cause::interrupt( arguments.controlState.fiberId() ), completedExit.cause() ) );
 		}
 		return completedExit;
 	}
@@ -1623,8 +1642,8 @@ class {
 				finalizing: true
 			);
 		} catch ( any error ) {
-			ThrowablePolicy::rethrowIfFatal( error );
-			return Exit::failure( Cause::die( error ) );
+			static.ThrowablePolicy::rethrowIfFatal( error );
+			return static.Exit::failure( static.Cause::die( error ) );
 		}
 	}
 
@@ -1646,8 +1665,8 @@ class {
 				finalizing: true
 			);
 		} catch ( any error ) {
-			ThrowablePolicy::rethrowIfFatal( error );
-			return Exit::failure( Cause::die( error ) );
+			static.ThrowablePolicy::rethrowIfFatal( error );
+			return static.Exit::failure( static.Cause::die( error ) );
 		}
 	}
 
@@ -1663,14 +1682,14 @@ class {
 			var fiberId = state.controlState.fiberId();
 			var prior = progress.failureCause;
 			// An item left the interruption unhandled, so it ends the collection too.
-			if ( !isNull( prior ) && CauseRecovery::interruptsFiber( prior, fiberId ) ) {
+			if ( !isNull( prior ) && static.CauseRecovery::interruptsFiber( prior, fiberId ) ) {
 				return haltInstruction( prior );
 			}
 			// Once a handler has received the interruption, its remaining items still run.
 			if ( !state.interruptionObserved ) {
-				var interruption = Cause::interrupt( fiberId );
+				var interruption = static.Cause::interrupt( fiberId );
 				return haltInstruction( !isNull( prior ) && prior.hasCleanup()
-					? Cause::sequential( interruption, prior ) : interruption );
+					? static.Cause::sequential( interruption, prior ) : interruption );
 			}
 		}
 		if ( progress.index > instruction.values.len() ) {
@@ -1691,11 +1710,11 @@ class {
 	 */
 	private any function collectionResult( required any itemExit ) {
 		if ( arguments.itemExit.isSuccess() ) {
-			return Exit::success( Result::success( arguments.itemExit.value() ) );
+			return static.Exit::success( static.Result::success( arguments.itemExit.value() ) );
 		}
 		if ( arguments.itemExit.cause().isInterrupted() ) { return arguments.itemExit; }
-		var expected = CauseRecovery::recoverableFailure( arguments.itemExit.cause() );
-		return expected.isPresent() ? Exit::success( Result::failure( expected.get().error() ) ) : arguments.itemExit;
+		var expected = static.CauseRecovery::recoverableFailure( arguments.itemExit.cause() );
+		return expected.isPresent() ? static.Exit::success( static.Result::failure( expected.get().error() ) ) : arguments.itemExit;
 	}
 
 	/**
@@ -1748,7 +1767,7 @@ class {
 			}
 
 			if ( !isNull( observedCleanup ) ) {
-				collection.earlierCleanup = ChildCleanup::append( collection.earlierCleanup, observedCleanup );
+				collection.earlierCleanup = static.ChildCleanup::append( collection.earlierCleanup, observedCleanup );
 			}
 			if ( !discardResults || completedExit.isFailure() ) {
 				exitsByIndex[ completedResult.index ] = completedExit;
@@ -1772,7 +1791,7 @@ class {
 			if ( structKeyExists( arguments.outcomes, index ) && arguments.outcomes[ index ].isFailure() ) {
 				combinedCause = isNull( combinedCause )
 					? arguments.outcomes[ index ].cause()
-					: Cause::parallel( combinedCause, arguments.outcomes[ index ].cause() );
+					: static.Cause::parallel( combinedCause, arguments.outcomes[ index ].cause() );
 			}
 		}
 		if ( !isNull( combinedCause ) ) {
@@ -1905,14 +1924,14 @@ class {
 				return finishCollection( collection, controlState, completed.exit );
 			}
 			if ( !isNull( observedCleanup ) ) {
-				collection.earlierCleanup = ChildCleanup::append( collection.earlierCleanup, observedCleanup );
+				collection.earlierCleanup = static.ChildCleanup::append( collection.earlierCleanup, observedCleanup );
 			}
 			failuresByIndex[ completed.index ] = completed.exit.cause();
 		}
 
 		var combinedCause = failuresByIndex[ 1 ];
 		for ( var index = 2; index <= programs.len(); index++ ) {
-			combinedCause = Cause::parallel( combinedCause, failuresByIndex[ index ] );
+			combinedCause = static.Cause::parallel( combinedCause, failuresByIndex[ index ] );
 		}
 		return haltInstruction( combinedCause );
 	}
@@ -1964,14 +1983,14 @@ class {
 		any failure = null
 	) {
 		var remaining = collection.running.valueArray();
-		ChildCleanup::stop( remaining );
-		var remainingCleanup = ChildCleanup::claim( remaining );
+		static.ChildCleanup::stop( remaining );
+		var remainingCleanup = static.ChildCleanup::claim( remaining );
 		var outcome = arguments.winner;
 		if ( !isNull( arguments.failure ) ) {
-			ThrowablePolicy::rethrowIfFatal( arguments.failure );
-			outcome = Exit::failure( interruptionOrDefectInstruction( arguments.failure, arguments.controlState, true ).cause );
+			static.ThrowablePolicy::rethrowIfFatal( arguments.failure );
+			outcome = static.Exit::failure( interruptionOrDefectInstruction( arguments.failure, arguments.controlState, true ).cause );
 		} else if ( isNull( outcome ) ) {
-			outcome = Exit::failure( Cause::interrupt( arguments.controlState.fiberId() ) );
+			outcome = static.Exit::failure( static.Cause::interrupt( arguments.controlState.fiberId() ) );
 		}
 		outcome = appendCleanup( outcome, collection.earlierCleanup, arguments.controlState );
 		return exitInstruction( appendCleanup( outcome, remainingCleanup, arguments.controlState ) );
@@ -2027,9 +2046,9 @@ class {
 			return arguments.completedExit;
 		}
 		var markedCause = retainCleanup( arguments.cleanupCause, arguments.controlState );
-		return Exit::failure( arguments.completedExit.isSuccess()
+		return static.Exit::failure( arguments.completedExit.isSuccess()
 			? markedCause
-			: Cause::sequential( arguments.completedExit.cause(), markedCause ) );
+			: static.Cause::sequential( arguments.completedExit.cause(), markedCause ) );
 	}
 
 }

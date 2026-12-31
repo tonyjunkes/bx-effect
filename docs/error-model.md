@@ -63,7 +63,9 @@ compose them, and `catchDefect` applies its mirror image (see
 - A Cause that only holds interruptions is never handled.
 - Recovery acts on the Cause value. It never clears the running Fiber's own
   pending interruption: when a handler consumes it, the interruption still takes
-  effect at the next check.
+  effect at the next check. A handler that runs because of that interruption,
+  such as one given to `catchCause`, can finish its own steps and collections,
+  but a wait inside it, such as `sleep`, is still interrupted.
 - `tapError` observes the same first failure and re-emits the unchanged Cause.
 - `retry` retries the Causes the rule would handle, including `Fail` plus
   `Interrupt`; exhausted retries end with that `Fail` alone. A Cause with a

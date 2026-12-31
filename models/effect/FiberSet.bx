@@ -10,6 +10,11 @@ import bxModules.bxEffect.models.effect.Effect;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.ownerScope = null;
 	variables.members = new java.util.concurrent.ConcurrentHashMap();
 	variables.firstFailure = new java.util.concurrent.atomic.AtomicReference();
@@ -33,7 +38,7 @@ class {
 	 * Captures the current Scope and its service bindings for member admission.
 	 */
 	static Effect function make() {
-		return Effect::scope().map( ( currentScope ) => new FiberSet( currentScope ) );
+		return static.Effect::scope().map( ( currentScope ) => new FiberSet( currentScope ) );
 	}
 
 	/**
@@ -43,7 +48,7 @@ class {
 	 * @program Member program, including its own local resource lifetime.
 	 */
 	Effect function run( required Effect program ) {
-		return Effect::forkInScopeInstruction(
+		return static.Effect::forkInScopeInstruction(
 			arguments.program,
 			variables.ownerScope,
 			true,
@@ -55,7 +60,7 @@ class {
 	 * Describes reading the number of live members.
 	 */
 	Effect function size() {
-		return Effect::sync( () => variables.members.size() );
+		return static.Effect::sync( () => variables.members.size() );
 	}
 
 	/**
@@ -78,8 +83,8 @@ class {
 			.flatMap( () => {
 				var failure = variables.firstFailure.get();
 				return isNull( failure )
-					? Effect::succeed( null )
-					: Effect::adoptFiberExitInstruction( failure.fiber, failure.outcome );
+					? static.Effect::succeed( null )
+					: static.Effect::adoptFiberExitInstruction( failure.fiber, failure.outcome );
 			} );
 	}
 
@@ -90,7 +95,7 @@ class {
 	 * snapshot are not cleared.
 	 */
 	Effect function clear() {
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			var pending = [];
 			variables.admissionLock.lock();
 			try {
@@ -181,13 +186,13 @@ class {
 	 */
 	private Effect function awaitUntil( required function condition ) {
 		var predicate = arguments.condition;
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			var change = variables.changeSignal.get();
 			if ( predicate() ) {
-				return Effect::succeed( null );
+				return static.Effect::succeed( null );
 			}
 			// A dependent wait keeps one cancelled waiter from cancelling the shared signal.
-			return Effect::fromBoxFuture( () => change.then( ( ignored ) => true ) )
+			return static.Effect::fromBoxFuture( () => change.then( ( ignored ) => true ) )
 				.flatMap( () => awaitUntil( predicate ) );
 		} );
 	}

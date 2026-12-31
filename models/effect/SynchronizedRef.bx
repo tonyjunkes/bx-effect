@@ -12,6 +12,11 @@ import bxModules.bxEffect.models.effect.Semaphore;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.ref = null;
 	variables.writeLock = null;
 
@@ -33,7 +38,7 @@ class {
 	 */
 	static Effect function make( any initial ) {
 		var initialValue = isNull( arguments.initial ) ? null : arguments.initial;
-		return Effect::sync( () => new SynchronizedRef( initialValue ) );
+		return static.Effect::sync( () => new SynchronizedRef( initialValue ) );
 	}
 
 	/**
@@ -50,7 +55,7 @@ class {
 	 */
 	Effect function set( any value ) {
 		var replacement = isNull( arguments.value ) ? null : arguments.value;
-		return transition( ( current ) => Effect::succeed( null ), ( current, ignored ) => [ null, replacement ] );
+		return transition( ( current ) => static.Effect::succeed( null ), ( current, ignored ) => [ null, replacement ] );
 	}
 
 	/**
@@ -60,7 +65,7 @@ class {
 	 */
 	Effect function getAndSet( any value ) {
 		var replacement = isNull( arguments.value ) ? null : arguments.value;
-		return transition( ( current ) => Effect::succeed( null ), ( current, ignored ) => [ current, replacement ] );
+		return transition( ( current ) => static.Effect::succeed( null ), ( current, ignored ) => [ current, replacement ] );
 	}
 
 	/**
@@ -148,9 +153,9 @@ class {
 		var writeLock = variables.writeLock;
 		var stepFunction = arguments.step;
 		var shapeFunction = arguments.shape;
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			var pending = { next: null };
-			return Effect::acquireUseRelease(
+			return static.Effect::acquireUseRelease(
 				writeLock.acquire(),
 				( ignored ) => backingRef.get().flatMap( ( current ) => stepFunction( current ).map( ( outcome ) => {
 					var shaped = shapeFunction( current, isNull( outcome ) ? null : outcome );
@@ -159,7 +164,7 @@ class {
 				} ) ),
 				( ignored, useExit ) => ( useExit.isSuccess()
 					? backingRef.set( isNull( pending.next ) ? null : pending.next )
-					: Effect::succeed( null )
+					: static.Effect::succeed( null )
 				).flatMap( () => writeLock.release() )
 			);
 		} );
@@ -172,7 +177,7 @@ class {
 	 */
 	private function function pureStep( required function updater ) {
 		var updateFunction = arguments.updater;
-		return ( current ) => Effect::sync( () => updateFunction( isNull( current ) ? null : current ) );
+		return ( current ) => static.Effect::sync( () => updateFunction( isNull( current ) ? null : current ) );
 	}
 
 	/**

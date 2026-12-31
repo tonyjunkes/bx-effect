@@ -8,7 +8,14 @@ import bxModules.bxEffect.models.effect.Queue;
  */
 class {
 
-	variables.requests = Queue::unbounded();
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+		static.Exit = Exit;
+		static.Queue = Queue;
+	}
+
+	variables.requests = static.Queue::unbounded();
 	variables.events = null;
 	variables.worker = null;
 	variables.clock = null;
@@ -20,7 +27,7 @@ class {
 	 */
 	StreamPump function init( any events = null, any clock = null ) {
 		variables.clock = arguments.clock;
-		variables.events = isNull( arguments.events ) ? Queue::unbounded() : arguments.events;
+		variables.events = isNull( arguments.events ) ? static.Queue::unbounded() : arguments.events;
 		return this;
 	}
 
@@ -30,13 +37,13 @@ class {
 	 * @provided Layer recipe for this consumption.
 	 */
 	Effect function open( required any source, required any provided ) {
-		var program = Effect::acquireUseRelease(
+		var program = static.Effect::acquireUseRelease(
 			arguments.source.openCursor(),
 			cursor => variables.events.offer( { kind: "open" } ).flatMap( () => serve( cursor ) ),
 			cursor => cursor.close()
 		).provide( arguments.provided );
-		return Effect::scope().flatMap( owner =>
-			Effect::forkInScopeInstruction( program, owner, false, start => {
+		return static.Effect::scope().flatMap( owner =>
+			static.Effect::forkInScopeInstruction( program, owner, false, start => {
 				// Install the handle inside admission, before interruption can win.
 				variables.worker = start();
 				return variables.worker;
@@ -48,7 +55,7 @@ class {
 				return null;
 			} );
 			return variables.events.take().flatMap( event => accept( event ) ).as( this );
-		} ).catchCause( failureCause => Effect::failCause( failureCause ).ensuring( close() ) );
+		} ).catchCause( failureCause => static.Effect::failCause( failureCause ).ensuring( close() ) );
 	}
 
 	/**
@@ -63,10 +70,10 @@ class {
 			upstream.pull( demand ).foldCause(
 				// Keep retained cleanup on the failure path until the owner can claim it.
 				failureCause => failureCause.isInterrupted() || failureCause.hasCleanup()
-					? Effect::failCause( failureCause )
-					: variables.events.offer( { kind: "batch", outcome: Exit::failure( failureCause ) } ),
+					? static.Effect::failCause( failureCause )
+					: variables.events.offer( { kind: "batch", outcome: static.Exit::failure( failureCause ) } ),
 				batch => {
-					var event = { kind: "batch", outcome: Exit::success( batch ) };
+					var event = { kind: "batch", outcome: static.Exit::success( batch ) };
 					if ( !isNull( variables.clock ) ) { event.arrivedAt = variables.clock.now(); }
 					return variables.events.offer( event );
 				}
@@ -95,22 +102,22 @@ class {
 	 * @event Open, batch or termination notification.
 	 */
 	Effect function accept( required struct event ) {
-		if ( arguments.event.kind == "open" ) { return Effect::succeed( null ); }
+		if ( arguments.event.kind == "open" ) { return static.Effect::succeed( null ); }
 		return arguments.event.kind == "end"
-			? Effect::adoptFiberExitInstruction( variables.worker, arguments.event.outcome )
-			: Effect::fromExit( arguments.event.outcome );
+			? static.Effect::adoptFiberExitInstruction( variables.worker, arguments.event.outcome )
+			: static.Effect::fromExit( arguments.event.outcome );
 	}
 
 	/** Stops a blocked pull or idle request wait and awaits source and service cleanup. */
 	Effect function close() {
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			if ( !variables.closed.compareAndSet( false, true ) || isNull( variables.worker ) ) {
-				return Effect::succeed( null );
+				return static.Effect::succeed( null );
 			}
 			variables.worker.requestInterrupt();
 			variables.worker.awaitTermination();
 			var cleanup = variables.worker.takeCleanupFailure();
-			return isNull( cleanup ) ? Effect::succeed( null ) : Effect::failCause( cleanup );
+			return isNull( cleanup ) ? static.Effect::succeed( null ) : static.Effect::failCause( cleanup );
 		} );
 	}
 }

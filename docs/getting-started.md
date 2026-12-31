@@ -68,6 +68,10 @@ An [EffectRuntime](public-api.md#execution) configures an executor, clock or
 observer. A [ManagedRuntime](managed-runtime.md) also shares application
 services across runs.
 
+In production, consider `"trustedCache": true` in `boxlang.json`. BoxLang then
+stops checking source files for changes each time code uses an imported class,
+which can halve the overhead of small Effects. Restart to load changed code.
+
 ## Adopting incrementally
 
 Start with one unreliable operation. Wrap a native function with `Effect::try`

@@ -9,6 +9,8 @@ import bxModules.bxEffect.models.effect.internal.GroupedWithinCursor;
 import bxModules.bxEffect.models.effect.internal.ConcurrentMapCursor;
 import bxModules.bxEffect.models.effect.internal.MergeCursor;
 
+import java.util.Objects;
+
 /**
  * A lazy, reusable description of effectful values consumed through
  * demand-driven native-array batches.
@@ -19,6 +21,12 @@ import bxModules.bxEffect.models.effect.internal.MergeCursor;
  * with no implicit read-ahead; Queue and PubSub hubs remain application-owned.
  */
 class {
+
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+		static.StreamCursorClass = Objects::requireNonNull( StreamCursor );
+	}
 
 	variables.opener = null;
 	variables.concatParts = [];
@@ -37,8 +45,8 @@ class {
 	 * Describes a Stream that ends on its first pull.
 	 */
 	static Stream function empty() {
-		return new Stream( () => Effect::succeed( new StreamCursor(
-			() => Effect::succeed( attempt() )
+		return new Stream( () => static.Effect::succeed( static.StreamCursorClass.init(
+			() => static.Effect::succeed( attempt() )
 		) ) );
 	}
 
@@ -58,8 +66,8 @@ class {
 	 */
 	static Stream function fail( required any error ) {
 		var failureValue = arguments.error;
-		return new Stream( () => Effect::succeed( new StreamCursor(
-			() => Effect::fail( failureValue )
+		return new Stream( () => static.Effect::succeed( static.StreamCursorClass.init(
+			() => static.Effect::fail( failureValue )
 		) ) );
 	}
 
@@ -69,23 +77,23 @@ class {
 	 * @values Input values in encounter order.
 	 */
 	static Stream function fromArray( required array values ) {
-		var sourceValues = copyArray( arguments.values );
+		var sourceValues = static.copyArray( arguments.values );
 		return new Stream( () => {
 			var position = 1;
-			return Effect::succeed( new StreamCursor( ( demand ) => {
+			return static.Effect::succeed( static.StreamCursorClass.init( ( demand ) => {
 				if ( position > sourceValues.len() ) {
-					return Effect::succeed( attempt() );
+					return static.Effect::succeed( attempt() );
 				}
 				if ( position == 1 && demand >= sourceValues.len() ) {
 					position = sourceValues.len() + 1;
-					return Effect::succeed( attempt( sourceValues ) );
+					return static.Effect::succeed( attempt( sourceValues ) );
 				}
 				var values = [];
 				var end = min( sourceValues.len(), position + demand - 1 );
 				while ( position <= end ) {
 					values.append( sourceValues[ position++ ] );
 				}
-				return Effect::succeed( attempt( values ) );
+				return static.Effect::succeed( attempt( values ) );
 			} ) );
 		} );
 	}
@@ -97,9 +105,9 @@ class {
 		var sourceProgram = arguments.program;
 		return new Stream( () => {
 			var emitted = false;
-			return Effect::succeed( new StreamCursor( () => {
+			return static.Effect::succeed( static.StreamCursorClass.init( () => {
 				if ( emitted ) {
-					return Effect::succeed( attempt() );
+					return static.Effect::succeed( attempt() );
 				}
 				emitted = true;
 				return sourceProgram.map( ( value ) => attempt( [ value ] ) );
@@ -114,7 +122,7 @@ class {
 	 */
 	static Stream function suspend( required function factory ) {
 		var streamFactory = arguments.factory;
-		return new Stream( () => Effect::suspend( () => streamFactory().openCursor() ) );
+		return new Stream( () => static.Effect::suspend( () => streamFactory().openCursor() ) );
 	}
 
 	/**
@@ -128,11 +136,11 @@ class {
 		var stepFunction = arguments.step;
 		return new Stream( () => {
 			var cursorState = { value: startingState, done: false };
-			return Effect::succeed( new StreamCursor( () => {
+			return static.Effect::succeed( static.StreamCursorClass.init( () => {
 				if ( cursorState.done ) {
-					return Effect::succeed( attempt() );
+					return static.Effect::succeed( attempt() );
 				}
-				return Effect::suspend( () => stepFunction( cursorState.value ) ).map(
+				return static.Effect::suspend( () => stepFunction( cursorState.value ) ).map(
 					( nextAttempt ) => {
 						if ( !nextAttempt.isPresent() ) {
 							cursorState.done = true;
@@ -175,15 +183,15 @@ class {
 		return new Stream( () => {
 			// The use boundary owns the resource until the cursor does. Handoffs keep
 			// interruption from arriving between those two owners.
-			return Effect::handoffInstruction( Effect::acquireUseRelease(
+			return static.Effect::handoffInstruction( static.Effect::acquireUseRelease(
 				acquireProgram,
-				( resource ) => Effect::handoffInstruction( Effect::suspend( () => useFunction( resource ).openCursor() ).map(
-					( innerCursor ) => new StreamCursor(
+				( resource ) => static.Effect::handoffInstruction( static.Effect::suspend( () => useFunction( resource ).openCursor() ).map(
+					( innerCursor ) => static.StreamCursorClass.init(
 						( demand ) => innerCursor.pull( demand ),
-						() => innerCursor.close().ensuring( Effect::suspend( () => releaseFunction( resource ) ) )
+						() => innerCursor.close().ensuring( static.Effect::suspend( () => releaseFunction( resource ) ) )
 					)
 				) ),
-				( resource, openingExit ) => openingExit.isSuccess() ? Effect::succeed( null ) : releaseFunction( resource )
+				( resource, openingExit ) => openingExit.isSuccess() ? static.Effect::succeed( null ) : releaseFunction( resource )
 			) );
 		} );
 	}
@@ -195,10 +203,10 @@ class {
 	 */
 	static Stream function fromQueue( required any queueSource ) {
 		var sourceQueue = arguments.queueSource;
-		return new Stream( () => Effect::succeed( new StreamCursor(
+		return new Stream( () => static.Effect::succeed( static.StreamCursorClass.init(
 			() => sourceQueue.take()
 				.map( ( value ) => attempt( [ value ] ) )
-				.catchTag( "QueueShutdown", ( ignored ) => Effect::succeed( attempt() ) )
+				.catchTag( "QueueShutdown", ( ignored ) => static.Effect::succeed( attempt() ) )
 		) ) );
 	}
 
@@ -209,12 +217,12 @@ class {
 	 */
 	static Stream function fromPubSub( required any pubSubSource ) {
 		var sourcePubSub = arguments.pubSubSource;
-		return new Stream( () => Effect::handoffInstruction( sourcePubSub.subscribe().map(
-			( subscription ) => new StreamCursor(
+		return new Stream( () => static.Effect::handoffInstruction( sourcePubSub.subscribe().map(
+			( subscription ) => static.StreamCursorClass.init(
 				() => subscription.take()
 					.map( ( value ) => attempt( [ value ] ) )
-					.catchTag( "PubSubShutdown", ( ignored ) => Effect::succeed( attempt() ) )
-					.catchTag( "SubscriptionShutdown", ( ignored ) => Effect::succeed( attempt() ) ),
+					.catchTag( "PubSubShutdown", ( ignored ) => static.Effect::succeed( attempt() ) )
+					.catchTag( "SubscriptionShutdown", ( ignored ) => static.Effect::succeed( attempt() ) ),
 				() => subscription.unsubscribe().asVoid()
 			)
 		) ) );
@@ -233,7 +241,7 @@ class {
 				throw( type: "bxeffect.InvalidStreamOptionException", message: "Stream.mergeAll() does not support option [#optionName#]" );
 			}
 		}
-		var sources = copyArray( arguments.streams );
+		var sources = static.copyArray( arguments.streams );
 		for ( var source in sources ) {
 			if ( isNull( source ) || !isObject( source ) || !structKeyExists( source, "openCursor" ) ) {
 				throw( type: "bxeffect.InvalidStreamOptionException", message: "Stream.mergeAll() requires an array of Streams" );
@@ -245,7 +253,7 @@ class {
 		}
 		if ( sources.len() == 0 ) { return Stream::empty(); }
 		var window = min( limit, sources.len() );
-		return new Stream( () => Effect::scope().map( ( currentScope ) => new MergeCursor( sources, window, currentScope.runRoot() ) ) );
+		return new Stream( () => static.Effect::scope().map( ( currentScope ) => new MergeCursor( sources, window, currentScope.runRoot() ) ) );
 	}
 
 	/**
@@ -255,7 +263,7 @@ class {
 	 */
 	Stream function map( required function mapper ) {
 		var mapValue = arguments.mapper;
-		return transformCursor( ( sourceCursor ) => new StreamCursor(
+		return transformCursor( ( sourceCursor ) => static.StreamCursorClass.init(
 			( demand ) => sourceCursor.pull( demand ).map( ( batchAttempt ) => {
 				if ( !batchAttempt.isPresent() ) {
 					return attempt();
@@ -294,18 +302,16 @@ class {
 			}
 			if ( limit > 1 ) {
 				var sourceStream = this;
-				return new Stream( () => Effect::scope().flatMap( ( currentScope ) => Effect::handoffInstruction( sourceStream.openCursor().map(
+				return new Stream( () => static.Effect::scope().flatMap( ( currentScope ) => static.Effect::handoffInstruction( sourceStream.openCursor().map(
 					( sourceCursor ) => new ConcurrentMapCursor( sourceCursor, mapValue, limit, unordered, currentScope.runRoot() )
 				) ) ) );
 			}
 		}
-		return transformCursor( ( sourceCursor ) => new StreamCursor(
+		return transformCursor( ( sourceCursor ) => static.StreamCursorClass.init(
 			( demand ) => sourceCursor.pull( demand ).flatMap( ( batchAttempt ) =>
 				!batchAttempt.isPresent()
-					? Effect::succeed( attempt() )
-					: Effect::forEach( batchAttempt.get(), ( value, index ) =>
-						mapValue( value )
-					).map( ( mappedValues ) => attempt( mappedValues ) )
+					? static.Effect::succeed( attempt() )
+					: static.mapBatch( batchAttempt.get(), mapValue ).map( ( mappedValues ) => attempt( mappedValues ) )
 			),
 			() => sourceCursor.close()
 		) );
@@ -318,8 +324,8 @@ class {
 	 */
 	Stream function filter( required function predicate ) {
 		var keepValue = arguments.predicate;
-		return transformCursor( ( sourceCursor ) => new StreamCursor(
-			() => filterPull( sourceCursor, keepValue ),
+		return transformCursor( ( sourceCursor ) => static.StreamCursorClass.init(
+			() => static.filterPull( sourceCursor, keepValue ),
 			() => sourceCursor.close()
 		) );
 	}
@@ -331,7 +337,7 @@ class {
 	 */
 	Stream function tap( required function observer ) {
 		var observeValue = arguments.observer;
-		return mapEffect( ( value ) => Effect::suspend( () => observeValue( value ) ).as( value ) );
+		return mapEffect( ( value ) => static.Effect::suspend( () => observeValue( value ) ).as( value ) );
 	}
 
 	/**
@@ -340,12 +346,12 @@ class {
 	 * @count Non-negative whole number of elements.
 	 */
 	Stream function take( required numeric count ) {
-		validateCount( arguments.count, "take" );
+		static.validateCount( arguments.count, "take" );
 		var requested = arguments.count;
 		return transformCursor( ( sourceCursor ) => {
 			var takeState = { remaining: requested };
-			return new StreamCursor(
-				( demand ) => takePull( sourceCursor, takeState, demand ),
+			return static.StreamCursorClass.init(
+				( demand ) => static.takePull( sourceCursor, takeState, demand ),
 				() => sourceCursor.close()
 			);
 		} );
@@ -360,9 +366,9 @@ class {
 		var keepValue = arguments.predicate;
 		return transformCursor( ( sourceCursor ) => {
 			var progress = { done: false };
-			return new StreamCursor( () => {
+			return static.StreamCursorClass.init( () => {
 				if ( progress.done ) {
-					return Effect::succeed( attempt() );
+					return static.Effect::succeed( attempt() );
 				}
 				return sourceCursor.pull( 1 ).map( ( batchAttempt ) => {
 					if ( !batchAttempt.isPresent() ) {
@@ -396,10 +402,10 @@ class {
 		var reduceValue = arguments.reducer;
 		return transformCursor( ( sourceCursor ) => {
 			var progress = { first: true, value: seed };
-			return new StreamCursor( ( demand ) => {
+			return static.StreamCursorClass.init( ( demand ) => {
 				if ( progress.first ) {
 					progress.first = false;
-					return Effect::succeed( attempt( [ progress.value ] ) );
+					return static.Effect::succeed( attempt( [ progress.value ] ) );
 				}
 				return sourceCursor.pull( demand ).map( ( batchAttempt ) => {
 					if ( !batchAttempt.isPresent() ) {
@@ -422,15 +428,15 @@ class {
 	 * @size Positive whole number of values per group.
 	 */
 	Stream function grouped( required numeric size ) {
-		validateCount( arguments.size, "grouped" );
+		static.validateCount( arguments.size, "grouped" );
 		if ( arguments.size == 0 ) {
 			throw( type: "bxeffect.InvalidStreamCountException", message: "Stream.grouped() requires a positive whole size" );
 		}
 		var groupSize = arguments.size;
 		return transformCursor( ( sourceCursor ) => {
 			var progress = { batch: [], index: 1, group: [], done: false };
-			return new StreamCursor(
-				() => groupedPull( sourceCursor, progress, groupSize ),
+			return static.StreamCursorClass.init(
+				() => static.groupedPull( sourceCursor, progress, groupSize ),
 				() => sourceCursor.close()
 			);
 		} );
@@ -476,13 +482,13 @@ class {
 		if ( progress.group.len() == groupSize || progress.done ) {
 			var emitted = progress.group;
 			progress.group = [];
-			return Effect::succeed( emitted.len() == 0 ? attempt() : attempt( [ emitted ] ) );
+			return static.Effect::succeed( emitted.len() == 0 ? attempt() : attempt( [ emitted ] ) );
 		}
 		return cursorToPull.pull( groupSize - progress.group.len() ).flatMap( ( batchAttempt ) => {
 			progress.done = !batchAttempt.isPresent();
 			progress.batch = progress.done ? [] : batchAttempt.get();
 			progress.index = 1;
-			return Effect::suspend( () => groupedPull( cursorToPull, progress, groupSize ) );
+			return static.Effect::suspend( () => static.groupedPull( cursorToPull, progress, groupSize ) );
 		} );
 	}
 
@@ -492,12 +498,12 @@ class {
 	 * @count Non-negative whole number of elements.
 	 */
 	Stream function drop( required numeric count ) {
-		validateCount( arguments.count, "drop" );
+		static.validateCount( arguments.count, "drop" );
 		var requested = arguments.count;
 		return transformCursor( ( sourceCursor ) => {
 			var dropState = { remaining: requested };
-			return new StreamCursor(
-				( demand ) => dropPull( sourceCursor, dropState, demand ),
+			return static.StreamCursorClass.init(
+				( demand ) => static.dropPull( sourceCursor, dropState, demand ),
 				() => sourceCursor.close()
 			);
 		} );
@@ -508,7 +514,7 @@ class {
 	 */
 	Stream function concat( required Stream other ) {
 		var parts = [ this, arguments.other ];
-		var combined = new Stream( () => openConcatParts( flattenConcatParts( parts ) ) );
+		var combined = new Stream( () => static.openConcatParts( static.flattenConcatParts( parts ) ) );
 		return combined.rememberConcatChildren( parts );
 	}
 
@@ -529,15 +535,15 @@ class {
 	Stream function flatMap( required function mapper ) {
 		var outerStream = this;
 		var mapValue = arguments.mapper;
-		return new Stream( () => Effect::handoffInstruction( outerStream.openCursor().map( ( outerCursor ) => {
+		return new Stream( () => static.Effect::handoffInstruction( outerStream.openCursor().map( ( outerCursor ) => {
 			var flatMapState = {
 				outer : outerCursor,
 				inner : null,
 				pending : [],
 				index : 1
 			};
-			return new StreamCursor(
-				( demand ) => flatMapPull( flatMapState, mapValue, demand ),
+			return static.StreamCursorClass.init(
+				( demand ) => static.flatMapPull( flatMapState, mapValue, demand ),
 				() => isNull( flatMapState.inner )
 					? flatMapState.outer.close()
 					: flatMapState.inner.close().ensuring( flatMapState.outer.close() )
@@ -576,9 +582,9 @@ class {
 	Stream function ensuring( required Effect finalizer ) {
 		var sourceStream = this;
 		var finalizerProgram = arguments.finalizer;
-		return new Stream( () => Effect::handoffInstruction( sourceStream.openCursor().foldCause(
-			( openingCause ) => Effect::haltInstruction( openingCause ).ensuring( finalizerProgram ),
-			( sourceCursor ) => Effect::succeed( new StreamCursor(
+		return new Stream( () => static.Effect::handoffInstruction( sourceStream.openCursor().foldCause(
+			( openingCause ) => static.Effect::haltInstruction( openingCause ).ensuring( finalizerProgram ),
+			( sourceCursor ) => static.Effect::succeed( static.StreamCursorClass.init(
 				( demand ) => sourceCursor.pull( demand ),
 				() => sourceCursor.close().ensuring( finalizerProgram )
 			) )
@@ -597,8 +603,8 @@ class {
 			return new Stream( () => new StreamPump().open( sourceStream, provided ) );
 		}
 		// An existing Context only changes visible bindings.
-		return new Stream( () => Effect::handoffInstruction( sourceStream.openCursor().provide( provided ).map(
-			( sourceCursor ) => new StreamCursor(
+		return new Stream( () => static.Effect::handoffInstruction( sourceStream.openCursor().provide( provided ).map(
+			( sourceCursor ) => static.StreamCursorClass.init(
 				( demand ) => sourceCursor.pull( demand ).provide( provided ),
 				() => sourceCursor.close().provide( provided )
 			)
@@ -611,7 +617,7 @@ class {
 	Effect function runCollect() {
 		return runWithCursor( ( sourceCursor ) => {
 			var collected = [];
-			return collectPulls( sourceCursor, collected );
+			return static.collectPulls( sourceCursor, collected );
 		} );
 	}
 
@@ -622,7 +628,7 @@ class {
 	 */
 	Effect function runForEach( required function handler ) {
 		var consumeValue = arguments.handler;
-		return runWithCursor( ( sourceCursor ) => consumePulls( sourceCursor, consumeValue ) );
+		return runWithCursor( ( sourceCursor ) => static.consumePulls( sourceCursor, consumeValue ) );
 	}
 
 	/**
@@ -636,7 +642,7 @@ class {
 		var reduceValue = arguments.reducer;
 		return runWithCursor( ( sourceCursor ) => {
 			var foldState = { value: initialValue };
-			return foldPulls( sourceCursor, foldState, reduceValue );
+			return static.foldPulls( sourceCursor, foldState, reduceValue );
 		} );
 	}
 
@@ -644,21 +650,22 @@ class {
 	 * Describes consumption of all values while discarding the output.
 	 */
 	Effect function runDrain() {
-		return runForEach( ( ignored ) => Effect::succeed( null ) );
+		var discarded = static.Effect::succeed( null );
+		return runForEach( ( ignored ) => discarded );
 	}
 
 	/**
 	 * Builds a runtime-private fresh-cursor acquisition Effect.
 	 */
 	Effect function openCursor() {
-		return Effect::suspend( () => variables.opener() );
+		return static.Effect::suspend( () => variables.opener() );
 	}
 
 	/**
 	 * Reads immediate concatenation children without exposing the stored array.
 	 */
 	array function concatChildren() {
-		return copyArray( variables.concatParts );
+		return static.copyArray( variables.concatParts );
 	}
 
 	/**
@@ -667,7 +674,7 @@ class {
 	 * @parts Ordered immediate children for sequential concatenation.
 	 */
 	Stream function rememberConcatChildren( required array parts ) {
-		variables.concatParts = copyArray( arguments.parts );
+		variables.concatParts = static.copyArray( arguments.parts );
 		return this;
 	}
 
@@ -704,7 +711,7 @@ class {
 	private Stream function transformCursor( required function transformation ) {
 		var sourceStream = this;
 		var transform = arguments.transformation;
-		return new Stream( () => Effect::handoffInstruction( sourceStream.openCursor().map( transform ) ) );
+		return new Stream( () => static.Effect::handoffInstruction( sourceStream.openCursor().map( transform ) ) );
 	}
 
 	/**
@@ -719,11 +726,11 @@ class {
 		var recoveryHandler = arguments.handler;
 		var shouldRecover = arguments.predicate;
 		var typedRecovery = arguments.typed;
-		return new Stream( () => Effect::handoffInstruction( recoverCause(
+		return new Stream( () => static.Effect::handoffInstruction( static.recoverCause(
 			sourceStream.openCursor(),
 			( openingCause ) => shouldRecover( openingCause )
-				? Effect::suspend( () => recoveryHandler( openingCause ).openCursor() )
-				: Effect::haltInstruction( openingCause ),
+				? static.Effect::suspend( () => recoveryHandler( openingCause ).openCursor() )
+				: static.Effect::haltInstruction( openingCause ),
 			typedRecovery,
 			( sourceCursor ) => {
 				var recoveryState = {
@@ -731,8 +738,8 @@ class {
 					recovered : false,
 					typed : typedRecovery
 				};
-				return Effect::succeed( new StreamCursor(
-					( demand ) => recoverPull( recoveryState, recoveryHandler, shouldRecover, demand ),
+				return static.Effect::succeed( static.StreamCursorClass.init(
+					( demand ) => static.recoverPull( recoveryState, recoveryHandler, shouldRecover, demand ),
 					() => recoveryState.cursor.close()
 				) );
 			}
@@ -751,10 +758,10 @@ class {
 		required Effect program,
 		required function onFailure,
 		required boolean typed,
-		function onSuccess = ( value ) => Effect::succeed( value )
+		function onSuccess = ( value ) => static.Effect::succeed( value )
 	) {
 		return arguments.typed
-			? Effect::typedRecoveryInstruction( arguments.program, arguments.onFailure, arguments.onSuccess )
+			? static.Effect::typedRecoveryInstruction( arguments.program, arguments.onFailure, arguments.onSuccess )
 			: arguments.program.foldCause( arguments.onFailure, arguments.onSuccess );
 	}
 
@@ -766,7 +773,7 @@ class {
 	private Effect function runWithCursor( required function consumer ) {
 		// Release belongs to the consumption boundary, not merely the root Scope:
 		// following Effect work and outer recovery must see a closed cursor.
-		return Effect::acquireUseRelease(
+		return static.Effect::acquireUseRelease(
 			openCursor(), arguments.consumer,
 			( sourceCursor ) => sourceCursor.close()
 		);
@@ -783,7 +790,7 @@ class {
 		var keepValue = arguments.predicate;
 		return cursorToPull.pull( 1 ).flatMap( ( batchAttempt ) => {
 			if ( !batchAttempt.isPresent() ) {
-				return Effect::succeed( attempt() );
+				return static.Effect::succeed( attempt() );
 			}
 			var kept = [];
 			for ( var value in batchAttempt.get() ) {
@@ -794,8 +801,8 @@ class {
 			// No matches in this batch is not end-of-stream. Suspend the next
 			// pull so arbitrarily many rejected batches remain stack-safe.
 			return kept.len() > 0
-				? Effect::succeed( attempt( kept ) )
-				: Effect::suspend( () => filterPull( cursorToPull, keepValue ) );
+				? static.Effect::succeed( attempt( kept ) )
+				: static.Effect::suspend( () => static.filterPull( cursorToPull, keepValue ) );
 		} );
 	}
 
@@ -810,7 +817,7 @@ class {
 		var cursorToPull = arguments.sourceCursor;
 		var stateToUse = arguments.state;
 		if ( stateToUse.remaining == 0 ) {
-			return Effect::succeed( attempt() );
+			return static.Effect::succeed( attempt() );
 		}
 		return cursorToPull.pull( min( stateToUse.remaining, arguments.demand ) ).map( ( batchAttempt ) => {
 			if ( !batchAttempt.isPresent() ) {
@@ -841,19 +848,19 @@ class {
 		var requested = arguments.demand;
 		return cursorToPull.pull( stateToUse.remaining > 0 ? stateToUse.remaining : requested ).flatMap( ( batchAttempt ) => {
 			if ( !batchAttempt.isPresent() ) {
-				return Effect::succeed( attempt() );
+				return static.Effect::succeed( attempt() );
 			}
 			var batch = batchAttempt.get();
 			if ( stateToUse.remaining >= batch.len() ) {
 				stateToUse.remaining -= batch.len();
-				return Effect::suspend( () => dropPull( cursorToPull, stateToUse, requested ) );
+				return static.Effect::suspend( () => static.dropPull( cursorToPull, stateToUse, requested ) );
 			}
 			var emitted = [];
 			for ( var index = stateToUse.remaining + 1; index <= batch.len(); index++ ) {
 				emitted.append( batch[ index ] );
 			}
 			stateToUse.remaining = 0;
-			return Effect::succeed( attempt( emitted ) );
+			return static.Effect::succeed( attempt( emitted ) );
 		} );
 	}
 
@@ -864,16 +871,16 @@ class {
 	 */
 	private static Effect function openConcatParts( required array parts ) {
 		var streams = arguments.parts;
-		return Effect::handoffInstruction( streams[ 1 ].openCursor().map( ( firstCursor ) => {
+		return static.Effect::handoffInstruction( streams[ 1 ].openCursor().map( ( firstCursor ) => {
 			var concatState = {
 				streams : streams,
 				index : 1,
 				current : firstCursor
 			};
-			return new StreamCursor(
-				( demand ) => concatPartsPull( concatState, demand ),
+			return static.StreamCursorClass.init(
+				( demand ) => static.concatPartsPull( concatState, demand ),
 				() => isNull( concatState.current )
-					? Effect::succeed( null )
+					? static.Effect::succeed( null )
 					: concatState.current.close()
 			);
 		} ) );
@@ -890,22 +897,22 @@ class {
 		var requested = arguments.demand;
 		if ( isNull( stateToUse.current ) ) {
 			if ( stateToUse.index >= stateToUse.streams.len() ) {
-				return Effect::succeed( attempt() );
+				return static.Effect::succeed( attempt() );
 			}
 			stateToUse.index++;
-			return Effect::handoffInstruction( stateToUse.streams[ stateToUse.index ].openCursor().flatMap( ( nextCursor ) => {
+			return static.Effect::handoffInstruction( stateToUse.streams[ stateToUse.index ].openCursor().flatMap( ( nextCursor ) => {
 				stateToUse.current = nextCursor;
-				return Effect::suspend( () => concatPartsPull( stateToUse, requested ) );
+				return static.Effect::suspend( () => static.concatPartsPull( stateToUse, requested ) );
 			} ) );
 		}
 		return stateToUse.current.pull( requested ).flatMap( ( batchAttempt ) => {
 			if ( batchAttempt.isPresent() ) {
-				return Effect::succeed( batchAttempt );
+				return static.Effect::succeed( batchAttempt );
 			}
 			// Keep the cursor reachable until its release has finished.
-			return closeCompletely( stateToUse.current ).flatMap( ( ignored ) => {
+			return static.closeCompletely( stateToUse.current ).flatMap( ( ignored ) => {
 				stateToUse.current = null;
-				return Effect::suspend( () => concatPartsPull( stateToUse, requested ) );
+				return static.Effect::suspend( () => static.concatPartsPull( stateToUse, requested ) );
 			} );
 		} );
 	}
@@ -916,7 +923,7 @@ class {
 	 * @cursor Exhausted or failed cursor whose resources precede the next source.
 	 */
 	private static Effect function closeCompletely( required any cursor ) {
-		return Effect::succeed( null ).ensuring( arguments.cursor.close() );
+		return static.Effect::succeed( null ).ensuring( arguments.cursor.close() );
 	}
 
 	/**
@@ -933,31 +940,31 @@ class {
 		if ( !isNull( stateToUse.inner ) ) {
 			return stateToUse.inner.pull( requested ).flatMap( ( innerAttempt ) => {
 				if ( innerAttempt.isPresent() ) {
-					return Effect::succeed( innerAttempt );
+					return static.Effect::succeed( innerAttempt );
 				}
-				return closeCompletely( stateToUse.inner ).flatMap( ( ignored ) => {
+				return static.closeCompletely( stateToUse.inner ).flatMap( ( ignored ) => {
 					stateToUse.inner = null;
-					return Effect::suspend( () => flatMapPull( stateToUse, mapValue, requested ) );
+					return static.Effect::suspend( () => static.flatMapPull( stateToUse, mapValue, requested ) );
 				} );
 			} );
 		}
 		if ( stateToUse.index <= stateToUse.pending.len() ) {
 			var outerValue = stateToUse.pending[ stateToUse.index ];
 			stateToUse.index++;
-			return Effect::handoffInstruction( Effect::suspend( () => mapValue( outerValue ).openCursor() ).flatMap(
+			return static.Effect::handoffInstruction( static.Effect::suspend( () => mapValue( outerValue ).openCursor() ).flatMap(
 				( innerCursor ) => {
 					stateToUse.inner = innerCursor;
-					return Effect::suspend( () => flatMapPull( stateToUse, mapValue, requested ) );
+					return static.Effect::suspend( () => static.flatMapPull( stateToUse, mapValue, requested ) );
 				}
 			) );
 		}
 		return stateToUse.outer.pull( 1 ).flatMap( ( outerAttempt ) => {
 			if ( !outerAttempt.isPresent() ) {
-				return Effect::succeed( attempt() );
+				return static.Effect::succeed( attempt() );
 			}
 			stateToUse.pending = outerAttempt.get();
 			stateToUse.index = 1;
-			return Effect::suspend( () => flatMapPull( stateToUse, mapValue, requested ) );
+			return static.Effect::suspend( () => static.flatMapPull( stateToUse, mapValue, requested ) );
 		} );
 	}
 
@@ -979,18 +986,18 @@ class {
 		var recoveryHandler = arguments.handler;
 		var shouldRecover = arguments.predicate;
 		var requested = arguments.demand;
-		return recoverCause( stateToUse.cursor.pull( requested ), ( pullCause ) => {
+		return static.recoverCause( stateToUse.cursor.pull( requested ), ( pullCause ) => {
 			if ( stateToUse.recovered || !shouldRecover( pullCause ) ) {
-				return Effect::haltInstruction( pullCause );
+				return static.Effect::haltInstruction( pullCause );
 			}
 			stateToUse.recovered = true;
 			// Claim recovery before opening its replacement so this operator cannot
 			// repeatedly recover a failure from the recovery Stream itself.
 			var failedCursor = stateToUse.cursor;
 			// Keep the failed close on the failure path through pending interruption.
-			return closeCompletely( failedCursor ).foldCause(
-				closeCause => Effect::haltInstruction( Cause::sequential( pullCause, closeCause.asCleanup() ) ),
-				() => Effect::handoffInstruction( Effect::suspend( () => recoveryHandler( pullCause ).openCursor() ).flatMap(
+			return static.closeCompletely( failedCursor ).foldCause(
+				closeCause => static.Effect::haltInstruction( Cause::sequential( pullCause, closeCause.asCleanup() ) ),
+				() => static.Effect::handoffInstruction( static.Effect::suspend( () => recoveryHandler( pullCause ).openCursor() ).flatMap(
 					( recoveryCursor ) => {
 						stateToUse.cursor = recoveryCursor;
 						return recoveryCursor.pull( requested );
@@ -1011,12 +1018,12 @@ class {
 		var valuesToCollect = arguments.collected;
 		return cursorToPull.pull().flatMap( ( batchAttempt ) => {
 			if ( !batchAttempt.isPresent() ) {
-				return Effect::succeed( valuesToCollect );
+				return static.Effect::succeed( valuesToCollect );
 			}
 			for ( var value in batchAttempt.get() ) {
 				valuesToCollect.append( value );
 			}
-			return Effect::suspend( () => collectPulls( cursorToPull, valuesToCollect ) );
+			return static.Effect::suspend( () => static.collectPulls( cursorToPull, valuesToCollect ) );
 		} );
 	}
 
@@ -1031,15 +1038,26 @@ class {
 		var consumeValue = arguments.handler;
 		return cursorToPull.pull( 1 ).flatMap( ( batchAttempt ) =>
 			!batchAttempt.isPresent()
-				? Effect::succeed( null )
-				: Effect::forEach(
-					batchAttempt.get(),
-					( value, index ) => consumeValue( value ),
-					{ concurrency: 1, discard: true }
-				).flatMap(
-					( ignored ) => Effect::suspend( () => consumePulls( cursorToPull, consumeValue ) )
+				? static.Effect::succeed( null )
+				: static.mapBatch( batchAttempt.get(), consumeValue ).flatMap(
+					( ignored ) => static.consumePulls( cursorToPull, consumeValue )
 				)
 		);
+	}
+
+	/**
+	 * Runs an effectful mapper over one pulled batch in order.
+	 * Exact demand makes one-value batches the common case, so those skip the collection machinery.
+	 *
+	 * @batch Values from one pull.
+	 * @mapper Callback receiving each value and returning an Effect.
+	 */
+	private static Effect function mapBatch( required array batch, required function mapper ) {
+		var mapValue = arguments.mapper;
+		var values = arguments.batch;
+		return values.len() == 1
+			? static.Effect::suspend( () => mapValue( values[ 1 ] ) ).map( ( mapped ) => [ mapped ] )
+			: static.Effect::forEach( values, ( value, index ) => mapValue( value ) );
 	}
 
 	/**
@@ -1059,12 +1077,12 @@ class {
 		var reduceValue = arguments.reducer;
 		return cursorToPull.pull().flatMap( ( batchAttempt ) => {
 			if ( !batchAttempt.isPresent() ) {
-				return Effect::succeed( stateToUse.value );
+				return static.Effect::succeed( stateToUse.value );
 			}
 			for ( var value in batchAttempt.get() ) {
 				stateToUse.value = reduceValue( stateToUse.value, value );
 			}
-			return Effect::suspend( () => foldPulls(
+			return static.Effect::suspend( () => static.foldPulls(
 				cursorToPull,
 				stateToUse,
 				reduceValue

@@ -23,6 +23,11 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.applicationLayer = null;
 	variables.runtime = null;
 	variables.state = "Open";
@@ -99,7 +104,7 @@ class {
 		variables.lock.lock();
 		try {
 			if ( variables.state != "Open" ) {
-				return variables.runtime.runFork( Effect::fail( closedError() ) );
+				return variables.runtime.runFork( static.Effect::fail( closedError() ) );
 			}
 			var runFiber = variables.runtime.runFork( withManagedContext( arguments.program ) );
 			var runId = runFiber.id();
@@ -183,10 +188,10 @@ class {
 	 */
 	private Effect function withManagedContext( required Effect program ) {
 		var programToRun = arguments.program;
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			var buildAccess = contextBuildAccess();
 			if ( buildAccess.closed ) {
-				return Effect::fail( closedError() );
+				return static.Effect::fail( closedError() );
 			}
 			// One interrupted run must not cancel the build shared by other runs.
 			var dependentBuild = buildAccess.outcomeFuture.then(
@@ -194,10 +199,10 @@ class {
 			);
 			// A per-run fork reuses application builds without publishing run-owned builds.
 			var runMemo = buildAccess.layerMemo.fork();
-			return Effect::fromBoxFuture( () => dependentBuild ).flatMap(
+			return static.Effect::fromBoxFuture( () => dependentBuild ).flatMap(
 				( buildExit ) => buildExit.isSuccess()
-					? Effect::useLayerMemoInstruction( programToRun.provide( buildExit.value() ), runMemo )
-					: Effect::haltInstruction( buildExit.cause() )
+					? static.Effect::useLayerMemoInstruction( programToRun.provide( buildExit.value() ), runMemo )
+					: static.Effect::haltInstruction( buildExit.cause() )
 			);
 		} );
 	}
@@ -219,7 +224,7 @@ class {
 			var buildMemo = new LayerMemo();
 			var layerToBuild = variables.applicationLayer;
 			var buildFiber = variables.runtime.runForkWithContext(
-				Effect::buildLayerInstruction( layerToBuild, Context::empty() ),
+				static.Effect::buildLayerInstruction( layerToBuild, Context::empty() ),
 				Context::empty(),
 				buildScope,
 				buildMemo

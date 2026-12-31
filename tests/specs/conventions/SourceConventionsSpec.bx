@@ -43,6 +43,14 @@ class extends="testbox.system.BaseSpec" {
 				expectNoViolations( "finally", "finallyViolations" );
 			} );
 
+			it( "qualifies a class's own static functions so callers cannot replace them", () => {
+				expectNoViolations( "static call", "staticCallViolations" );
+			} );
+
+			it( "never constructs through a held import, which Fibers would share", () => {
+				expectNoViolations( "held class", "heldClassViolations" );
+			} );
+
 			it( "names scripts and templates in lower camelCase, classes in PascalCase, and pure-script templates .bxs", () => {
 				expectNoViolations( "file", "fileViolations" );
 			} );
@@ -60,6 +68,12 @@ class extends="testbox.system.BaseSpec" {
 				expect( finallyViolations( "x.bx", seeded ) ).toBe( [ "x.bx:4 one-line finally block" ] );
 				expect( exampleViolations( "examples/x.bx", seeded ) ).toBe( [ "examples/x.bx:5 bxeffect exception type in an example" ] );
 				expect( exampleViolations( "models/x.bx", seeded ) ).toBeEmpty();
+				var staticCalls = "static any function make( value ) {" & char( 10 ) & "return make( 1 );" & char( 10 )
+					& "return static.make( 1 ) + other.make( 1 ) + Other::make( 1 );";
+				expect( staticCallViolations( "models/x.bx", staticCalls ) ).toBe( [ "models/x.bx:2 unqualified call to static make()" ] );
+				var heldClasses = "static.Unsafe = Unsafe;" & char( 10 ) & "static.SafeClass = Objects::requireNonNull( Safe );"
+					& char( 10 ) & "static.Unsafe.init();" & char( 10 ) & "static.SafeClass.init();";
+				expect( heldClassViolations( "models/x.bx", heldClasses ) ).toBe( [ "models/x.bx:3 init() on shared reference static.Unsafe" ] );
 				expect( fileViolations( "tests/Run.bxs", "" ) ).toBe( [ "tests/Run.bxs: script and template names start lowercase" ] );
 				expect( fileViolations( "models/thing.bx", "" ) ).toBe( [ "models/thing.bx: class names start uppercase" ] );
 				expect( fileViolations( "tests/page.bxm", "<bx:script>" & char( 10 ) & "x = 1;" & char( 10 ) & "</bx:script>" & char( 10 ) ) )
@@ -119,6 +133,59 @@ class extends="testbox.system.BaseSpec" {
 			lineNumber++;
 			if ( reFind( "\bfinally\s*\{\s*\S.*\}\s*$", line ) ) {
 				violations.append( "#arguments.path#:#lineNumber# one-line finally block" );
+			}
+		}
+		return violations;
+	}
+
+	/**
+	 * Reports unqualified calls to a module class's own static functions. Inside a static function,
+	 * BoxLang looks for the name in the calling class first, so an application's fail() would run instead.
+	 */
+	private array function staticCallViolations( required string path, required string content ) {
+		var violations = [];
+		if ( !arguments.path.startsWith( "models/" ) ) {
+			return violations;
+		}
+		var names = [];
+		for ( var declaration in reMatch( "\bstatic\s+(\w+\s+)?function\s+\w+", arguments.content ) ) {
+			names.append( listLast( declaration, " " ) );
+		}
+		if ( names.isEmpty() ) {
+			return violations;
+		}
+		var unqualifiedCall = "(^|[^\w.:""])(" & names.toList( "|" ) & ")\(";
+		var lineNumber = 0;
+		for ( var line in listToArray( arguments.content, char( 10 ), true ) ) {
+			lineNumber++;
+			if ( reFind( "^\s*(\*|/\*|//)|\bfunction\s+\w+\(", line ) ) {
+				continue;
+			}
+			var match = reFind( unqualifiedCall, line, 1, true );
+			if ( match.pos[ 1 ] > 0 ) {
+				violations.append( "#arguments.path#:#lineNumber# unqualified call to static #mid( line, match.pos[ 3 ], match.len[ 3 ] )#()" );
+			}
+		}
+		return violations;
+	}
+
+	/**
+	 * Reports init() on a held import. That call stores the new instance on the shared reference, so
+	 * concurrent Fibers could receive each other's instance; a Java class from requireNonNull() is safe.
+	 */
+	private array function heldClassViolations( required string path, required string content ) {
+		var violations = [];
+		if ( !arguments.path.startsWith( "models/" ) ) {
+			return violations;
+		}
+		var lineNumber = 0;
+		for ( var line in listToArray( arguments.content, char( 10 ), true ) ) {
+			lineNumber++;
+			for ( var call in reMatch( "\bstatic\.\w+\.init\(", line ) ) {
+				var holder = listGetAt( call, 2, "." );
+				if ( !reFind( "\bstatic\.#holder# = Objects::requireNonNull\(", arguments.content ) ) {
+					violations.append( "#arguments.path#:#lineNumber# init() on shared reference static.#holder#" );
+				}
 			}
 		}
 		return violations;

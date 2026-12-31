@@ -168,7 +168,12 @@ and the top level of `benchmarks/`, plus root classes:
 - `finally` blocks expanded over several lines;
 - lower camelCase script and template names, PascalCase class names;
 - no `.bxm` template that is a single `<bx:script>` block (use `.bxs`);
-- no `bxeffect` exception types thrown from `examples/`.
+- no `bxeffect` exception types thrown from `examples/`;
+- under `models/`, a class calls its own static functions as `static.name()`. Inside
+  a static function BoxLang looks up a bare name in the calling class first, so an
+  application's own `fail()` would run instead;
+- under `models/`, no `init()` on a held import. See
+  [class lookups](benchmarks/README.md#class-lookups).
 
 Each failure names the file and line. The spec also feeds seeded samples through
 every rule to prove each one reports.

@@ -9,6 +9,11 @@ import bxModules.bxEffect.models.effect.Effect;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.pullFactory = null;
 	variables.closeFactory = null;
 	variables.closed = new java.util.concurrent.atomic.AtomicBoolean( false );
@@ -21,7 +26,7 @@ class {
 	 */
 	StreamCursor function init(
 		required function pullFactory,
-		function closeFactory = () => Effect::succeed( null )
+		function closeFactory = () => static.Effect::succeed( null )
 	) {
 		variables.pullFactory = arguments.pullFactory;
 		variables.closeFactory = arguments.closeFactory;
@@ -36,8 +41,8 @@ class {
 	 */
 	Effect function pull( numeric demand = 2147483647 ) {
 		var requested = arguments.demand;
-		return Effect::suspend( () => variables.closed.get() || requested <= 0
-			? Effect::succeed( attempt() )
+		return static.Effect::suspend( () => variables.closed.get() || requested <= 0
+			? static.Effect::succeed( attempt() )
 			: variables.pullFactory( requested )
 		);
 	}
@@ -46,9 +51,9 @@ class {
 	 * Defers an atomic close claim so the cleanup factory runs at most once, even if it fails.
 	 */
 	Effect function close() {
-		return Effect::suspend( () => variables.closed.compareAndSet( false, true )
+		return static.Effect::suspend( () => variables.closed.compareAndSet( false, true )
 			? variables.closeFactory()
-			: Effect::succeed( null )
+			: static.Effect::succeed( null )
 		);
 	}
 

@@ -16,7 +16,7 @@ class {
 		var retained = null;
 		for ( var child in arguments.children ) {
 			var failureCause = child.takeCleanupFailure();
-			if ( !isNull( failureCause ) ) { retained = append( retained, failureCause ); }
+			if ( !isNull( failureCause ) ) { retained = static.append( retained, failureCause ); }
 		}
 		return retained;
 	}

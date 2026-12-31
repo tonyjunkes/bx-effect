@@ -30,7 +30,7 @@ class {
 		if ( arguments.failureCause.isDefect() || arguments.failureCause.hasCleanup() ) {
 			return attempt();
 		}
-		return firstPrimaryFailure( arguments.failureCause );
+		return static.firstPrimaryFailure( arguments.failureCause );
 	}
 
 	/**

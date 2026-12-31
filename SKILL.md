@@ -5,8 +5,8 @@ description: "Use when building or reviewing BoxLang workflows with BX Effect 3.
 
 # Compose BoxLang workflows with BX Effect
 
-Use BoxLang 1.20.1+ and Java 21+. Install with `install-bx-module bx-effect`
-or `box install bx-effect`. Restart an existing runtime to activate `bxeffect`.
+Use BoxLang 1.20.1+ and Java 21+. Install with `box install bx-effect`.
+Restart an existing runtime to activate `bxeffect`.
 Import each class from the module in the file that uses it. Imported names
 are reserved case-insensitively. Prefer `program`, `outcome` and `failureCause`
 for local variables.

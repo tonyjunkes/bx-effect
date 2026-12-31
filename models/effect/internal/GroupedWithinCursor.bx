@@ -9,7 +9,13 @@ import bxModules.bxEffect.models.effect.internal.StreamPump;
  */
 class {
 
-	variables.events = Queue::unbounded();
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+		static.Queue = Queue;
+	}
+
+	variables.events = static.Queue::unbounded();
 	variables.pump = null;
 	variables.limit = 0;
 	variables.delay = null;
@@ -39,7 +45,7 @@ class {
 	Effect function open( required any source ) {
 		// An empty Layer owns the pull lifetime without adding bindings or
 		// hiding builds inherited from the consumer behind a fresh memo.
-		return Effect::handoffInstruction( variables.pump.open( arguments.source, Layer::merge( [] ) ).as( this ) );
+		return static.Effect::handoffInstruction( variables.pump.open( arguments.source, Layer::merge( [] ) ).as( this ) );
 	}
 
 	/**
@@ -47,13 +53,13 @@ class {
 	 * @demand Maximum number of groups requested.
 	 */
 	Effect function pull( numeric demand = 2147483647 ) {
-		if ( arguments.demand <= 0 ) { return Effect::succeed( attempt() ); }
-		return Effect::suspend( () => nextItem() );
+		if ( arguments.demand <= 0 ) { return static.Effect::succeed( attempt() ); }
+		return static.Effect::suspend( () => nextItem() );
 	}
 
 	/** Requests one item unless a previous deadline won with a pull still outstanding. */
 	private Effect function nextItem() {
-		if ( variables.done ) { return Effect::succeed( attempt() ); }
+		if ( variables.done ) { return static.Effect::succeed( attempt() ); }
 		if ( variables.pending ) { return receive(); }
 		variables.pending = true;
 		return variables.pump.requestBatch( 1 ).flatMap( () => receive() );
@@ -65,7 +71,7 @@ class {
 			if ( event.kind == "timer" ) {
 				if ( isNull( variables.timer ) || event.id != variables.timer.id() ) { return receive(); }
 				variables.timer = null;
-				return Effect::fromExit( event.outcome ).flatMap( () => emit() );
+				return static.Effect::fromExit( event.outcome ).flatMap( () => emit() );
 			}
 			variables.pending = false;
 			return variables.pump.accept( event ).flatMap( batch => {
@@ -90,12 +96,12 @@ class {
 	/** Registers one timer under the consuming Scope before admitting the next pull. */
 	private Effect function startTimer( required numeric deadline ) {
 		var due = arguments.deadline;
-		var delay = Effect::suspend( () => {
+		var delay = static.Effect::suspend( () => {
 			var remaining = due - variables.clock.now();
-			return remaining <= 0 ? Effect::succeed( null ) : Effect::sleep( remaining );
+			return remaining <= 0 ? static.Effect::succeed( null ) : static.Effect::sleep( remaining );
 		} );
-		return Effect::scope().flatMap( owner =>
-			Effect::forkInScopeInstruction( delay, owner, false, start => {
+		return static.Effect::scope().flatMap( owner =>
+			static.Effect::forkInScopeInstruction( delay, owner, false, start => {
 				variables.timer = start();
 				return variables.timer;
 			} )
@@ -115,7 +121,7 @@ class {
 		stopTimer();
 		var values = variables.group;
 		variables.group = [];
-		return Effect::succeed( values.len() == 0 ? attempt() : attempt( [ values ] ) );
+		return static.Effect::succeed( values.len() == 0 ? attempt() : attempt( [ values ] ) );
 	}
 
 	/** A late timer notification carries its original identity and cannot flush a later group. */
@@ -128,6 +134,6 @@ class {
 
 	/** Stops the deadline before awaiting in-flight source work and release. */
 	Effect function close() {
-		return Effect::sync( () => stopTimer() ).ensuring( variables.pump.close() );
+		return static.Effect::sync( () => stopTimer() ).ensuring( variables.pump.close() );
 	}
 }

@@ -12,6 +12,11 @@ import ortus.boxlang.runtime.dynamic.Attempt;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.capacity = -1;
 	variables.items = new java.util.ArrayDeque();
 	variables.lock = new java.util.concurrent.locks.ReentrantLock();
@@ -65,14 +70,14 @@ class {
 	 * @value Non-null message; null is rejected as a defect at execution.
 	 */
 	Effect function offer( any value ) {
-		return Effect::offerQueueInstruction( this, arguments.value );
+		return static.Effect::offerQueueInstruction( this, arguments.value );
 	}
 
 	/**
 	 * Describes an interruptible FIFO take; a shut down Queue drains before failing with QueueShutdown.
 	 */
 	Effect function take() {
-		return Effect::takeQueueInstruction( this );
+		return static.Effect::takeQueueInstruction( this );
 	}
 
 	/**
@@ -96,7 +101,7 @@ class {
 	 * Describes idempotent shutdown, waking waiters while retaining buffered values for draining.
 	 */
 	Effect function shutdown() {
-		return Effect::sync( () => shutdownNative() );
+		return static.Effect::sync( () => shutdownNative() );
 	}
 
 	/**

@@ -11,6 +11,10 @@ import bxModules.bxEffect.models.effect.internal.ChildCleanup;
  */
 class {
 
+	static {
+		static.ChildCleanup = ChildCleanup;
+	}
+
 	variables.finalizers = new java.util.concurrent.ConcurrentLinkedDeque();
 	variables.children = new java.util.concurrent.ConcurrentLinkedDeque();
 	variables.closed = new java.util.concurrent.atomic.AtomicBoolean( false );
@@ -128,7 +132,7 @@ class {
 	/** Stops and awaits children, then claims their terminal cleanup failures. */
 	any function shutdownChildren() {
 		var stopped = stopChildren();
-		return stopped.isEmpty() ? null : ChildCleanup::claim( stopped );
+		return stopped.isEmpty() ? null : static.ChildCleanup::claim( stopped );
 	}
 
 	/**
@@ -148,7 +152,7 @@ class {
 		}
 
 		// Never wait while holding the admission lock: child cleanup may need it.
-		if ( !childrenToStop.isEmpty() ) { ChildCleanup::stop( childrenToStop ); }
+		if ( !childrenToStop.isEmpty() ) { static.ChildCleanup::stop( childrenToStop ); }
 		return childrenToStop;
 	}
 

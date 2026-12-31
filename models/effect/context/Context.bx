@@ -1,9 +1,14 @@
+import bxModules.bxEffect.models.effect.context.Context as ContextClass;
 import bxModules.bxEffect.models.effect.context.ServiceTag;
+
+import java.util.Objects;
 
 /**
  * Immutable-by-contract map of ServiceTag to service implementation.
  */
 class {
+
+	static { static.self = null; }
 
 	variables.services = {};
 
@@ -18,7 +23,7 @@ class {
 	}
 
 	static Context function empty() {
-		return new Context();
+		return static.create();
 	}
 
 	/**
@@ -32,7 +37,7 @@ class {
 			tag : arguments.tag,
 			service : arguments.service
 		};
-		return new Context( nextServices );
+		return static.create( nextServices );
 	}
 
 	/**
@@ -79,7 +84,7 @@ class {
 				service : otherServices[ serviceKey ].service
 			};
 		}
-		return new Context( nextServices );
+		return static.create( nextServices );
 	}
 
 	/**
@@ -101,7 +106,7 @@ class {
 				outputs[ serviceKey ] = variables.services[ serviceKey ];
 			}
 		}
-		return new Context( outputs );
+		return static.create( outputs );
 	}
 
 	/**
@@ -109,6 +114,14 @@ class {
 	 */
 	struct function serviceEntries() {
 		return variables.services.copy();
+	}
+
+	/**
+	 * Constructs through a held class reference, avoiding a class lookup for each value.
+	 */
+	private static Context function create( struct services = {} ) {
+		if ( isNull( static.self ) ) { static.self = Objects::requireNonNull( ContextClass ); }
+		return static.self.init( arguments.services );
 	}
 
 }
