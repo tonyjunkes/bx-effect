@@ -1,5 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.FiberSet@bxeffect;
+import models.effect.context.Layer@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
 import tests.resources.AsyncTestSupport;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -31,11 +32,11 @@ class extends="testbox.system.BaseSpec" {
 				var program = FiberSet::make().flatMap( ( workers ) => workers.run( slow ).flatMap( ( slowFiber ) =>
 					workers.run( Effect::fail( "delivery-failed" ) )
 						.flatMap( () => workers.join().exit() )
-						.flatMap( ( joinExit ) => Effect::sync( () => {
+						.flatMap( ( joinExit ) => {
 							var stillRunning = !slowFiber.isDone();
 							release.countDown();
-							return { joinExit: joinExit, stillRunning: stillRunning, slowValue: slowFiber.join() };
-						} ) )
+							return slowFiber.join().map( ( value ) => { joinExit: joinExit, stillRunning: stillRunning, slowValue: value } );
+						} )
 				) );
 				var outcome = Effect::runSync( program );
 				expect( outcome.joinExit.cause().failures() ).toBe( [ "delivery-failed" ] );
@@ -44,9 +45,14 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "succeeds join once every member has ended without failure, ignoring interrupted members", () => {
+				var waiting = new CopyOnWriteArrayList();
+				var blockedMember = AsyncTestSupport::recordWorker( waiting ).andThen( Effect::fromBoxFuture( () => futureNew() ) );
 				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::succeed( 1 ) )
-					.flatMap( () => workers.run( Effect::fromBoxFuture( () => futureNew() ) ) )
-					.flatMap( ( blocked ) => Effect::sync( () => blocked.interrupt() ) )
+					.flatMap( () => workers.run( blockedMember ) )
+					.flatMap( ( blocked ) => {
+						AsyncTestSupport::awaitBlockedWorkers( waiting, 1 );
+						return blocked.interrupt();
+					} )
 					.flatMap( () => workers.join() )
 					.flatMap( () => workers.size() ) );
 				expect( Effect::runSync( program ) ).toBe( 0 );
@@ -77,14 +83,16 @@ class extends="testbox.system.BaseSpec" {
 						.flatMap( () => Effect::sync( () => {
 							return {
 								stoppedAfterClear : stopped.get(),
-								exits : [ first.await().cause().kind(), second.await().cause().kind() ]
+								terminatedAfterClear : first.isTerminated() && second.isTerminated(),
+								exits : [ first.awaitSync().cause().kind(), second.awaitSync().cause().kind() ]
 							};
 						} ) ) ) )
 					.flatMap( ( cleared ) => workers.size().flatMap( ( clearedSize ) => workers.run( Effect::succeed( "after" ) )
-						.flatMap( ( later ) => Effect::sync( () => later.join() ) )
+						.flatMap( ( later ) => later.join() )
 						.flatMap( ( laterValue ) => workers.join().map( () => [ cleared, clearedSize, laterValue ] ) ) ) ) );
 				var outcome = Effect::runSync( program );
 				expect( outcome[ 1 ].stoppedAfterClear ).toBe( 2 );
+				expect( outcome[ 1 ].terminatedAfterClear ).toBeTrue();
 				expect( outcome[ 1 ].exits ).toBe( [ "Interrupt", "Interrupt" ] );
 				expect( outcome[ 2 ] ).toBe( 0 );
 				expect( outcome[ 3 ] ).toBe( "after" );
@@ -117,7 +125,7 @@ class extends="testbox.system.BaseSpec" {
 				var calls = new AtomicInteger( 0 );
 				var workers = Effect::runSync( FiberSet::make() );
 				var late = Effect::runSync( workers.run( Effect::sync( () => calls.incrementAndGet() ) ) );
-				expect( late.await().cause().kind() ).toBe( "Interrupt" );
+				expect( late.awaitSync().cause().kind() ).toBe( "Interrupt" );
 				expect( AsyncTestSupport::isTerminated( late ) ).toBeTrue();
 				expect( calls.get() ).toBe( 0 );
 				expect( Effect::runSync( workers.size() ) ).toBe( 0 );
@@ -145,9 +153,27 @@ class extends="testbox.system.BaseSpec" {
 				var tag = ServiceTag::of( "fiberSet/Context" );
 				var program = FiberSet::make().flatMap( ( workers ) => workers.run( Effect::service( tag ) )
 					.provideService( tag, "provided" )
-					.flatMap( ( member ) => Effect::sync( () => member.join() ) )
+					.flatMap( ( member ) => member.join() )
 					.flatMap( ( memberValue ) => Effect::service( tag ).exit().map( ( afterExit ) => [ memberValue, afterExit.cause().kind() ] ) ) );
 				expect( Effect::runSync( program ) ).toBe( [ "provided", "Die" ] );
+			} );
+
+			it( "keeps a temporary binding out of an outer member even when started by a nested child", () => {
+				var tag = ServiceTag::of( "fiberSet/Temporary" );
+				var released = new CountDownLatch( 1 );
+				var temporary = Layer::effect( tag, Effect::acquireRelease(
+					Effect::succeed( "request" ),
+					() => Effect::sync( () => released.countDown() )
+				) );
+				var read = Effect::sync( () => awaitLatch( released ) ).andThen( Effect::service( tag ) );
+				var program = FiberSet::make().flatMap( workers =>
+					workers.run( read ).fork().flatMap( dispatcher => dispatcher.join() ).provide( temporary )
+						.flatMap( member => member.await() )
+				);
+
+				var outcome = Effect::runSync( program );
+				expect( outcome.cause().defect().type ).toBe( "bxeffect.context.MissingServiceException" );
+				expect( outcome.cause().defect().message ).toInclude( "fiberSet/Temporary" );
 			} );
 
 			it( "interrupts one waiter without cancelling the set or other waiters", () => {
@@ -158,14 +184,14 @@ class extends="testbox.system.BaseSpec" {
 						.flatMap( () => workers.join() ).fork().flatMap( ( cancelledWaiter ) => workers.awaitEmpty().fork()
 						.flatMap( ( drainWaiter ) => Effect::sync( () => {
 							AsyncTestSupport::awaitBlockedWorkers( joiners, 1 );
-							cancelledWaiter.interrupt();
+							cancelledWaiter.requestInterrupt();
 							var cancelledExit = AsyncTestSupport::awaitTermination( cancelledWaiter );
 							var memberRunning = !member.isDone();
 							release.countDown();
 							return {
 								cancelled : cancelledExit.cause().kind(),
 								memberRunning : memberRunning,
-								drained : drainWaiter.await().isSuccess()
+								drained : drainWaiter.awaitSync().isSuccess()
 							};
 						} ) ) ) )
 					.flatMap( ( outcome ) => workers.join().as( outcome ) ) );
@@ -183,7 +209,7 @@ class extends="testbox.system.BaseSpec" {
 					.fork()
 					.flatMap( ( caller ) => Effect::sync( () => {
 						awaitLatch( started );
-						caller.interrupt();
+						caller.requestInterrupt();
 						AsyncTestSupport::awaitTermination( caller );
 						return null;
 					} ) )
@@ -241,8 +267,8 @@ class extends="testbox.system.BaseSpec" {
 					.ensuring( Effect::sleep( 300 ) );
 				var program = FiberSet::make().flatMap( ( workers ) => workers.run( member ).flatMap( ( handle ) => Effect::sync( () => {
 					awaitLatch( started );
-					handle.interrupt();
-					handle.await();
+					handle.requestInterrupt();
+					handle.awaitSync();
 				} ) ).flatMap( () => workers.size() ) );
 
 				expect( Effect::runSync( program ) ).toBe( 0 );

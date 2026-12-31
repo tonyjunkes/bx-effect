@@ -1,3 +1,4 @@
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
 import models.effect.Stream@bxeffect;
@@ -23,6 +24,13 @@ class extends="testbox.system.BaseSpec" {
 				expect( observed ).toBe( [ 1 ] );
 				expect( Effect::runSync( program ) ).toBe( [ 1 ] );
 				expect( mapped ).toBe( [ 1, 1 ] );
+			} );
+
+			it( "rejects negative or fractional demand and stops at an exhausted source", () => {
+				var source = Stream::fromArray( [ 1, 2 ] );
+				expect( () => source.take( -1 ) ).toThrow( type: "bxeffect.InvalidStreamCountException" );
+				expect( () => source.drop( 0.5 ) ).toThrow( type: "bxeffect.InvalidStreamCountException" );
+				expect( Effect::runSync( source.takeWhile( value => value < 3 ).runCollect() ) ).toBe( [ 1, 2 ] );
 			} );
 
 			it( "does not evaluate unused values through map, filter, and takeWhile", () => {
@@ -104,6 +112,53 @@ class extends="testbox.system.BaseSpec" {
 				expect( mapped ).toBeEmpty();
 			} );
 
+			// Each wrapper adds a step between opening the source and owning its cursor.
+			for ( var wrapping in [
+				{ name: "directly", wrap: source => source },
+				{ name: "through map", wrap: source => source.map( value => value ) },
+				{ name: "through ensuring", wrap: source => source.ensuring( Effect::succeed( null ) ) },
+				{ name: "through a Context", wrap: source => source.provide( Context::empty() ) },
+				{ name: "through recovery", wrap: source => source.catchAll( error => Stream::empty() ) },
+				{ name: "as recovery", wrap: source => Stream::fail( "first" ).catchAll( error => source ) },
+				{ name: "after concat", wrap: source => Stream::succeed( 0 ).concat( source ) },
+				{ name: "inside flatMap", wrap: source => Stream::succeed( 0 ).flatMap( value => source ) },
+				{ name: "inside another resource", wrap: source => Stream::acquireRelease(
+					Effect::succeed( null ), ignored => Effect::succeed( null ), ignored => source ) },
+				{ name: "with concurrent mapping", wrap: source => source.mapEffect( value => Effect::succeed( value ), { concurrency: 2 } ) }
+			] ) {
+				it(
+					title: "releases a source opened #wrapping.name# before work that follows its interruption",
+					data: wrapping,
+					body: ( wrapping ) => {
+						var events = [];
+						var running = futureNew();
+						// Request interruption from inside acquisition, so it is pending when the source opens.
+						var source = Stream::acquireRelease(
+							Effect::sync( () => { running.get( 5000 ).requestInterrupt(); events.append( "open" ); } ),
+							ignored => Effect::sync( () => events.append( "close" ) ),
+							ignored => Stream::fromArray( [ 1, 2 ] )
+						);
+						var fiber = Effect::runFork( wrapping.wrap( source ).runDrain().exit()
+							.flatMap( outcome => Effect::sync( () => { events.append( "after" ); return outcome; } ) ) );
+						running.complete( fiber );
+						expect( AsyncTestSupport::awaitTermination( fiber ).value().cause().isInterrupted() ).toBeTrue();
+						expect( events ).toBe( [ "open", "close", "after" ] );
+					}
+				);
+			}
+
+			it( "leaves nothing registered in the enclosing Scope once a source has closed", () => {
+				var enclosing = new ScopeState();
+				var released = 0;
+				var source = Stream::acquireRelease( Effect::succeed( "resource" ),
+					resource => Effect::sync( () => ++released ), resource => Stream::succeed( resource ) );
+				var outcome = new EffectRuntime().runSyncExitWithContext(
+					source.runDrain().andThen( source.runDrain() ), Context::empty(), null, enclosing );
+				expect( outcome.isSuccess() ).toBeTrue();
+				expect( released ).toBe( 2 );
+				expect( enclosing.close() ).toBeEmpty();
+			} );
+
 			it( "interrupts element consumption before another mapping and releases its resource", () => {
 				var clock = new TestClock();
 				var runtime = new EffectRuntime( { clock: clock } );
@@ -116,13 +171,13 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = runtime.runFork( source.runForEach( ( value ) => Effect::sleep( 10 ) ) );
 				try {
 					AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 );
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					var outcome = AsyncTestSupport::awaitTermination( fiber, 3000 );
 					expect( outcome.cause().kind() ).toBe( "Interrupt" );
 					expect( mapped.get() ).toBe( 1 );
 					expect( released.get() ).toBe( 1 );
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( fiber, 3000 );
 				}
 			} );

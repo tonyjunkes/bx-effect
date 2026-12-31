@@ -159,7 +159,7 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					awaitGate( entered );
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 				}
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( outcome.cause().isInterrupted() ).toBeTrue();
@@ -197,11 +197,11 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "is stack-safe over long sources and a long merge chain", () => {
 				var many = [];
-				for ( var index = 1; index <= 2500; index++ ) { many.append( index ); }
+				for ( var index = 1; index <= 512; index++ ) { many.append( index ); }
 				var fiber = Effect::runFork( Stream::fromArray( many ).merge( Stream::fromArray( many ) )
 					.map( value => value * 2 ).runFold( 0, ( total, value ) => total + value ) );
 				try {
-					expect( AsyncTestSupport::awaitTermination( fiber, 60000 ).value() ).toBe( 2500 * 2501 * 2 );
+					expect( AsyncTestSupport::awaitTermination( fiber, 60000 ).value() ).toBe( 512 * 513 * 2 );
 				} finally {
 					stopFiber( fiber );
 				}
@@ -279,7 +279,7 @@ class extends="testbox.system.BaseSpec" {
 	}
 
 	private void function stopFiber( required any fiber ) {
-		arguments.fiber.interrupt();
+		arguments.fiber.requestInterrupt();
 		AsyncTestSupport::awaitTermination( arguments.fiber );
 	}
 

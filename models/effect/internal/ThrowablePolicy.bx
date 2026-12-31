@@ -37,7 +37,7 @@ class {
 	 * @throwableValue Thrown value or native throwable wrapper to inspect.
 	 */
 	static void function rethrowIfFatal( required any throwableValue ) {
-		if ( isFatal( arguments.throwableValue ) ) {
+		if ( static.isFatal( arguments.throwableValue ) ) {
 			throw( object: arguments.throwableValue );
 		}
 	}
@@ -74,7 +74,7 @@ class {
 	 * @throwableValue Thrown value caught at a native wait boundary.
 	 */
 	static boolean function isCancellation( required any throwableValue ) {
-		return isInstanceOf( unwrapCompletion( arguments.throwableValue ), "java.util.concurrent.CancellationException" );
+		return isInstanceOf( static.unwrapCompletion( arguments.throwableValue ), "java.util.concurrent.CancellationException" );
 	}
 
 }

@@ -9,6 +9,11 @@ import bxModules.bxEffect.models.effect.Effect;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.permits = null;
 
 	/**
@@ -17,7 +22,7 @@ class {
 	 * @permits Non-negative whole initial permit count.
 	 */
 	Semaphore function init( required numeric permits ) {
-		validatePermits( arguments.permits );
+		static.validatePermits( arguments.permits );
 		variables.permits = new java.util.concurrent.Semaphore( arguments.permits, true );
 		return this;
 	}
@@ -35,7 +40,7 @@ class {
 	 * Describes an interruptible wait for one permit; manual acquisition requires matching release.
 	 */
 	Effect function acquire() {
-		return Effect::acquireSemaphoreInstruction( this );
+		return static.Effect::acquireSemaphoreInstruction( this );
 	}
 
 	/**
@@ -43,7 +48,7 @@ class {
 	 */
 	Effect function release() {
 		var permitSource = variables.permits;
-		return Effect::sync( () => {
+		return static.Effect::sync( () => {
 			permitSource.release();
 			return null;
 		} );
@@ -54,7 +59,7 @@ class {
 	 */
 	Effect function withPermit( required Effect program ) {
 		var programToRun = arguments.program;
-		return Effect::acquireUseRelease( acquire(), ( ignored ) => programToRun, ( ignored ) => release() );
+		return static.Effect::acquireUseRelease( acquire(), ( ignored ) => programToRun, ( ignored ) => release() );
 	}
 
 	/**

@@ -1,6 +1,6 @@
 import models.effect.Effect@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
-import models.effect.Scope@bxeffect;
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.Stream@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.ServiceTag@bxeffect;
@@ -40,7 +40,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = Effect::runFork( program );
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
-					fiber.interrupt();
+					fiber.requestInterrupt();
 				} finally {
 					proceed.countDown();
 				}
@@ -62,7 +62,7 @@ class extends="testbox.system.BaseSpec" {
 				} ), ( resource ) => Effect::fail( "release-failed" ) ) );
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
-					fiber.interrupt();
+					fiber.requestInterrupt();
 				} finally {
 					proceed.countDown();
 				}
@@ -84,7 +84,7 @@ class extends="testbox.system.BaseSpec" {
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
 				} finally {
-					fiber.interrupt();
+					fiber.requestInterrupt();
 				}
 				expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
 				expect( pending.isCancelled() ).toBeTrue();
@@ -92,7 +92,7 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "releases a resource rejected by an explicitly closed Scope", () => {
-				var activeScope = new Scope();
+				var activeScope = new ScopeState();
 				activeScope.close();
 				var releases = 0;
 				var runtime = new EffectRuntime();
@@ -120,7 +120,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = Effect::runFork( source.runCollect() );
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
-					fiber.interrupt();
+					fiber.requestInterrupt();
 				} finally {
 					proceed.countDown();
 				}
@@ -140,7 +140,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( outcome.cause().kind() ).toBe( "Interrupt" );
 					return releases.incrementAndGet();
 				} ) ) );
-				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); fiber.interrupt(); }
+				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); fiber.requestInterrupt(); }
 				finally {
 					proceed.countDown();
 				}
@@ -158,7 +158,7 @@ class extends="testbox.system.BaseSpec" {
 					return "resource";
 				} ), ( value ) => Effect::sync( () => releases.incrementAndGet() ).flatMap( ( ignored ) => Effect::fail( "release" ) ) ) );
 				var rootFiber = Effect::runFork( program );
-				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.interrupt(); }
+				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.requestInterrupt(); }
 				finally {
 					proceed.countDown();
 				}
@@ -180,7 +180,7 @@ class extends="testbox.system.BaseSpec" {
 					return "resource";
 				} ) );
 				var rootFiber = Effect::runFork( Effect::acquireRelease( acquiring, ( value ) => Effect::sync( () => releases.incrementAndGet() ) ) );
-				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.interrupt(); }
+				try { expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.requestInterrupt(); }
 				finally {
 					proceed.countDown();
 				}
@@ -222,7 +222,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = Effect::runFork( program );
 
 				AsyncTestSupport::awaitCondition( () => started.get() );
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				var interruptedExit = AsyncTestSupport::awaitTermination( fiber );
 
 				expect( interruptedExit.isFailure() ).toBeTrue();

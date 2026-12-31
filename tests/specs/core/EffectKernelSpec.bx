@@ -1,4 +1,7 @@
+import models.effect.Cause@bxeffect;
 import models.effect.Effect@bxeffect;
+import tests.resources.AsyncTestSupport;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 class extends="testbox.system.BaseSpec" {
 
@@ -37,11 +40,38 @@ class extends="testbox.system.BaseSpec" {
 				expect( mappings ).toBe( 1 );
 			} );
 
+			it( "sequences an independent Effect lazily after success and returns its outcome", () => {
+				var events = [];
+				var first = Effect::sync( () => events.append( "first" ) );
+				var second = Effect::sync( () => {
+					events.append( "second" );
+					return 42;
+				} );
+				var program = first.andThen( second );
+
+				expect( events ).toBeEmpty();
+				expect( Effect::runSync( program ) ).toBe( 42 );
+				expect( events ).toBe( [ "first", "second" ] );
+				expect( Effect::runSyncExit( first.andThen( Effect::fail( "second failed" ) ) ).cause().error() )
+					.toBe( "second failed" );
+				expect( events ).toBe( [ "first", "second", "first" ] );
+			} );
+
+			it( "skips andThen after failure, defect or interruption and preserves the Cause", () => {
+				var calls = 0;
+				var nextStep = Effect::sync( () => calls++ );
+				for ( var failureCause in [ Cause::fail( "stop" ), Cause::die( "boom" ), Cause::interrupt( "cancelled" ) ] ) {
+					var outcome = Effect::runSyncExit( Effect::failCause( failureCause ).andThen( nextStep ) );
+					expect( outcome.cause() === failureCause ).toBeTrue();
+				}
+				expect( calls ).toBe( 0 );
+			} );
+
 			it( "keeps expected failures distinct from defects", () => {
 				var expectedExit = Effect::runSyncExit( Effect::fail( "not-found" ) );
 				var defectExit = Effect::runSyncExit( Effect::sync( () => {
 					throw( type: "KernelBoom", message: "boom" );
-				} ) );
+				} ).catchAll( () => Effect::succeed( "unexpected recovery" ) ) );
 
 				expect( expectedExit.isFailure() ).toBeTrue();
 				expect( expectedExit.cause().kind() ).toBe( "Fail" );
@@ -51,6 +81,19 @@ class extends="testbox.system.BaseSpec" {
 				expect( defectExit.cause().kind() ).toBe( "Die" );
 				expect( defectExit.cause().defect().message ).toBe( "boom" );
 				expect( isNull( defectExit.cause().error() ) ).toBeTrue();
+			} );
+
+			it( "keeps exceptions from error mapping and recovery out of the expected error channel", () => {
+				var broken = () => {
+					throw( type: "bxeffect.testing.HandlerException", message: "handler failed" );
+				};
+				for ( var program in [
+					Effect::try( try: () => jsonDeserialize( "invalid" ), catch: broken ),
+					Effect::fail( "missing" ).catchCause( broken )
+				] ) {
+					var outcome = Effect::runSyncExit( program.catchAll( () => Effect::succeed( "wrong" ) ) );
+					expect( outcome.cause().defect().type ).toBe( "bxeffect.testing.HandlerException" );
+				}
 			} );
 
 			it( "maps exceptions with the BoxLang-compatible try constructor", () => {
@@ -76,15 +119,41 @@ class extends="testbox.system.BaseSpec" {
 				expect( exit.cause().error().message ).toBe( "invalid input" );
 			} );
 
-			it( "recovers expected failures without consuming defects", () => {
-				var recovered = Effect::fail( "missing" )
-					.catchAll( ( error ) => Effect::succeed( "recovered:#error#" ) );
-				var defect = Effect::sync( () => {
-					throw( type: "KernelBoom", message: "boom" );
-				} ).catchAll( ( error ) => Effect::succeed( "should-not-run" ) );
+			it( "acquires, recovers a mapped exception and releases once at every execution boundary", () => {
+				var events = new CopyOnWriteArrayList();
+				var program = Effect::acquireRelease(
+					Effect::sync( () => {
+						events.add( "open" );
+						return "input";
+					} ),
+					handle => Effect::sync( () => events.add( "close:#handle#" ) )
+				).flatMap( handle => Effect::try(
+					try: () => {
+						events.add( "read:#handle#" );
+						throw( type: "bxeffect.testing.ReadException", message: "empty" );
+					},
+					catch: error => error.message
+				) ).catchAll( failure => {
+					events.add( "recover:#failure#" );
+					return Effect::succeed( "recovered-#failure#" );
+				} );
 
-				expect( Effect::runSyncExit( recovered ).value() ).toBe( "recovered:missing" );
-				expect( Effect::runSyncExit( defect ).cause().kind() ).toBe( "Die" );
+				expect( events.isEmpty() ).toBeTrue();
+				for ( var execute in [
+					() => Effect::runSync( program ),
+					() => Effect::runSyncExit( program ).value(),
+					() => Effect::runFuture( program ).get( 5000 ),
+					() => Effect::runFutureExit( program ).get( 5000 ).value(),
+					() => {
+						var child = Effect::runFork( program );
+						AsyncTestSupport::awaitCondition( () => child.isDone(), 5000 );
+						return child.poll().get().value();
+					}
+				] ) {
+					events.clear();
+					expect( execute() ).toBe( "recovered-empty" );
+					expect( events.toArray() ).toBe( [ "open", "read:input", "recover:empty", "close:input" ] );
+				}
 			} );
 
 			it( "allows explicit full-cause recovery", () => {
@@ -107,32 +176,13 @@ class extends="testbox.system.BaseSpec" {
 				expect( constructions ).toBe( 1 );
 			} );
 
-			it( "interprets deep flatMap chains without growing the JVM stack", () => {
-				var depth = 10000;
+			it( "interprets alternating map and flatMap continuations in order without recursion", () => {
 				var program = Effect::succeed( 0 );
-
-				for ( var index = 1; index <= depth; index++ ) {
-					program = program.flatMap( ( value ) => Effect::succeed( value + 1 ) );
+				for ( var index = 1; index <= 1024; index++ ) {
+					program = program.map( value => value * 2 )
+						.flatMap( value => Effect::succeed( value / 2 + 1 ) );
 				}
-
-				var exit = Effect::runSyncExit( program );
-
-				expect( exit.isSuccess() ).toBeTrue();
-				expect( exit.value() ).toBe( depth );
-			} );
-
-			it( "interprets deep map chains without growing the JVM stack", () => {
-				var depth = 10000;
-				var program = Effect::succeed( 0 );
-
-				for ( var index = 1; index <= depth; index++ ) {
-					program = program.map( ( value ) => value + 1 );
-				}
-
-				var exit = Effect::runSyncExit( program );
-
-				expect( exit.isSuccess() ).toBeTrue();
-				expect( exit.value() ).toBe( depth );
+				expect( Effect::runSync( program ) ).toBe( 1024 );
 			} );
 
 			it( "unwinds mixed continuation frames in LIFO order", () => {

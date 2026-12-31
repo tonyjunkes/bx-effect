@@ -13,6 +13,11 @@ import ortus.boxlang.runtime.dynamic.Attempt;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.capacity = -1;
 	variables.subscriptions = new java.util.ArrayList();
 	variables.lock = new java.util.concurrent.locks.ReentrantLock();
@@ -68,14 +73,14 @@ class {
 	 * @value Non-null message; null is rejected as a defect at execution.
 	 */
 	Effect function publish( any value ) {
-		return Effect::publishPubSubInstruction( this, arguments.value );
+		return static.Effect::publishPubSubInstruction( this, arguments.value );
 	}
 
 	/**
 	 * Describes acquisition of a fresh subscription with no replay of earlier values.
 	 */
 	Effect function subscribe() {
-		return Effect::subscribePubSubInstruction( this );
+		return static.Effect::subscribePubSubInstruction( this );
 	}
 
 	/**
@@ -85,7 +90,7 @@ class {
 	 */
 	Effect function withSubscription( required function use ) {
 		var useSubscription = arguments.use;
-		return Effect::acquireUseRelease(
+		return static.Effect::acquireUseRelease(
 			subscribe(), useSubscription, ( subscription ) => subscription.unsubscribe()
 		);
 	}
@@ -94,7 +99,7 @@ class {
 	 * Describes idempotent hub shutdown, clearing subscription buffers and waking all waiters.
 	 */
 	Effect function shutdown() {
-		return Effect::sync( () => shutdownNative() );
+		return static.Effect::sync( () => shutdownNative() );
 	}
 
 	/**

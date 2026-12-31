@@ -65,7 +65,7 @@ class extends="testbox.system.BaseSpec" {
 					.as( "recovered" ) ) );
 				Effect::runSync( handlerStarted.await() );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( outcome.isFailure() ).toBeTrue();
@@ -85,12 +85,39 @@ class extends="testbox.system.BaseSpec" {
 					.flatMap( () => Effect::sync( () => continued.incrementAndGet() ) ) );
 				Effect::runSync( ready.await() );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( handlerRuns.get() ).toBe( 1 );
 				expect( continued.get() ).toBe( 0 );
 				expect( outcome.cause().reasons().map( ( reason ) => reason.kind() ) ).toBe( [ "Interrupt" ] );
+			} );
+
+			it( "keeps cancellation during release distinct from an interruption in the failed body", () => {
+				for ( var recover in [
+					step => step.catchAll( ignored => Effect::succeed( true ) ),
+					step => step.retry( { times: 1 } )
+				] ) {
+					var closing = futureNew();
+					var resume = futureNew();
+					var runs = new AtomicInteger();
+					var body = Effect::acquireRelease(
+						Effect::sync( () => runs.incrementAndGet() ),
+						() => Effect::fromBoxFuture( () => { closing.complete( true ); return resume; } )
+					).andThen( Effect::failCause( Cause::parallel( Cause::fail( "row" ), Cause::interrupt( "other" ) ) ) );
+					var worker = Effect::runFork( recover( Effect::scoped( body ) )
+						.flatMap( () => Effect::sync( () => runs.incrementAndGet() ) ) );
+					try {
+						closing.get( 5000 );
+					} finally {
+						worker.requestInterrupt();
+						resume.complete( true );
+					}
+					var outcome = AsyncTestSupport::awaitTermination( worker );
+					expect( runs.get() ).toBe( 1 );
+					expect( outcome.cause().kind() ).toBe( "Interrupt" );
+					expect( outcome.cause().fiberId() ).toBe( worker.id() );
+				}
 			} );
 
 			it( "does not retry past the running Fiber's pending interruption", () => {
@@ -103,7 +130,7 @@ class extends="testbox.system.BaseSpec" {
 					.retry( { times: 3 } ) );
 				Effect::runSync( ready.await() );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 
 				var outcome = AsyncTestSupport::awaitTermination( fiber );
 				expect( attempts.get() ).toBe( 1 );

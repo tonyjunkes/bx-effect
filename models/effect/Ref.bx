@@ -11,6 +11,11 @@ import bxModules.bxEffect.models.effect.Effect;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.cell = null;
 
 	/**
@@ -33,7 +38,7 @@ class {
 	 */
 	static Effect function make( any initial ) {
 		var initialValue = isNull( arguments.initial ) ? null : arguments.initial;
-		return Effect::sync( () => new Ref( initialValue ) );
+		return static.Effect::sync( () => new Ref( initialValue ) );
 	}
 
 	/**
@@ -41,7 +46,7 @@ class {
 	 */
 	Effect function get() {
 		var nativeCell = variables.cell;
-		return Effect::sync( () => nativeCell.get() );
+		return static.Effect::sync( () => nativeCell.get() );
 	}
 
 	/**
@@ -52,7 +57,7 @@ class {
 	Effect function set( any value ) {
 		var nativeCell = variables.cell;
 		var replacement = isNull( arguments.value ) ? null : arguments.value;
-		return Effect::sync( () => {
+		return static.Effect::sync( () => {
 			nativeCell.set( replacement );
 			return null;
 		} );
@@ -66,7 +71,7 @@ class {
 	Effect function getAndSet( any value ) {
 		var nativeCell = variables.cell;
 		var replacement = isNull( arguments.value ) ? null : arguments.value;
-		return Effect::sync( () => nativeCell.getAndSet( replacement ) );
+		return static.Effect::sync( () => nativeCell.getAndSet( replacement ) );
 	}
 
 	/**
@@ -77,8 +82,8 @@ class {
 	Effect function update( required function updater ) {
 		var nativeCell = variables.cell;
 		var updateFunction = arguments.updater;
-		return Effect::sync( () => {
-			compareAndUpdate( nativeCell, updateFunction );
+		return static.Effect::sync( () => {
+			static.compareAndUpdate( nativeCell, updateFunction );
 			return null;
 		} );
 	}
@@ -91,7 +96,7 @@ class {
 	Effect function getAndUpdate( required function updater ) {
 		var nativeCell = variables.cell;
 		var updateFunction = arguments.updater;
-		return Effect::sync( () => compareAndUpdate( nativeCell, updateFunction )[ 1 ] );
+		return static.Effect::sync( () => static.compareAndUpdate( nativeCell, updateFunction )[ 1 ] );
 	}
 
 	/**
@@ -102,7 +107,7 @@ class {
 	Effect function updateAndGet( required function updater ) {
 		var nativeCell = variables.cell;
 		var updateFunction = arguments.updater;
-		return Effect::sync( () => compareAndUpdate( nativeCell, updateFunction )[ 2 ] );
+		return static.Effect::sync( () => static.compareAndUpdate( nativeCell, updateFunction )[ 2 ] );
 	}
 
 	/**
@@ -113,11 +118,11 @@ class {
 	Effect function modify( required function modifier ) {
 		var nativeCell = variables.cell;
 		var modifyFunction = arguments.modifier;
-		return Effect::sync( () => {
+		return static.Effect::sync( () => {
 			while ( true ) {
 				var current = nativeCell.get();
 				var outcome = modifyFunction( current );
-				validateModification( outcome );
+				static.validateModification( outcome );
 				var result = outcome[ 1 ];
 				var replacement = outcome[ 2 ];
 				if ( nativeCell.compareAndSet( current, replacement ) ) {

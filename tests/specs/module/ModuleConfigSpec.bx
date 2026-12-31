@@ -41,10 +41,13 @@ class extends="testbox.system.BaseSpec" {
 				var moduleSettings = getBoxRuntime()
 					.getModuleService()
 					.getModuleSettings( "bxEffect" );
+				// Derive the expectation independently, so ignoring the override cannot pass.
+				var override = getFileFromPath( getBoxRuntime().getConfigPath() ) == "boxlang.executor-override.json";
+				expect( moduleSettings.defaultExecutor ).toBe( override ? "cpu-tasks" : "io-tasks" );
 				var onVirtualThread = Effect::sync( () => Thread::currentThread().isVirtual() );
 
 				expect( new EffectRuntime().runFuture( onVirtualThread ).get() )
-					.toBe( moduleSettings.defaultExecutor == "io-tasks" );
+					.toBe( !override );
 				expect( new EffectRuntime( { executor: "io-tasks" } ).runFuture( onVirtualThread ).get() ).toBeTrue();
 				expect( new EffectRuntime( { executor: "cpu-tasks" } ).runFuture( onVirtualThread ).get() ).toBeFalse();
 			} );

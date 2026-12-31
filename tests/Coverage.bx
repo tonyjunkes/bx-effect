@@ -1,0 +1,156 @@
+import java.io.File;
+import java.lang.ProcessBuilder;
+import java.lang.System;
+import java.util.concurrent.TimeUnit;
+
+/** Compare an instrumented suite with the ordinary TestBox CLI run before reporting coverage. */
+class {
+	function main( args = [] ) {
+		var root = new File( "." ).getCanonicalPath().replace( "\", "/", "all" );
+		var directory = server.cli.parsed.options[ "directory" ] ?: "tests.specs";
+		var baseline = server.cli.parsed.options[ "baseline" ] ?: "";
+		var output = root & "/tests/results/coverage";
+		// Only a verified run may leave a summary for publication.
+		if ( fileExists( output & "/summary.md" ) ) { fileDelete( output & "/summary.md" ); }
+		if ( !reFind( "^tests\.specs(\.\w+)*$", directory ) ) {
+			reject( "Expected a tests.specs package." );
+		}
+		if ( !getBoxRuntime().getConfiguration().codeProfilerEnabled ) {
+			reject( "Use tests/boxlang.coverage.json to enable the profiler." );
+		}
+		if ( !len( baseline ) ) {
+			baseline = ordinaryRun( root, directory );
+		}
+		var ordinary = jsonDeserialize( fileRead( baseline ) );
+		if ( ordinary.coverage.enabled ) {
+			reject( "The baseline must be an ordinary TestBox report." );
+		}
+		var expected = outcomes( ordinary, root, directory );
+		if ( !directoryExists( output ) ) { directoryCreate( output, true ); }
+		// A previous successful run must never satisfy a missing report check.
+		for ( var name in [ "lcov.info", "cobertura.xml", "html/index.html" ] ) {
+			if ( fileExists( output & "/" & name ) ) { fileDelete( output & "/" & name ); }
+		}
+		var suite = new testbox.system.TestBox(
+			directory: directory,
+			reporter: "text",
+			options: { coverage: {
+				enabled: true,
+				pathToCapture: root & "/.boxlang/modules/bxeffect/models/effect",
+				cobertura: { XMLOutputPath: output & "/cobertura.xml" },
+				lcov: { outputPath: output & "/lcov.info" },
+				browser: { outputDir: output & "/html" }
+			} }
+		);
+		var generator = new tests.resources.ModuleCoverage();
+		if ( !generator.configure() ) { reject( "BoxLang coverage is unavailable." ); }
+		suite.getCoverageService().setCoverageGenerator( generator );
+		println( suite.run() );
+		var results = suite.getResult();
+		var actual = outcomes( results.getMemento(), root, directory );
+		if ( compare( expected, actual ) != 0 ) {
+			reject( "Instrumented suite discovery or outcomes differ from #baseline#." );
+		}
+		if ( !results.getCoverageEnabled() ) { reject( "TestBox did not capture coverage." ); }
+		report( results.getCoverageData(), root, output );
+	}
+
+	/** Run the ordinary CLI with the same JVM and runtime in a separate process and home. */
+	private string function ordinaryRun( required string root, required string directory ) {
+		var reports = root & "/.boxlang/ordinary-results";
+		if ( fileExists( reports & "/report.json" ) ) { fileDelete( reports & "/report.json" ); }
+		var process = new ProcessBuilder( [
+			System::getProperty( "java.home" ) & "/bin/java", "-cp", System::getProperty( "java.class.path" ),
+			"ortus.boxlang.runtime.BoxRunner", "--bx-home", ".boxlang/test", "--bx-config", "tests/boxlang.json",
+			"testbox/system/runners/BoxLangRunner.bx", "--directory=" & directory, "--stream",
+			"--write-report=true", "--write-json-report=true", "--reportpath=" & reports,
+			"--properties-summary=false", "--stacktrace=short"
+		] ).inheritIO().start();
+		if ( !process.waitFor( 15, TimeUnit::MINUTES ) ) {
+			process.destroyForcibly();
+			reject( "Ordinary suite timed out." );
+		}
+		if ( process.exitValue() != 0 ) { reject( "Ordinary TestBox runner failed." ); }
+		return reports & "/report.json";
+	}
+
+	/** Match discovered bundles to source and compare stable identities, including nested suites and skipped suites. */
+	private string function outcomes( required struct result, required string root, required string directory ) {
+		println( "#result.totalPass# passed, #result.totalFail# failed, #result.totalError# errors, #result.totalSkipped# skipped" );
+		if ( result.totalPass <= 0 || result.totalFail || result.totalError || result.totalSpecs != result.totalPass + result.totalSkipped ) {
+			reject( "TestBox failed or returned incomplete totals." );
+		}
+		var bundles = [];
+		var entries = [];
+		var httpSkips = 0;
+		for ( var bundle in result.bundleStats ) {
+			bundles.append( bundle.path );
+			var skipped = bundle.path == "tests.specs.frameworks.coldbox.ColdBoxSpec" ? bundle.totalSpecs : 0;
+			httpSkips += skipped;
+			if ( !bundle.totalSpecs || bundle.totalSkipped != skipped ) {
+				reject( "Empty bundle or unexpected skips in #bundle.path#." );
+			}
+			recordSuites( entries, bundle.suiteStats, bundle.path );
+		}
+		var sources = directoryList( root & "/" & directory.replace( ".", "/", "all" ), true, "path", "*Spec.bx" )
+			.map( path => reReplace( path.mid( root.len() + 2, path.len() ), "\.bx$", "" )
+				.replace( "\", "/", "all" ).replace( "/", ".", "all" ) );
+		if ( result.totalSkipped != httpSkips || compare( sources.sort( "text" ).toList(), bundles.sort( "text" ).toList() ) != 0 ) {
+			reject( "TestBox did not discover all spec bundles or skipped non-HTTP tests." );
+		}
+		return jsonSerialize( [ result.version, result.CFMLEngineVersion, result.totalPass, result.totalSkipped, entries.sort( "text" ) ] );
+	}
+
+	private void function recordSuites( required array entries, required array suites, required string parent ) {
+		for ( var suite in suites ) {
+			var path = parent & " > " & suite.name;
+			entries.append( "#path# (#suite.totalSpecs#) #suite.status#" );
+			for ( var spec in suite.specStats ) { entries.append( "#path# > #spec.name# #spec.status#" ); }
+			recordSuites( entries, suite.suiteStats, path );
+		}
+	}
+
+	private void function report( required struct data, required string root, required string output ) {
+		var sources = root & "/models/effect/";
+		var expected = directoryList( sources, true, "path", "*.bx" )
+			.map( path => path.mid( sources.len() + 1, path.len() ).replace( "\", "/", "all" ) );
+		var captured = [];
+		var lines = [ "###### BX Effect line coverage", "", "| File | Coverage | Lines | Missed lines |", "| --- | ---: | ---: | --- |" ];
+		for ( var row in data.qryData ) {
+			var path = reReplace( row.relativeFilePath, "^/", "" );
+			captured.append( path );
+			if ( len( row.compileError ) ) { reject( "#path# failed to compile: #row.compileError#" ); }
+			if ( listFind( "Effect.bx,EffectRuntime.bx", path ) && !row.numCoveredLines ) {
+				reject( "No profiler hits in #path#." );
+			}
+			// TestBox keeps native numeric keys in a Java map. A string lookup loses those keys.
+			var missed = [];
+			for ( var entry in row.lineData.entrySet() ) {
+				if ( !entry.getValue() ) { missed.append( entry.getKey() ); }
+			}
+			missed.sort( "numeric" );
+			lines.append( coverageRow( path, row.numCoveredLines, row.numExecutableLines, missed.toList( ", " ) ) );
+		}
+		if ( !expected.len() || compare( captured.sort( "text" ).toList(), expected.sort( "text" ).toList() ) != 0 ) {
+			reject( "Coverage source mismatch. Expected #expected.toList()#, received #captured.toList()#." );
+		}
+		for ( var name in [ "html/index.html", "html/EffectRuntime.bx.html", "lcov.info", "cobertura.xml" ] ) {
+			if ( !fileExists( output & "/" & name ) || !getFileInfo( output & "/" & name ).size ) {
+				reject( "Missing or empty coverage report: #name#" );
+			}
+		}
+		var total = coverageRow( "Total", data.stats.totalCoveredLines, data.stats.totalExecutableLines, "" );
+		lines.append( total );
+		fileWrite( output & "/summary.md", lines.toList( char( 10 ) ) & char( 10 ) );
+		println( "#total# Reports in #output#" );
+	}
+
+	private string function coverageRow( required string name, required numeric covered, required numeric executable, required string missed ) {
+		var percent = executable ? numberFormat( covered / executable * 100, "0.0" ) & "%" : "n/a";
+		return "| #name# | #percent# | #covered#/#executable# | #missed# |";
+	}
+
+	private void function reject( required string message ) {
+		throw( type: "bxeffect.testing.CoverageException", message: message );
+	}
+}

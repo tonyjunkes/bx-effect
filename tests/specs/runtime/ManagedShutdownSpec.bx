@@ -11,14 +11,69 @@ class extends="testbox.system.BaseSpec" {
 
 	function run() {
 		describe( "Managed shutdown handoffs", () => {
+			it( "does not claim a completed run's cleanup while completion callbacks are draining", () => {
+				var managed = ManagedRuntime::make( Layer::succeed( ServiceTag::of( "shutdown/Finalized" ), true ) );
+				var finish = futureNew();
+				var entered = new CountDownLatch( 1 );
+				var resume = new CountDownLatch( 1 );
+				var worker = managed.runFork( Effect::fromBoxFuture( () => finish ).ensuring( Effect::fail( "release" ) ) );
+				// Hold completion callbacks open after the terminal Exit is visible to the caller.
+				var callback = worker.terminationFuture().then( outcome => {
+					entered.countDown();
+					awaitGate( resume );
+					return outcome;
+				} );
+				try {
+					finish.complete( true );
+					awaitGate( entered );
+					expect( worker.awaitSync().cause().failures() ).toBe( [ "release" ] );
+					var closing = managed.closeFuture();
+					resume.countDown();
+					expect( closing.get( 5000 ).isSuccess() ).toBeTrue();
+				} finally {
+					resume.countDown();
+					callback.get( 5000 );
+					managed.closeFuture().get( 5000 );
+				}
+			} );
+
+			it( "returns the terminal runSyncExit when shutdown interrupts a managed run", () => {
+				var started = new CountDownLatch( 1 );
+				var releasing = new CountDownLatch( 1 );
+				var gate = futureNew();
+				var managed = ManagedRuntime::make( Layer::succeed( ServiceTag::of( "shutdown/Sync" ), true ) );
+				var program = Effect::fromBoxFuture( () => {
+					started.countDown();
+					return futureNew();
+				} ).ensuring( Effect::fromBoxFuture( () => {
+					releasing.countDown();
+					return gate;
+				} ).andThen( Effect::fail( "run-release" ) ) );
+				var running = futureNew( () => managed.runSyncExit( program ) );
+				try {
+					awaitGate( started );
+					var closing = managed.closeFuture();
+					awaitGate( releasing );
+					expect( running.isDone() ).toBeFalse();
+					gate.complete( true );
+					var stopped = running.get( 5000 );
+					expect( stopped.cause().isInterrupted() ).toBeTrue();
+					expect( stopped.cause().failures() ).toBe( [ "run-release" ] );
+					expect( closing.get( 5000 ).cause().failures() ).toBe( [ "run-release" ] );
+				} finally {
+					gate.complete( true );
+					managed.closeFuture().get( 5000 );
+				}
+			} );
+
 			it( "retains partial-build release failures when closing interrupts acquisition", () => {
 				var entered = new CountDownLatch( 1 );
 				var proceed = new CountDownLatch( 1 );
 				var releases = new AtomicInteger();
 				var managed = ManagedRuntime::make( Layer::merge( [
-					Layer::scoped( ServiceTag::of( "shutdown/First" ), Effect::acquireRelease(
+					Layer::effect( ServiceTag::of( "shutdown/First" ), Effect::acquireRelease(
 						Effect::succeed( "first" ), resource => Effect::fail( "first-release" ) ) ),
-					Layer::scoped( ServiceTag::of( "shutdown/Second" ), Effect::acquireRelease(
+					Layer::effect( ServiceTag::of( "shutdown/Second" ), Effect::acquireRelease(
 						Effect::sync( () => { entered.countDown(); awaitGate( proceed ); return "second"; } ),
 						resource => Effect::sync( () => releases.incrementAndGet() )
 							.flatMap( () => Effect::fail( "second-release" ) ) ) )
@@ -36,7 +91,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( managed.close().cause().failures() ).toBe( [ "second-release", "first-release" ] );
 				} finally {
 					proceed.countDown();
-					active.interrupt();
+					active.requestInterrupt();
 					AsyncTestSupport::awaitTermination( active );
 					managed.close();
 				}
@@ -46,7 +101,7 @@ class extends="testbox.system.BaseSpec" {
 				var entered = new CountDownLatch( 1 );
 				var finished = new CountDownLatch( 1 );
 				var pending = futureNew();
-				var managed = ManagedRuntime::make( Layer::scoped( ServiceTag::of( "shutdown/Waiter" ),
+				var managed = ManagedRuntime::make( Layer::effect( ServiceTag::of( "shutdown/Waiter" ),
 					Effect::acquireRelease( Effect::succeed( "service" ), resource =>
 						Effect::fromBoxFuture( () => { entered.countDown(); return pending; } )
 							.ensuring( Effect::sync( () => finished.countDown() ) ) ) ) );

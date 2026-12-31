@@ -1,182 +1,165 @@
 # BX Effect
 
-Build workflows with consistent error handling, retries, concurrency, and resource cleanup.
+[![Latest published release](https://img.shields.io/github/v/release/tonyjunkes/bx-effect?style=flat-square&label=published)](https://github.com/tonyjunkes/bx-effect/releases)
+[![MIT license](https://img.shields.io/github/license/tonyjunkes/bx-effect?style=flat-square)](https://github.com/tonyjunkes/bx-effect/blob/HEAD/LICENSE)
 
-BX Effect is a BoxLang module for combining operations such as HTTP requests,
-database queries, and file processing into reusable programs. Define the work,
-choose how failures should be handled, and run it synchronously or asynchronously.
+BX Effect, inspired by [Effect](https://effect.website/), helps BoxLang applications handle failures, retries, and cleanup
+across a series of operations.
 
-Use it when a workflow needs more than a single function call: retry a failed
-request, process a batch with a concurrency limit, supply services for testing,
-or release resources when work finishes or is interrupted. You can introduce it
-around one operation and build from there.
-
-Inspired by [Effect](https://effect.website/), BX Effect provides its own API for
-BoxLang applications. If you are upgrading from 1.x, follow the
-[migration guide](docs/migrating-to-2.0.md).
-
-## Requirements
-
-- BoxLang 1.18.0+
-- Java 21+
-
-## Supported Features
-
-| Capability | What you can do |
-| --- | --- |
-| Workflow composition | Transform results with `map`, chain operations with `flatMap`, and observe values with `tap`. |
-| Error handling | Map synchronous or native future failures to expected errors while keeping defects and interruption distinguishable. Recover expected failures with `catchAll`, `catchTag`, or `result()`, contain defects with `catchDefect`, and inspect complete outcomes with `Exit` and `Cause`. |
-| Retries and timing | Retry failed operations with capped backoff, repeat successful ones, set timeouts, bound total retry time, and align a wait to a cron expression. |
-| Concurrency | Run batches with a concurrency limit, race operations for the first success (`race`) or first completion (`raceFirst`), fall back sequentially with `firstSuccessOf`, and manage running work through Fibers. Integrate existing `BoxFuture` APIs. |
-| Resource cleanup | Pair acquisition with release and use `Effect::scoped` for local lifetimes that finish children and cleanup before following work. |
-| Dependency management | Supply services through `Context` and `Layer`, and reuse services across runs with `ManagedRuntime`. |
-| Coordination | Signal completion with `Deferred`, limit access with `Semaphore`, share atomic state with `Ref` and `SynchronizedRef`, buffer work with `Queue`, broadcast through `PubSub`, and track workers started over time with `FiberSet`. |
-| Streams | Transform and consume sequences on demand, with bounded concurrent mapping, fan-in merging, Queue/PubSub sources, and cleanup when consumption ends. |
-| Testing and diagnostics | Control time with `TestClock` and observe runtime events with an optional observer or logging adapter. |
+Use ordinary BoxLang functions for local calculations. Reach for BX Effect
+when several steps share a resource or need the same error handling. During
+a file import, for example, BoxLang reads the file and sends HTTP requests.
+BX Effect can limit concurrent requests and run your cleanup code even if
+a request fails.
 
 ## Installation
 
-> You can refer to the [official BoxLang modules docs](https://boxlang.ortusbooks.com/getting-started/installation/modules) for which runtime option may best suit your needs.
+BX Effect 3.0 requires [BoxLang](https://boxlang.io/) **1.20.1 or later**
+and **Java 21 or later**.
 
-### BoxLang CLI
+From your project directory, install [BX Effect from ForgeBox](https://www.forgebox.io/view/bx-effect)
+with the BoxLang module manager.
 
-```bash
-install-bx-module bx-effect
+```sh
+bx-module install bx-effect --local
 ```
 
-### CommandBox CLI
+If you use [CommandBox](https://www.ortussolutions.com/products/commandbox),
+run this from the directory containing your application's `box.json`.
 
-```bash
+```sh
 box install bx-effect
 ```
 
-## Usage
+Import `bx-effect` as `bxeffect`. If your application is already running,
+restart it to load the module.
 
-### Example workflow
+## Quick start
 
-```boxlang
-import models.effect.Effect@bxeffect;
-
-program = Effect::sync( () => jsonDeserialize( '{"name":"Sam"}' ) )
-	.map( user => "Hello, " & user.name & "!" );
-
-println( Effect::runSync( program ) ); // Hello, Sam!
-```
-
-An **Effect** describes an operation and how to handle its result. `sync` wraps
-a function, `map` transforms its success value, and `runSync` executes the
-program. The supplied functions run when you execute the program; building the
-chain does not call them.
-
-Use `flatMap` when the next step returns another Effect, and `tap` when you want
-to run an Effect without replacing the current success value.
-
-### Handle expected errors
-
-Use `Effect::try()` to turn exceptions from an operation into errors your
-application can handle. This complete example falls back to a guest user when
-JSON parsing fails:
+This example reads a name from JSON and falls back to `Guest` if the JSON
+is malformed. Save it as `profile.bxs` and run `boxlang profile.bxs` from
+your project directory.
 
 ```boxlang
 import models.effect.Effect@bxeffect;
 
-program = Effect::try(
-		try: () => jsonDeserialize( "invalid JSON" ),
-		catch: error => { _tag: "InvalidUserData", message: error.message }
+function readName( body ) {
+	return Effect::try(
+		try: () => jsonDeserialize( body ),
+		catch: error => { _tag: "InvalidJSON" }
 	)
-	.catchTag( "InvalidUserData", error => Effect::succeed( { name: "Guest" } ) )
-	.map( user => user.name );
+		.map( profile => profile.name )
+		.catchTag( "InvalidJSON", error => Effect::succeed( "Guest" ) );
+}
 
-println( Effect::runSync( program ) ); // Guest
+println( Effect::runSync( readName( '{"name":"Ada"}' ) ) );
+println( Effect::runSync( readName( "invalid" ) ) );
 ```
 
-The `_tag` field identifies an error for `catchTag`. Use `Effect::fail()` to
-report an expected error directly, or `catchAll` to recover from the first
-expected error. Exceptions thrown by `sync`, transformations, or handlers are
-**defects**; `catchAll` and `catchTag` do not recover a failure that holds one,
-or a failure retained from failed cleanup. `catchCause` explicitly handles the
-complete failure, including defects and interruption.
+```text
+Ada
+Guest
+```
 
-Add `.retry( Schedule::recurs( 3 ) )` before recovery to allow up to three retries
-after the initial attempt, importing `models.effect.Schedule@bxeffect` first.
-Retry applies to expected errors only. The [schedules guide](docs/schedules.md)
-covers delays, backoff, repeat, and timeout policies.
+An **Effect** describes work to run later. Calling `readName` builds that
+description. `Effect::runSync` runs it and returns the value. On success,
+`map` reads the name. If parsing throws, `Effect::try` labels the failure
+`InvalidJSON`, and `catchTag` handles just that error.
 
-For asynchronous operations, `Effect::tryBoxFuture(try: factory, catch: mapper)`
-maps native future rejection and ordinary factory exceptions to expected errors.
-Cancellation remains interruption. See the [HTTP recipe](docs/native-integrations.md#http)
-for a native client example.
+## Process a batch without losing good rows
 
-### Process a batch concurrently
-
-`forEach` creates an Effect for each input and limits how many run at once.
-This example normalizes names and returns the results in input order:
+Save this second example as `import.bxs` and run `boxlang import.bxs`.
+It processes at most two rows at a time. Each result stays in input order,
+so you can report the original row number even if work finishes out of order.
 
 ```boxlang
 import models.effect.Effect@bxeffect;
 
+rows = [ '{"id":11}', 'invalid', '{"id":13}' ];
 program = Effect::forEach(
-	[ "sam", "alex", "jordan" ],
-	( name, index ) => Effect::sync( () => uCase( name ) ),
-	{ concurrency: 2 }
+	rows,
+	( row, index ) => Effect::try(
+		try: () => jsonDeserialize( row ),
+		catch: error => { _tag: "InvalidRow", rowNumber: index }
+	),
+	{ concurrency: 2, mode: "result" }
 );
 
-future = Effect::runFuture( program );
-println( arrayToList( future.get() ) ); // SAM,ALEX,JORDAN
+for ( outcome in Effect::runSync( program ) ) {
+	println( outcome.match(
+		record => "Accepted " & record.id,
+		failure => "Rejected row " & failure.rowNumber
+	) );
+}
 ```
 
-`runFuture` returns a `BoxFuture` without waiting for the program to finish;
-`get()` waits for its result. Replace the per-item operation with your own
-Effect to process files, make requests, or save records.
+```text
+Accepted 11
+Rejected row 2
+Accepted 13
+```
 
-`all` and `forEach` run one item at a time and fail fast by default. Set
-`concurrency` to run branches in parallel, and `mode: "accumulate"` to wait for
-all branches and retain their failures in input order. See the
-[concurrency guide](docs/concurrency.md) for cancellation and coordination.
+By default, `forEach` runs one item at a time and stops at the first
+failure. Here, `mode: "result"` keeps expected errors alongside successful
+values. A defect, interruption, or failed cleanup still fails the batch.
 
-### Choose how to run a program
+## Build a workflow
 
-| Method | Result |
+Use `flatMap` when the next Effect needs the previous result. Use `andThen`
+to run another Effect after success without passing it that result. Use
+`tap` to do something with the value, such as logging it, and keep it for
+the next step.
+
+Choose how to run the whole workflow in your request handler, command, or job.
+
+| When you need to… | Use |
 | --- | --- |
-| `Effect::runSync( program )` | The success value, or a thrown `bxeffect.EffectFailureException`. |
-| `Effect::runSyncExit( program )` | An `Exit` containing the success value or complete failure `Cause`. |
-| `Effect::runFuture( program )` | A `BoxFuture` that completes with the success value or exceptionally on failure. |
-| `Effect::runFutureExit( program )` | A `BoxFuture` that completes with an `Exit`. |
-| `Effect::runFork( program )` | A `Fiber` you can poll, join, or request to interrupt. |
+| Return a value or throw on failure | `Effect::runSync( program )` |
+| Inspect success, failure, or interruption | `Effect::runSyncExit( program )` |
+| Work with a native BoxFuture | `Effect::runFuture( program )` |
+| Start work you can join or interrupt | `Effect::runFork( program )` |
 
-Choose an `Exit` method when you want to inspect failure as a value instead of
-catching an exception. Fiber interruption is best effort; scoped cleanup still
-runs. For services shared across repeated runs, use
-[`ManagedRuntime`](docs/managed-runtime.md) and close it when their lifetime ends.
+## Guides and examples
 
-## Guides
+Start with [your first workflow][start] or look up a method in the
+[public API][api]. The [integration recipes][recipes] show how to use
+BoxLang HTTP, JDBC transactions, files, validation, BoxCache, logging,
+and scheduled tasks, plus WireBox and ColdBox.
 
-For AI-assisted application development, copy [SKILL.md](SKILL.md) into your
-agent's skills directory as `bx-effect/SKILL.md`. It covers public API usage,
-failure channels, and resource ownership without requiring this repository.
-
-Start with [Getting started](docs/getting-started.md), which also covers
-[adopting incrementally](docs/getting-started.md#adopting-incrementally), then
-choose a guide for the next concern in your application:
-
-| Guide | Learn how to… |
+| Task | Guide |
 | --- | --- |
-| [Error handling and outcomes](docs/error-model.md) | Distinguish expected errors, defects, and interruption; recover with the typed rule; work with `Exit`, `Cause`, and `Attempt`. |
-| [Resources and cleanup](docs/resources.md) | Acquire resources, register release actions, and handle cleanup failures. |
-| [Services and Layers](docs/services-and-layers.md) | Declare dependencies, provide implementations, and compose service setup. |
-| [ManagedRuntime](docs/managed-runtime.md) | Reuse application services across runs and shut them down safely. |
-| [Concurrency and coordination](docs/concurrency.md) | Use BoxFutures, Fibers, racing, Deferred, Semaphore, Ref, FiberSet, Queue, and PubSub. |
-| [Streams](docs/streams.md) | Build and consume sequences with demand-driven processing and resource cleanup. |
-| [Schedules and timeouts](docs/schedules.md) | Configure retries, repeats, and timeouts, and test timing with `TestClock`. |
-| [Runtime observability](docs/observability.md) | Observe runtime events and connect an existing logger. |
-| [BoxLang integration recipes](docs/native-integrations.md) | Wrap HTTP, database, file, and asynchronous operations. |
-| [Migrating from 1.x to 2.0](docs/migrating-to-2.0.md) | Update typed recovery, racing, `all`, and Layer sharing code, with 1.x and 2.0 snippets. |
-| [Public API and compatibility](docs/public-api.md) | Find the supported classes and methods for the 2.x API. |
+| Recover from expected failures and diagnose defects | [Errors and outcomes][errors] |
+| Retry a request within a time limit | [Schedules and timeouts][time] |
+| Limit parallel work or coordinate workers | [Concurrency][concurrency] |
+| Release a resource when work stops early | [Resources][resources] |
+| Swap a service for a test double | [Services and Layers][services] |
+| Share services across requests | [ManagedRuntime][runtime] |
+| Process a large file in batches | [Streams][streams] |
+| Trace waits and log metadata | [Observability][observability] |
 
-## Contributing & Testing
+Upgrading from 2.x? See the [3.0 migration notes][migration]. For coding
+agents, copy [SKILL.md][skill] to `bx-effect/SKILL.md` in your agent's
+skills directory.
 
-Bug reports and pull requests are welcome through
-[GitHub](https://github.com/tonyjunkes/bx-effect). Include a reproduction and your
-BoxLang/Java versions. See [Contributing](CONTRIBUTING.md) for the supported
-runtimes, dependency preparation, tests, and benchmarks. Production
-applications require no TestBox or framework development dependencies.
+## Development
+
+See [Contributing][contributing] to report a bug, run the tests, or propose a change.
+
+## License
+
+[MIT](https://github.com/tonyjunkes/bx-effect/blob/HEAD/LICENSE)
+
+[start]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/getting-started.md
+[api]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/public-api.md
+[recipes]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/native-integrations.md
+[errors]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/error-model.md
+[time]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/schedules.md
+[concurrency]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/concurrency.md
+[resources]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/resources.md
+[services]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/services-and-layers.md
+[runtime]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/managed-runtime.md
+[streams]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/streams.md
+[observability]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/observability.md
+[migration]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/docs/migrating-to-3.0.md
+[skill]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/SKILL.md
+[contributing]: https://github.com/tonyjunkes/bx-effect/blob/HEAD/CONTRIBUTING.md

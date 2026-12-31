@@ -1,12 +1,44 @@
 # Native BoxLang Integration Recipes
 
-BX Effect adds lazy execution, Cause, Context, Scope, and interruption
-semantics around platform facilities. It does not replace BoxLang caches, HTTP,
-JDBC, logging, files, or Scheduler.
+Keep HTTP, validation, JDBC, caching, files and scheduling in BoxLang. Use
+one Effect to coordinate retries, concurrent steps and lifetime boundaries.
+The [tested examples](https://github.com/tonyjunkes/bx-effect/tree/main/examples)
+are application code. Copy the recipes you need and adjust the imports.
 
-The [native examples](https://github.com/tonyjunkes/bx-effect/tree/main/examples)
-are application code using the public Effect API. They can be copied into an
-application; they are not additional module classes or runtime dependencies.
+## Import a file in batches
+
+The [record import](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/ImportRecords.bx)
+reads one positive integer per line. It validates each line into a `Result`
+and reports rejected rows by line number. For each valid ID, the application
+fetches a JSON document with an integer `id` to insert into `records(id)`.
+Supply a file path, a configured datasource and the base URL for the lookup.
+
+```boxlang
+import examples.native.FetchJson;
+import examples.native.ImportRecords;
+import examples.native.ReadLines;
+import models.effect.Effect@bxeffect;
+
+importRows = ImportRecords::from(
+	lines: ReadLines::from( path ),
+	datasourceName: "applicationDB",
+	fetchRecord: id => FetchJson::get( baseUrl & "/" & id ),
+	reportInvalid: error => Effect::sync( () => println( "Rejected row " & error.rowNumber ) ),
+	concurrency: 4,
+	batchSize: 100
+);
+
+outcome = Effect::runSyncExit( importRows );
+```
+
+At most four lookups run at once. Only `HttpTransportError` triggers a retry,
+with a 250 ms wait and up to two retries per lookup. The import preserves
+input order and saves each batch in one [synchronous transaction](#jdbc-and-transactions).
+Normal completion flushes the last partial batch. Earlier commits survive
+a later failure. Cancellation stops admission
+and awaits active work before closing the reader. If processing and close
+both fail, inspect `outcome.cause().reasons()` for both. For a live Queue,
+[batch by size or time](streams.md#batch-by-size-or-time).
 
 ## Logging observer
 
@@ -114,7 +146,7 @@ client decides whether an in-flight network request can be stopped. BX Effect
 adds no request, response, header, or middleware hierarchy. See BoxLang's
 [HTTP client guide](https://boxlang.ortusbooks.com/boxlang-framework/http-calls).
 
-The [FetchJson recipe](../examples/native/FetchJson.bx) adds lazy JSON decoding
+The [FetchJson recipe](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/FetchJson.bx) adds lazy JSON decoding
 with separate transport, status, and invalid-JSON tags. For example:
 
 ```boxlang
@@ -181,10 +213,10 @@ policy = Schedule::exponential( 200 )
 document = FetchJson::get( requestUrl ).retry( policy );
 ```
 
-The wait is at least the server's `Retry-After`, and no new attempt starts after a
-minute. Use `timeout` as well when an in-flight request needs a hard deadline;
-the budget never interrupts one. Under `TestClock` the same policy runs without
-sleeping.
+If the final delay would reach or exceed the one-minute budget, the runtime
+skips the wait and returns the failure. It checks again on waking. An active
+request may finish later. Set a deadline on the native client and use
+`timeout` to request cooperative interruption and await cleanup.
 
 ## JDBC and transactions
 
@@ -279,10 +311,10 @@ Use thread-safe services when concurrent runs share them. Keep request values
 and request-scoped services out of application-lived Layers: build a fresh
 program for each request, as the injected
 [GreetingAction](https://github.com/tonyjunkes/bx-effect/blob/main/examples/wirebox/models/GreetingAction.bx)
-does. It returns an `Exit`, preserving input failures separately from defects.
-The stateless action is an injector singleton: it stores only that injector's
-runtime, while request data stays in method locals. This also avoids WireBox's
-request-local transient injection cache retaining an older injector's runtime.
+does. Its `program(name)` method returns a lazy Effect. The standalone job
+calls `runSyncExit` to inspect the outcome. The ColdBox handler maps success
+and `InvalidName` to HTTP responses before calling the injected runtime's
+`runSync` once. The singleton action keeps request data in method locals.
 For independent per-run Layers, an explicitly mapped `new EffectRuntime()` is
 also valid; use ManagedRuntime when service builds should be shared across runs.
 
@@ -311,27 +343,10 @@ other failures reach ColdBox's error handling. Configure
 the example generates a random password. See the framework's
 [interceptor documentation](https://coldbox.ortusbooks.com/the-basics/interceptors).
 
-From this checkout, after `box install` and `box run-script test:prepare`,
-run the standalone example with:
-
-```bash
-box boxlang cli --bx-home .boxlang/test --bx-config tests/boxlang.json examples/wirebox/index.bxs
-```
-
-With BoxLang MiniServer available, run the ColdBox web application:
-
-```bash
-boxlang-miniserver --webroot . --serverHome .boxlang/framework-example --configPath tests/boxlang.json
-```
-
-Visit `/examples/coldbox/index.bxm?name=Ada`. These are checkout commands; when
-copying the recipes into an application, install its own BX Effect and framework
-dependencies and adjust the example class paths and application mapping.
-The handler writes JSON through native BoxLang `header` and `content` components
-and calls `event.noRender()` instead of using ColdBox's renderer, whose
-`cfcontent()` call does not resolve on the native MiniServer without a CFML
-compatibility module. Keep native full null support if an application
-independently enables compatibility settings.
+When adapting the examples, install the framework dependencies in your
+application and adjust the class paths and application mapping. The ColdBox
+handler writes JSON with native BoxLang `header` and `content` components and
+calls `event.noRender()`.
 
 ## Scheduled tasks
 
@@ -371,7 +386,7 @@ contents = Effect::acquireRelease(
 For many values, build a `Stream::acquireRelease` source around the handle so
 early termination closes it. BX Effect adds no filesystem or path service.
 
-The [ReadLines recipe](../examples/native/ReadLines.bx) opens one native reader
+The [ReadLines recipe](https://github.com/tonyjunkes/bx-effect/blob/main/examples/native/ReadLines.bx) opens one native reader
 per consumption and releases it on early termination. Given an existing path:
 
 ```boxlang
@@ -384,4 +399,3 @@ println( Effect::runSync( firstHundred ) );
 Use `runForEach` to process a large file incrementally. Add explicit concurrent
 `mapEffect` for independent I/O per line; the source handle remains owned until
 admitted work and cleanup finish.
-

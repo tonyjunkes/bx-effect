@@ -15,28 +15,15 @@ class extends="testbox.system.BaseSpec" {
 				var cacheTag = ServiceTag::of( "native/Cache" );
 				var cacheKey = "bxeffect/" & createUUID();
 				var loads = new AtomicInteger( 0 );
-				var program = CachedLookup::load( cacheTag, cacheKey, () => loads.incrementAndGet(), 60 ).provideService( cacheTag, provider );
+				var program = CachedLookup::load( cacheTag, cacheKey, () => loads.incrementAndGet(), 37 ).provideService( cacheTag, provider );
 				try {
 					expect( loads.get() ).toBe( 0 );
 					expect( provider.get( cacheKey ).isEmpty() ).toBeTrue();
 					expect( Effect::runSync( program ) ).toBe( 1 );
 					expect( Effect::runSync( program ) ).toBe( 1 );
 					expect( loads.get() ).toBe( 1 );
-					expect( provider.getCachedObjectMetadata( cacheKey ).timeout ).toBe( 60 );
-				} finally {
+					expect( provider.getCachedObjectMetadata( cacheKey ).timeout ).toBe( 37 );
 					provider.clear( cacheKey );
-				}
-			} );
-
-			it( "lets native expiration trigger a fresh load", () => {
-				var provider = cache();
-				var cacheTag = ServiceTag::of( "native/Cache" );
-				var cacheKey = "bxeffect/" & createUUID();
-				var loads = new AtomicInteger( 0 );
-				var program = CachedLookup::load( cacheTag, cacheKey, () => loads.incrementAndGet(), 1 ).provideService( cacheTag, provider );
-				try {
-					expect( Effect::runSync( program ) ).toBe( 1 );
-					AsyncTestSupport::awaitCondition( () => provider.get( cacheKey ).isEmpty(), 5000 );
 					expect( Effect::runSync( program ) ).toBe( 2 );
 				} finally {
 					provider.clear( cacheKey );
@@ -71,7 +58,7 @@ class extends="testbox.system.BaseSpec" {
 					expect( loads.get() ).toBe( 1 );
 				} finally {
 					proceed.countDown();
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 					AsyncTestSupport::awaitTermination( rootFiber );
 					provider.clear( cacheKey );
 				}

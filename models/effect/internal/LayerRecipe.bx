@@ -1,0 +1,42 @@
+import bxModules.bxEffect.models.effect.context.Context;
+import bxModules.bxEffect.models.effect.context.Layer;
+
+/** Runtime-only ordered builder and memo identity behind a Layer. */
+class {
+
+	/** Recognizes the same Layer contract at each provisioning boundary. */
+	static boolean function isLayer( required any candidate ) {
+		return isObject( arguments.candidate )
+			&& structKeyExists( arguments.candidate, "internalRecipe" )
+			&& structKeyExists( arguments.candidate, "identity" );
+	}
+
+	/** Stores the builder without executing it. */
+	LayerRecipe function init( required function builder, boolean fresh = false ) {
+		variables.builder = arguments.builder;
+		variables.fresh = arguments.fresh;
+		variables.layerId = createUUID();
+		return this;
+	}
+
+	/** Wraps a recipe as an immutable service description. */
+	static Layer function make( required function builder, boolean fresh = false ) {
+		return new Layer( new LayerRecipe( arguments.builder, arguments.fresh ) );
+	}
+
+	/** Invokes the builder under the interpreter's ownership and memo boundary. */
+	any function build( required Context baseContext ) {
+		return variables.builder( arguments.baseContext );
+	}
+
+	/** Reads the stable identity used for sharing within an owner. */
+	string function identity() {
+		return variables.layerId;
+	}
+
+	/** Reports whether this recipe bypasses enclosing builds. */
+	boolean function isFresh() {
+		return variables.fresh;
+	}
+
+}

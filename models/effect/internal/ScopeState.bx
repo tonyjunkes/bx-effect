@@ -1,0 +1,231 @@
+import bxModules.bxEffect.models.effect.context.Context;
+import bxModules.bxEffect.models.effect.internal.ChildCleanup;
+
+/**
+ * Owns Effect finalizers and children for one root or local lifetime.
+ *
+ * Finalizers are returned in LIFO order on close. A closed Scope rejects new
+ * finalizers so resource acquisition cannot silently leak after completion.
+ * Child admission closes separately so shutdown can await child finalization
+ * before the runtime drains and executes the finalizer entries.
+ */
+class {
+
+	static {
+		static.ChildCleanup = ChildCleanup;
+	}
+
+	variables.finalizers = new java.util.concurrent.ConcurrentLinkedDeque();
+	variables.children = new java.util.concurrent.ConcurrentLinkedDeque();
+	variables.closed = new java.util.concurrent.atomic.AtomicBoolean( false );
+	variables.acceptingChildren = new java.util.concurrent.atomic.AtomicBoolean( true );
+	variables.lock = new java.util.concurrent.locks.ReentrantLock();
+	variables.runRoot = null;
+
+	/**
+	 * Creates a run's root Scope, or a Scope that belongs to an existing run.
+	 *
+	 * @runRoot Root target containing the run identity and bindings. Omit for a new run.
+	 */
+	ScopeState function init( any runRoot = null ) {
+		variables.runRoot = arguments.runRoot;
+		return this;
+	}
+
+	/**
+	 * Registers cleanup and its Context atomically; closed Scopes reject registration.
+	 *
+	 * @finalizer Zero-argument callback returning the cleanup Effect.
+	 * @finalizerContext Context captured at the cleanup boundary or registration site.
+	 */
+	ScopeState function addFinalizer( required function finalizer, required Context finalizerContext ) {
+		var finalizerToAdd = arguments.finalizer;
+		var contextToAdd = arguments.finalizerContext;
+		withOpenScope( () => variables.finalizers.push( {
+			finalizer : finalizerToAdd,
+			context : contextToAdd
+		} ) );
+		return this;
+	}
+
+	/**
+	 * Registers a successfully acquired resource with its release callback and Context.
+	 *
+	 * @release Callback receiving the acquired resource and returning its cleanup Effect.
+	 * @resource Successfully acquired value captured for use or release.
+	 * @finalizerContext Context captured at the cleanup boundary or registration site.
+	 */
+	ScopeState function addRelease(
+		required function release,
+		any resource,
+		required Context finalizerContext
+	) {
+		var releaseToAdd = arguments.release;
+		var resourceToAdd = arguments.resource;
+		var contextToAdd = arguments.finalizerContext;
+		withOpenScope( () => variables.finalizers.push( {
+			kind : "Release",
+			release : releaseToAdd,
+			resource : resourceToAdd,
+			context : contextToAdd
+		} ) );
+		return this;
+	}
+
+	/** Captures this lifetime with the bindings and build memo visible at the fork target. */
+	struct function target( required Context bindings, required any layerMemo ) {
+		return { scope: this, context: arguments.bindings, layerMemo: arguments.layerMemo };
+	}
+
+	/**
+	 * Opens an interpreter-owned local lifetime while the enclosing Scope admits work.
+	 *
+	 * Its owning Fiber is already tracked by the enclosing Scope. The interpreter
+	 * closes this local Scope before its owner terminates.
+	 *
+	 * @bindings Context visible immediately before entering this lifetime.
+	 * @layerMemo Build memo available at the enclosing lifetime.
+	 */
+	ScopeState function openLocalScope( required Context bindings, required any layerMemo ) {
+		// Remember this branch's root bindings before crossing the first lifetime
+		// boundary. A cached execution may fall back to this run from any Fiber.
+		var rootTarget = isNull( variables.runRoot )
+			? target( arguments.bindings, arguments.layerMemo )
+			: variables.runRoot;
+		return withChildAdmission( () => new ScopeState( rootTarget ) );
+	}
+
+	/**
+	 * Reads the enclosing root target, or null when this is the root.
+	 */
+	any function runRoot() {
+		return variables.runRoot;
+	}
+
+	/**
+	 * Internal: reports, without locking, whether the Scope still admits children.
+	 */
+	boolean function isAdmitting() {
+		return !variables.closed.get() && variables.acceptingChildren.get();
+	}
+
+	/**
+	 * Creates and registers a child under the admission lock to prevent escape during shutdown.
+	 *
+	 * @factory Zero-argument callback that starts and returns the new child Fiber.
+	 */
+	any function forkChild( required function factory ) {
+		var childFactory = arguments.factory;
+		return withChildAdmission( () => {
+			var childFiber = childFactory();
+			variables.children.add( childFiber );
+			var childToRemove = childFiber;
+			childFiber.terminationFuture().then( ( ignored ) => {
+				// Keep a failed release until someone claims it, then forget the child.
+				childToRemove.onCleanupClaimed( () => variables.children.remove( childToRemove ) );
+				return null;
+			} );
+			return childFiber;
+		} );
+	}
+
+	/** Stops and awaits children, then claims their terminal cleanup failures. */
+	any function shutdownChildren() {
+		var stopped = stopChildren();
+		return stopped.isEmpty() ? null : static.ChildCleanup::claim( stopped );
+	}
+
+	/**
+	 * Stops admission and awaits admitted children without claiming cleanup from their owner.
+	 * Used internally when one lifetime must finish before another releases its resources.
+	 */
+	array function stopChildren() {
+		variables.lock.lock();
+		try {
+			variables.acceptingChildren.set( false );
+			var childrenToStop = [];
+			for ( var childFiber in variables.children ) {
+				childrenToStop.append( childFiber );
+			}
+		} finally {
+			variables.lock.unlock();
+		}
+
+		// Never wait while holding the admission lock: child cleanup may need it.
+		if ( !childrenToStop.isEmpty() ) { static.ChildCleanup::stop( childrenToStop ); }
+		return childrenToStop;
+	}
+
+	/**
+	 * Atomically closes admission and drains finalizer entries in LIFO order; the caller executes those entries.
+	 */
+	array function close() {
+		variables.lock.lock();
+		try {
+			if ( variables.closed.get() ) {
+				return [];
+			}
+
+			variables.closed.set( true );
+			variables.acceptingChildren.set( false );
+			var finalizersToRun = [];
+			var nextFinalizer = variables.finalizers.poll();
+			while ( !isNull( nextFinalizer ) ) {
+				finalizersToRun.append( nextFinalizer );
+				nextFinalizer = variables.finalizers.poll();
+			}
+			variables.children.clear();
+			return finalizersToRun;
+		} finally {
+			variables.lock.unlock();
+		}
+	}
+
+	/**
+	 * Reads finalizer-registration closure state.
+	 */
+	boolean function isClosed() {
+		return variables.closed.get();
+	}
+
+	/**
+	 * Runs a registration operation under the lock or throws ScopeClosedException.
+	 *
+	 * @operation Zero-argument callback executed while the Scope lock and admission check are held.
+	 */
+	private any function withOpenScope( required function operation ) {
+		variables.lock.lock();
+		try {
+			if ( variables.closed.get() ) {
+				throw(
+					type: "bxeffect.ScopeClosedException",
+					message: "Cannot add work to a closed Scope"
+				);
+			}
+			return arguments.operation();
+		} finally {
+			variables.lock.unlock();
+		}
+	}
+
+	/**
+	 * Runs child creation/admission under the lock or throws ScopeClosedException if closing.
+	 *
+	 * @operation Zero-argument callback executed while the Scope lock and admission check are held.
+	 */
+	private any function withChildAdmission( required function operation ) {
+		variables.lock.lock();
+		try {
+			if ( variables.closed.get() || !variables.acceptingChildren.get() ) {
+				throw(
+					type: "bxeffect.ScopeClosedException",
+					message: "Cannot add work to a closing or closed Scope"
+				);
+			}
+			return arguments.operation();
+		} finally {
+			variables.lock.unlock();
+		}
+	}
+
+}

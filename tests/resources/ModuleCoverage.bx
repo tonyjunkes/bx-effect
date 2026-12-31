@@ -1,0 +1,20 @@
+import java.io.File;
+
+/** Combine hits from module imports and checkout-relative construction of the same class. */
+class extends="testbox.system.coverage.data.CoverageGeneratorBoxLang" {
+
+	/** TestBox scans the module link, while BoxLang can record instance methods at its target. */
+	struct function getLineMetricsMap( required string filePath ) {
+		var hits = super.getLineMetricsMap( arguments.filePath );
+		var linked = new File( arguments.filePath ).toPath().toAbsolutePath().normalize();
+		var source = linked.toRealPath();
+		if ( !linked.equals( source ) ) {
+			var direct = super.getLineMetricsMap( source.toString() );
+			for ( var line in direct ) {
+				hits[ line ] = ( hits[ line ] ?: 0 ) + direct[ line ];
+			}
+		}
+		return hits;
+	}
+
+}

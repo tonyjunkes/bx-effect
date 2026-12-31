@@ -3,22 +3,15 @@ import benchmarks.BenchmarkSupport;
 
 values = [];
 for ( index = 1; index <= 10000; index++ ) { values.append( index ); }
-// Warm native child execution independently of forEach. The baseline forEach
-// schedules 60,000 warmup/sample children; the sequential candidate schedules
-// none. Without this common warmup, later small-limit measurements have unequal
-// JIT preparation even though each individual scenario has its own warmup.
-childWarmup = [];
-for ( index = 1; index <= 10000; index++ ) { childWarmup.append( Effect::succeed( index ) ); }
-Effect::runSync( Effect::all( childWarmup, { concurrency: 8 } ) );
 nativeMeasurement = BenchmarkSupport::measure( () => {
-	var total = 0;
-	for ( var value in values ) { total += value; }
-	return total;
+	var output = [];
+	for ( var value in values ) { output.append( value * 2 ); }
+	return output;
 } );
 sequentialMeasurement = BenchmarkSupport::measure( () => Effect::runSync(
-	Effect::forEach( values, ( value, index ) => Effect::succeed( value ) )
+	Effect::forEach( values, ( value, index ) => Effect::succeed( value * 2 ) )
 ) );
-if ( nativeMeasurement.value != 50005000 || sequentialMeasurement.value != values ) {
+if ( nativeMeasurement.value.len() != values.len() || sequentialMeasurement.value != nativeMeasurement.value ) {
 	throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Sequential collection benchmark changed output" );
 }
 executorName = BenchmarkSupport::executor();
@@ -27,35 +20,23 @@ writeOutput( "executor=#executorName# items=10000 nativeMedianMs=#nativeMeasurem
 // Immediate work exposes completion-selection cost without client I/O variance.
 programs = [];
 for ( index = 1; index <= 1000; index++ ) { programs.append( Effect::succeed( index ) ); }
-for ( limit in [ 1, 8, 9, 16, 32, 128, "unbounded" ] ) {
+for ( limit in [ 1, 8, 32, "unbounded" ] ) {
 	measurement = BenchmarkSupport::measure( () => Effect::runSync(
 		Effect::all( programs, { concurrency: limit } )
 	) );
-	if ( measurement.value.len() != 1000 || measurement.value[ 1 ] != 1 || measurement.value[ 1000 ] != 1000 ) {
+	if ( measurement.value != values.slice( 1, 1000 ) ) {
 		throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Concurrent collection benchmark changed output" );
 	}
 	writeOutput( "executor=#executorName# items=1000 concurrency=#limit# medianMs=#measurement.medianMs# samples=#measurement.sampleCount# " );
 }
 
-// Delayed work checks threshold-adjacent widths without immediate-work bias.
+// Exercise bounded and unbounded scheduling with real delayed completions.
 delayedPrograms = [];
 for ( index = 1; index <= 96; index++ ) { delayedPrograms.append( Effect::sleep( 3 ).as( index ) ); }
-for ( limit in [ 1, 8, 9, 16, "unbounded" ] ) {
+for ( limit in [ 1, 8, "unbounded" ] ) {
 	measurement = BenchmarkSupport::measure( () => Effect::runSync( Effect::all( delayedPrograms, { concurrency: limit } ) ) );
-	if ( measurement.value.len() != 96 || measurement.value[ 1 ] != 1 || measurement.value[ 96 ] != 96 ) {
+	if ( measurement.value != values.slice( 1, 96 ) || measurement.minimumMs < 2 ) {
 		throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Delayed collection benchmark changed output" );
 	}
 	writeOutput( "executor=#executorName# items=96 delayMs=3 concurrency=#limit# medianMs=#measurement.medianMs# samples=#measurement.sampleCount# " );
 }
-
-// Discarding results keeps bounded traversal from collecting an output array.
-discardInputs = [];
-for ( index = 1; index <= 1000; index++ ) { discardInputs.append( index ); }
-discardLimit = 16;
-discarded = BenchmarkSupport::measure( () => Effect::runSync( Effect::forEach(
-	discardInputs, value => Effect::succeed( value ), { concurrency: discardLimit, discard: true }
-) ) );
-if ( !isNull( discarded.value ) ) {
-	throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Discarding forEach returned values" );
-}
-writeOutput( "executor=#executorName# discard=#discardInputs.len()# concurrency=#discardLimit# minimumMs=#discarded.minimumMs# medianMs=#discarded.medianMs# samples=#discarded.sampleCount# " );

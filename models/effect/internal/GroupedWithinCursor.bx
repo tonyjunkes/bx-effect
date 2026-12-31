@@ -1,0 +1,139 @@
+import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Queue;
+import bxModules.bxEffect.models.effect.context.Layer;
+import bxModules.bxEffect.models.effect.internal.StreamPump;
+
+/**
+ * One group, one deadline, and at most one outstanding source pull.
+ * Notifications share an inbox so a deadline never cancels or loses a value.
+ */
+class {
+
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+		static.Queue = Queue;
+	}
+
+	variables.events = static.Queue::unbounded();
+	variables.pump = null;
+	variables.limit = 0;
+	variables.delay = null;
+	variables.clock = null;
+	variables.timer = null;
+	variables.group = [];
+	variables.pending = false;
+	variables.done = false;
+
+	/**
+	 * @size Maximum group size.
+	 * @delay Maximum elapsed milliseconds since the first item arrived.
+	 * @clock Runtime Clock shared with the pull worker.
+	 */
+	GroupedWithinCursor function init( required numeric size, required numeric delay, required any clock ) {
+		variables.clock = arguments.clock;
+		variables.limit = arguments.size;
+		variables.delay = arguments.delay;
+		variables.pump = new StreamPump( variables.events, variables.clock );
+		return this;
+	}
+
+	/**
+	 * Opens the source without pulling or scheduling a timer.
+	 * @source Upstream Stream for this consumption.
+	 */
+	Effect function open( required any source ) {
+		// An empty Layer owns the pull lifetime without adding bindings or
+		// hiding builds inherited from the consumer behind a fresh memo.
+		return static.Effect::handoffInstruction( variables.pump.open( arguments.source, Layer::merge( [] ) ).as( this ) );
+	}
+
+	/**
+	 * Emits at most one group, leaving any already requested item for the next pull.
+	 * @demand Maximum number of groups requested.
+	 */
+	Effect function pull( numeric demand = 2147483647 ) {
+		if ( arguments.demand <= 0 ) { return static.Effect::succeed( attempt() ); }
+		return static.Effect::suspend( () => nextItem() );
+	}
+
+	/** Requests one item unless a previous deadline won with a pull still outstanding. */
+	private Effect function nextItem() {
+		if ( variables.done ) { return static.Effect::succeed( attempt() ); }
+		if ( variables.pending ) { return receive(); }
+		variables.pending = true;
+		return variables.pump.requestBatch( 1 ).flatMap( () => receive() );
+	}
+
+	/** A timeout leaves the request in flight, including a reply already queued behind it. */
+	private Effect function receive() {
+		return variables.events.take().flatMap( event => {
+			if ( event.kind == "timer" ) {
+				if ( isNull( variables.timer ) || event.id != variables.timer.id() ) { return receive(); }
+				variables.timer = null;
+				return static.Effect::fromExit( event.outcome ).flatMap( () => emit() );
+			}
+			variables.pending = false;
+			return variables.pump.accept( event ).flatMap( batch => {
+				if ( !batch.isPresent() ) {
+					variables.done = true;
+					return emit();
+				}
+				variables.group.append( batch.get(), true );
+				if ( variables.group.len() == variables.limit ) { return emit(); }
+				if ( variables.group.len() > 0 && isNull( variables.timer ) ) {
+					// A pull outstanding when the previous timer fired may have
+					// completed while downstream was still processing that group.
+					var deadline = event.arrivedAt + variables.delay;
+					if ( variables.clock.now() >= deadline ) { return emit(); }
+					return startTimer( deadline ).flatMap( () => nextItem() );
+				}
+				return nextItem();
+			} );
+		} );
+	}
+
+	/** Registers one timer under the consuming Scope before admitting the next pull. */
+	private Effect function startTimer( required numeric deadline ) {
+		var due = arguments.deadline;
+		var delay = static.Effect::suspend( () => {
+			var remaining = due - variables.clock.now();
+			return remaining <= 0 ? static.Effect::succeed( null ) : static.Effect::sleep( remaining );
+		} );
+		return static.Effect::scope().flatMap( owner =>
+			static.Effect::forkInScopeInstruction( delay, owner, false, start => {
+				variables.timer = start();
+				return variables.timer;
+			} )
+		).map( child => {
+			var notifications = variables.events;
+			var timerId = child.id();
+			child.terminationFuture().then( outcome => {
+				notifications.offerNative( { kind: "timer", id: timerId, outcome: outcome } );
+				return null;
+			} );
+			return null;
+		} );
+	}
+
+	/** Cancels a losing timer before the consumer sees this group. */
+	private Effect function emit() {
+		stopTimer();
+		var values = variables.group;
+		variables.group = [];
+		return static.Effect::succeed( values.len() == 0 ? attempt() : attempt( [ values ] ) );
+	}
+
+	/** A late timer notification carries its original identity and cannot flush a later group. */
+	private void function stopTimer() {
+		if ( isNull( variables.timer ) ) { return; }
+		variables.timer.requestInterrupt();
+		variables.timer.awaitTermination();
+		variables.timer = null;
+	}
+
+	/** Stops the deadline before awaiting in-flight source work and release. */
+	Effect function close() {
+		return static.Effect::sync( () => stopTimer() ).ensuring( variables.pump.close() );
+	}
+}

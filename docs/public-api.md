@@ -1,127 +1,217 @@
-# Public API Inventory
+# Public API inventory
 
-This page is the compatibility boundary for BX Effect `2.x`. Import every
-public class through the activated module mapping:
+This is the supported BX Effect 3.x surface. See the [3.0 migration note](migrating-to-3.0.md)
+for changed calls and lifetimes. Import classes from the activated module.
 
 ```boxlang
 import models.effect.Effect@bxeffect;
+import models.effect.context.Layer@bxeffect;
 ```
 
-The supported API is the inventory below. Public methods not listed here (such
-as the `...Instruction` builders on `Effect` or `Scope.runRoot`) and classes
-under `models.effect.internal` are implementation details that may change in
-any release, even though BoxLang lets you call them.
+Use `::` for static calls and `.` for instance methods. Effects, Streams,
+Schedules, Contexts, Layers and outcome values are immutable. Work starts
+at a runtime boundary. BoxLang still evaluates argument expressions, and
+options can be validated when a description is built.
 
-Upgrading from 1.x? See the [migration guide](migrating-to-2.0.md).
+## Describe work
 
-## Effect values and outcomes
+Import `models.effect.Effect@bxeffect`. These are static methods.
 
-| Class and import | Supported surface | Evaluation and failure behavior |
+| Task | Call |
+| --- | --- |
+| Describe a known outcome | `succeed(value)`, `fail(error)`, `die(defect)`, `failCause(cause)` |
+| Defer native work | `sync(thunk)` treats a thrown exception as a defect. `try(try: thunk, catch: mapper)` maps it to an expected failure. `suspend(thunk)` defers producing an Effect. |
+| Use an existing value | `fromAttempt(attempt, onEmpty)` calls a zero-argument error factory on absence. `fromResult(result)` and `fromExit(exit)` restore the corresponding channels. |
+| Start a native BoxFuture lazily | `fromBoxFuture(factory)` treats rejection as a defect. `tryBoxFuture(try: factory, catch: mapper)` maps ordinary factory errors and rejections. Both preserve cancellation as interruption. |
+| Look up a service | `service(tag)` requires a binding. `serviceOption(tag)` yields a native Attempt. |
+| Own resources | `acquireRelease(acquire, release)`, `acquireUseRelease(acquire, use, release)`, `scoped(program)`, `scope()` |
+| Run a collection | `all(effects, options)`, `forEach(values, mapper, options)` |
+| Select the first success | `race(a, b)`, `raceAll(programs)` concurrently or `firstSuccessOf(programs)` sequentially |
+| Select the first completion | `raceFirst(a, b)`, `raceAllFirst(programs)` |
+| Wait on the runtime clock | `sleep(duration, unit)` |
+
+Both `try` constructors default to keeping the operation exception. A throwing
+mapper or invalid future return is a defect. See [errors](error-model.md).
+
+### Chain Effects
+
+| Task | Instance methods |
+| --- | --- |
+| Transform success | `map(fn)`, `as(value)`, `asVoid()` (null), `filterOrFail(predicate, onFalse)` |
+| Run another Effect on success | `flatMap(fn)` uses the value. `andThen(nextEffect)` ignores it. `tap(fn)` keeps it if observation succeeds. |
+| Sequence two Effects | `zip(other)` returns the pair. `zipWith(other, combine)` returns their combined value. |
+| Recover expected errors | `catchAll(handler)`, `catchIf(predicate, handler)`, `catchTag(tag, handler)`, `catchTags(handlers)`, `orElse(fallback)` |
+| Inspect or transform failures | `tapError(handler)`, `tapCause(handler)`, `mapError(fn)`, `catchDefect(handler)`, `catchCause(handler)`, `foldCause(onFailure, onSuccess)` |
+| Return an outcome | `exit()` captures the full Exit. `result()` captures success or expected failure. `ignore()` discards either and returns null. |
+| Clean up | `ensuring(cleanup)`, `onExit(handler)`, `onInterrupt(cleanup)` |
+| Choose services | `provide(context)`, `provideService(tag, service)`, `provide(layer, options)` |
+| Start a child | `fork()` uses the current Scope. `forkIn(targetScope)` uses the target owner. |
+| Share work | `cached()` yields an Effect that shares an execution and replays its Exit within each run. |
+| Control timing | `retry(policy)`, `retryOrElse(policy, fallback)`, `repeat(policy)`, `timeout(duration, unit)`, `timeoutOption(duration, unit)` |
+
+[Typed recovery](error-model.md#typed-recovery) acts on the first primary
+Fail only when there is no defect or retained cleanup failure. A pending
+interruption still applies. `mapError` maps every Fail in place. `catchDefect`
+handles the first defect unless cleanup failed. `catchCause`, `tapCause` and
+`foldCause` see the full Cause.
+
+### Collections and races
+
+`all` takes an array or named struct of Effects and preserves the input shape,
+keys and order observed at construction. `forEach` takes an array and calls
+`mapper(value, index)` lazily with a one-based index. Only `forEach` accepts
+`discard: true` to omit collected values. Both accept these options.
+
+| Option | Behavior |
+| --- | --- |
+| `concurrency` | Default `1` runs sequentially. A higher positive integer or `"unbounded"` starts child Fibers. |
+| `mode: "failFast"` | Default. Stop admission on failure, interrupt and await unfinished siblings. |
+| `mode: "accumulate"` | Wait for all selected work and combine Causes in input order. |
+| `mode: "result"` | Keep per-item Results for success and the first failure of a purely expected Cause. A Cause containing interruption, a defect or a cleanup failure propagates intact. |
+
+Concurrent races interrupt and await losers and retain cleanup failures.
+If no contender succeeds, a success race combines Causes in input order.
+`firstSuccessOf` follows typed recovery and keeps the last failure when
+alternatives run out. See [racing and fallbacks](concurrency.md#racing-and-fallbacks).
+
+## Outcomes
+
+| Import | Static methods | Instance methods |
 | --- | --- | --- |
-| `models.effect.Effect@bxeffect` | Constructors: `succeed`, `fail`, `failCause`, `die`, `sync`, `try`, `suspend`, `fromAttempt`, `fromResult`, `fromExit`, `service`, `serviceOption`, `acquireRelease`, `acquireUseRelease`, `scoped`, `scope`, `fromBoxFuture`, `tryBoxFuture`, `all`, `forEach`, `race`, `raceAll`, `raceFirst`, `firstSuccessOf`, `sleep`. Operators: `map`, `flatMap`, `tap`, `tapError`, `tapCause`, `exit`, `zip`, `zipWith`, `as`, `asVoid`, `foldCause`, `catchCause`, `catchAll`, `mapError`, `catchIf`, `catchTag`, `catchTags`, `orElse`, `filterOrFail`, `ensuring`, `onExit`, `onInterrupt`, `fork`, `forkIn`, `forkDetach`, `result`, `ignore`, `retryOrElse`, `catchDefect`, `retry`, `repeat`, `timeout`, `timeoutOption`, `cached`, `provide`, `provideService`. Boundaries: `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`. | Constructors and operators are lazy except validation of invalid options. `fail` is expected failure; thrown user code is a defect; Fiber cancellation is interruption. Typed recovery (`catchAll`, `catchIf`, `catchTag`, `catchTags`, `orElse`, `tapError`, `retry`) handles the first primary `Fail` of a Cause with no `Die` and no retained cleanup failure; any other Cause propagates unchanged and a pending interruption of the running Fiber still applies. `mapError` maps every `Fail` in place. `result`, `ignore`, and `retryOrElse` compose that rule (`result` succeeds with a `Result`, `ignore` with null, `retryOrElse` hands the final failure to its fallback), and `catchDefect` handles the first `Die` of a Cause without a retained cleanup failure; see [error-model](error-model.md#recovery-operators). `catchCause`/`tapCause` see the complete Cause. `race` and `raceAll` resolve with the first success, interrupt and await the other contenders, and fail with a parallel Cause in input order when none succeeds; `raceFirst` resolves with the first completion; `firstSuccessOf` runs alternatives sequentially as `orElse` fallbacks under the typed recovery rule, never runs an alternative after a success, and fails with the last alternative's Cause, see [concurrency](concurrency.md#racing-and-fallbacks). `timeout` fails with `{ _tag: "TimeoutError", duration, unit }`. `timeoutOption` and `serviceOption` report absence with a native Attempt. A BoxLang Attempt cannot hold null, so `timeoutOption` reports a null success as an empty Attempt, the same as a timeout, and `serviceOption` reports a service bound to null as absent; when a null success matters, use `timeout( duration ).catchTag( "TimeoutError", ... )` instead, see [schedules](schedules.md). `onInterrupt` runs cleanup only for interruption. `cached` succeeds with an Effect that runs the source at most once per run and replays its Exit to that run's callers; it has no TTL, key or cross-run storage, so use BoxCache for those, see [concurrency](concurrency.md#cached). |
-| `models.effect.Cause@bxeffect` | `fail`, `die`, `interrupt`, `sequential`, `parallel`; `kind`, `error`, `defect`, `fiberId`, `left`, `right`, `isFailure`, `isDefect`, `isInterrupted`, `failures`, `defects`, `reasons`, `isCleanup`, `hasCleanup`, `mapFailures`, `pretty`. | Immutable complete failure tree. Cause construction is eager value construction and runs no Effects. `reasons` returns the `Fail`, `Die`, and `Interrupt` leaves in left-to-right order. Leaves retained from cleanup report `isCleanup`; only the runtime marks them. The mark never changes `kind`, tree shape, `failures`, or `defects`, and survives `mapFailures` (and so `mapError`) and composition, so a mapped cleanup failure stays owned and reported once. |
-| `models.effect.Exit@bxeffect` | `success`, `failure`; `isSuccess`, `isFailure`, `value`, `cause`, `match`. | Immutable complete Effect outcome. |
-| `models.effect.Result@bxeffect` | `success`, `failure`, `fromAttempt`; `isSuccess`, `isFailure`, `value`, `error`, `map`, `flatMap`, `mapError`, `match`, `toAttempt`. | Immutable pure value with success or expected failure only. It does not represent defects or interruption. |
+| `models.effect.Result@bxeffect` | `success`, `failure`, `fromAttempt` | `isSuccess`, `isFailure`, `value`, `error`, `map`, `flatMap`, `mapError`, `match`, `toAttempt` |
+| `models.effect.Exit@bxeffect` | `success`, `failure` | `isSuccess`, `isFailure`, `value`, `cause`, `match` |
+| `models.effect.Cause@bxeffect` | `fail`, `die`, `interrupt`, `sequential`, `parallel` | `kind`, `error`, `defect`, `fiberId`, `left`, `right`, `isFailure`, `isDefect`, `isInterrupted`, `failures`, `defects`, `reasons`, `isCleanup`, `hasCleanup`, `mapFailures`, `pretty` |
 
-`Effect::all` and `Effect::forEach` accept `concurrency` and `mode` (`failFast`
-or `accumulate`); `forEach` additionally accepts `discard`. Both default to
-`concurrency: 1`, which runs items in order in the current interpreter without
-per-item child Fibers. An integer above 1 or `"unbounded"` opts into child
-Fibers. Accumulation waits for all selected work and retains Causes in input
-order.
+`match(onSuccess, onFailure)` passes an expected error for Result and a
+complete Cause for Exit. `reasons()` returns Fail, Die and Interrupt leaves
+from left to right. `mapFailures` preserves tree shape and cleanup marks.
+Use native Attempt for absence. It cannot hold a null success.
 
-`Effect.provide(provisioning, options)` accepts a Context or Layer. A Layer
-provide reuses enclosing builds, builds the rest privately, and releases them
-when the program exits; sibling provides build separately. Option `local: true`
-(Layers only) ignores enclosing builds. See
-[services and Layers](services-and-layers.md#layer-sharing).
+## Execution
 
-`Effect::scoped(program)` runs within a fresh local Scope and Layer memo.
-Children and acquired resources finish before following work or outer recovery.
-Bindings inherited from an outer Scope keep their original lifetime. See
-[resource safety](resources.md) for nesting and provisioning placement.
+The same five methods are static on Effect and available on both runtime
+instances. Each takes one program and starts a run with its own root Scope.
 
-`Effect::scope()` succeeds with the current Scope. `program.forkIn(targetScope)`
-forks a child admitted to that Scope, which interrupts and awaits it before its
-own finalizers; a closing or closed Scope yields an already-interrupted Fiber.
-A target that is not a Scope throws `bxeffect.InvalidScopeException` at
-construction. See [forking into an outer Scope](resources.md#forking-into-an-outer-scope).
+| Method | Result |
+| --- | --- |
+| `runSync` | Value or thrown `bxeffect.EffectFailureException` |
+| `runSyncExit` | Exit |
+| `runFuture` | Native BoxFuture of a value, exceptional on failure |
+| `runFutureExit` | Native BoxFuture of an Exit |
+| `runFork` | Fiber |
 
-`program.forkDetach()` forks a Fiber that the current Scope does not own. It
-inherits the Context and starts with its own Scope and Layer memo, so it never
-reuses a build from the region that forked it. Under `EffectRuntime` it outlives
-the run and the application must interrupt it. Under `ManagedRuntime` it is
-registered with the active runs that `close` and `closeFuture` interrupt and
-await before releasing managed services; a closing or closed runtime yields an
-already-interrupted Fiber. See
-[application-lived background work](managed-runtime.md#application-lived-background-work).
+- `models.effect.EffectRuntime@bxeffect` supports `new EffectRuntime(options)`,
+  the five runners, `executor()` and `clock()`. Options are `executor`, `clock`
+  and `observer`. An [observer](observability.md) receives `(eventName, details)`
+  directly or through `onEvent`. Events share a `runId` across child Fibers,
+  identify waits by `instruction` and report elapsed time in `durationMs`.
+  The module setting `defaultExecutor` defaults to `io-tasks`.
+  BoxLang owns the executor.
+- `models.effect.ManagedRuntime@bxeffect` supports `make(layer, options)`,
+  the five runners, `close()`, `closeFuture()` and `isClosed()`. A
+  [ManagedRuntime](managed-runtime.md) shares a lazy application Layer.
+  Closing rejects submissions with `ManagedRuntimeClosed`, interrupts and
+  awaits runs, then releases services once. Inspect the Exit from `close`
+  or the BoxFuture of that Exit from `closeFuture`.
 
-## Runtime, resources, and concurrency
+### Fibers and Scopes
 
-| Class and import | Supported surface | Ownership contract |
+`models.effect.Fiber@bxeffect` represents running work.
+
+| Intent | Lazy Effect | Blocking call |
 | --- | --- | --- |
-| `models.effect.EffectRuntime@bxeffect` | Constructor options `executor`, `clock`, `observer`; `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`, `executor`, `clock`. | One root Scope and Layer memo per run; `Effect::scoped` adds local lifetimes with their own memo, and each Layer provide forks the current memo. Runtime owns no executor or Clock lifecycle. |
-| `models.effect.ManagedRuntime@bxeffect` | `make(layer, options)`; `runSync`, `runSyncExit`, `runFuture`, `runFutureExit`, `runFork`, `close`, `closeFuture`, `isClosed`. | Lazily builds and privately reuses one Layer; each run forks its memo, so run provides reuse application builds. `close` interrupts active runs and Fibers detached with `forkDetach`, waits for their finalization, then releases managed services once. Runs after closing starts fail with tagged `ManagedRuntimeClosed`. |
-| `models.effect.Scope@bxeffect` | `addFinalizer`, `addRelease`, `addChild`, `interruptChildren`, `close`, `isClosed`. | Advanced primitive created by the runtime for each run and by `Effect::scoped`. Applications obtain the current one with `Effect::scope()` to target `forkIn`; custom integrations and tests may construct one directly. Finalizers are idempotent LIFO entries. Applications should register cleanup with `acquireRelease`; see [resources](resources.md#the-scope-class). |
-| `models.effect.Fiber@bxeffect` | `await`, `join`, `poll`, `interrupt`, `awaitTermination`, `isDone`, `id`. | Returned by `runFork`, `fork`, `forkIn`, `forkDetach`, and `FiberSet.run`. Interruption is best effort; `await` preserves an `Exit`, while `join` throws on failure. After `interrupt`, `await` can return before finalizers finish; `awaitTermination` waits for them. |
-| `models.effect.Deferred@bxeffect` | `make`; `await`, `complete`, `succeed`, `fail`, `die`, `interrupt`, `poll`, `isDone`. | Mutable one-shot coordination value backed by one BoxFuture. Operations are lazy Effects except inspection. |
-| `models.effect.Semaphore@bxeffect` | `make`; `acquire`, `release`, `withPermit`, `availablePermits`. | Mutable JDK permit source. Prefer `withPermit` for scoped release. |
-| `models.effect.Ref@bxeffect` | `make( initial )` returns an Effect of a Ref; `get`, `set`, `getAndSet`, `update`, `getAndUpdate`, `updateAndGet`, `modify`. | Mutable shared cell stored in a private JDK `AtomicReference`. Updates are lazy Effects using atomic compare-and-set, so update functions may run more than once and must be pure. `modify` returns `[ result, next ]`. Treat stored values as immutable. |
-| `models.effect.SynchronizedRef@bxeffect` | `make( initial )`; every Ref operation plus `updateEffect`, `modifyEffect`, `getAndUpdateEffect`, `updateAndGetEffect`. | Ref whose writes (including plain `set` and `update`) share one interruptible Semaphore permit; `get` never waits. Each update, plain or effectful, runs exactly once inside the permit, and its write is stored in the same uninterruptible step that returns the permit. A failed, defective, or interrupted update leaves the value unchanged; a stored write is never followed by another step of the update. |
-| `models.effect.FiberSet@bxeffect` | `make()` returns an Effect of a set owned by the current Scope; `run`, `join`, `awaitEmpty`, `clear`, `size`. | Members are children of the owning Scope, which interrupts and awaits them before its finalizers; `run` after the Scope stops admitting returns an interrupted, untracked Fiber. Finished members remove themselves, and a member's Fiber completes only after it has left the set. `join` is fail-fast: it fails with the first member's expected failure or defect without waiting for the rest, or succeeds once the set is empty; the first join claims that member's cleanup failure, so the Scope does not report it again. `clear` forgets the stored failure; members it stops never become join failures. Operations are lazy and waits are interruptible. See [concurrency](concurrency.md#fiberset). |
-| `models.effect.Queue@bxeffect` | `bounded`, `unbounded`; `offer`, `take`, `poll`, `shutdown`, `isShutdown`, `size`. | Mutable application-owned FIFO. Shutdown drains buffered values, then `take`/`offer` fail with tagged `QueueShutdown`. |
-| `models.effect.PubSub@bxeffect` | `bounded`, `unbounded`; `publish`, `subscribe`, `withSubscription`, `shutdown`, `isShutdown`, `capacity`, `subscriberCount`. | Mutable application-owned broadcast hub. Bounded publish waits for the slowest active subscriber. |
-| `models.effect.PubSubSubscription@bxeffect` | `take`, `poll`, `unsubscribe`, `isShutdown`. | Returned by PubSub. Ownership is explicit; prefer `withSubscription` unless handing ownership to Stream. |
+| Continue with the value | `join()` propagates the Cause | `joinSync()` throws on failure |
+| Inspect the Exit | `await()` | `awaitSync()` |
+| Request interruption and return the Exit after finalization | `interrupt()` | `interruptSync()` |
 
-`Effect::tryBoxFuture(try, catch)` lazily maps ordinary factory exceptions and
-native future rejections into expected errors. The mapper defaults to retaining
-the operation exception, without native completion wrappers. Mapper exceptions
-and invalid factory returns are defects; cancellation remains interruption.
-`fromBoxFuture` treats an ordinary rejection as a defect.
+All six waits include finalization. `requestInterrupt()` signals cancellation
+immediately. `id()`, `isDone()` and `poll()` are immediate. During cleanup,
+`isDone()` can be true and `poll()` can show interruption. Once available,
+the terminal Exit takes precedence in the Attempt returned by `poll()`.
+`awaitTermination()` blocks through finalization without requesting cancellation.
+See the [Fiber guide](concurrency.md#work-with-a-fiber).
 
-All async boundaries return native BoxLang `BoxFuture` values. BX Effect never
-creates or owns an executor pool.
+`models.effect.Scope@bxeffect` is the lifetime handle obtained with
+`Effect::scope()` for `forkIn`. Use `isClosed()` to inspect its state.
+Across lifetimes, `forkIn`, FiberSet members and shared `cached()` work
+use the target's service bindings and Layer builds.
+A closing Scope rejects new children with an
+interrupted Fiber, interrupts and awaits admitted children, then runs
+[finalizers](resources.md) once in reverse order. Construction, registration
+and shutdown are runtime responsibilities.
 
-## Context, Layer, time, and recurrence
+## Services
 
-| Class and import | Supported surface | Contract |
-| --- | --- | --- |
-| `models.effect.context.ServiceTag@bxeffect` | `of`, `key`, `equals`, `hashCode`, `toString`. | Stable service identity. |
-| `models.effect.context.Context@bxeffect` | `empty`, `add`, `get`, `has`, `merge`. | Immutable service map. Missing tags are `bxeffect.context.MissingServiceException` defects with deterministic diagnostics. |
-| `models.effect.context.Layer@bxeffect` | `succeed`, `effect`, `scoped`, `merge`, `fresh`; `new Layer(builder)` for a builder that returns an Effect of the output Context; `build`, `provide(program, options)`. | Ordered service recipe. Builders are lazy. Each provide forks the memo: it reuses enclosing builds, builds the rest privately, and releases them when the provided program exits. `fresh` always rebuilds its Layer and subtree; option `local: true` ignores enclosing builds. |
-| `models.effect.Clock@bxeffect` | `now`, `sleep`. | Live runtime Clock. `sleep` returns a native BoxFuture. |
-| `models.effect.testing.TestClock@bxeffect` | `sleep`, `advance`, `now`, `pendingCount`. | Published deterministic test support with no TestBox dependency. |
-| `models.effect.Schedule@bxeffect` | `recurs`, `spaced`, `fixed`, `exponential`, `during`, `cron`, `and`, `or`, `whileInput`, `untilInput`, `maxDelay`, `upTo`, `addDelay`, `jittered`, `coerce`, `next`. | Immutable retry/repeat decision policy; `maxDelay` bounds each wait, while `during`/`upTo` bound total elapsed Clock time before another attempt starts (they never interrupt a running one; `timeout` does). `addDelay( fn )` adds `fn( recurrence, value )` milliseconds to each wait, clamped at zero. `next( recurrence, value, scheduledAt, nowMillis, startedAt )` takes an optional `startedAt` that defaults to `nowMillis`. `cron( expression, timezone )` computes each wait from BoxLang's native `CronExpression` against the runtime Clock, rejects a bad expression or zone when built, and stops when no fire time exists within the native horizon. It registers no job; the BoxLang Scheduler still owns recurring jobs. |
+| Import | Supported calls |
+| --- | --- |
+| `models.effect.context.ServiceTag@bxeffect` | `of(key)`, then `key`, `equals`, `hashCode`, `toString` |
+| `models.effect.context.Context@bxeffect` | `empty()`, then `add`, `get`, `has`, `merge` |
+| `models.effect.context.Layer@bxeffect` | `succeed(tag, value)`, `effect(tag, program)`, `merge(layers)`, `fresh(layer)` |
 
-## Streams and observability
+Supplying a Context or service changes bindings only. A [Layer](services-and-layers.md)
+owns the provided workflow. Ordinary children and local resources finish
+before owned services close. Nested provides reuse enclosing builds, siblings
+build separately and `{ local: true }` ignores enclosing builds. `fresh`
+rebuilds the subtree on each provision. Missing required services are defects.
 
-| Class and import | Supported surface | Contract |
-| --- | --- | --- |
-| `models.effect.Stream@bxeffect` | Constructors: `empty`, `succeed`, `fail`, `fromArray`, `fromEffect`, `suspend`, `unfoldEffect`, `acquireRelease`, `fromQueue`, `fromPubSub`, `mergeAll`. Operators: `map`, `mapEffect`, `filter`, `tap`, `take`, `takeWhile`, `scan`, `grouped`, `drop`, `concat`, `merge`, `flatMap`, `catchAll`, `catchCause`, `ensuring`, `provide`. Consumers: `runCollect`, `runForEach`, `runFold`, `runDrain`. | Immutable reusable description. Every consumer opens a fresh demand-driven cursor and closes it on every exit. End-of-stream is empty native `Attempt`, never failure. `catchAll` follows the Effect typed recovery rule. |
-| `models.effect.observability.LoggingObserver@bxeffect` | `make(loggerOrName, levels)`; `onEvent`. | Optional diagnostic adapter for an existing logger object or named `writeLog` target. It configures and owns nothing; all adapter failures are contained. |
+## Coordination
 
-`Stream.mapEffect(mapper, options)` accepts positive whole `concurrency` (default
-`1`) and boolean `unordered` (default `false`). Concurrent output is ordered by
-default and bounds running plus completed-undelivered mappings to `concurrency`.
-Each concurrent mapper has a local Scope; the consumer awaits admitted work and
-source cleanup on every exit. Concurrency one keeps the sequential path. See
-[Streams](streams.md#bounded-concurrent-mapping) for demand and failure details.
+| Import | Supported calls and purpose |
+| --- | --- |
+| `models.effect.Deferred@bxeffect` | `make`, then `await`, `complete`, `succeed`, `fail`, `die`, `interrupt`, `poll`, `isDone`. Complete a signal once. Each waiter cancels independently. |
+| `models.effect.Semaphore@bxeffect` | `make`, then `acquire`, `release`, `withPermit`, `availablePermits`. Bracket access with `withPermit` for release on every exit. |
+| `models.effect.Ref@bxeffect` | `make`, then `get`, `set`, `getAndSet`, `update`, `getAndUpdate`, `updateAndGet`, `modify`. Atomic updates may retry. Keep callbacks pure. |
+| `models.effect.SynchronizedRef@bxeffect` | All Ref operations plus `updateEffect`, `modifyEffect`, `getAndUpdateEffect`, `updateAndGetEffect`. Serialize writes and execute each admitted update once. |
+| `models.effect.FiberSet@bxeffect` | `make`, then `run`, `join`, `awaitEmpty`, `clear`, `size`. Supervise changing membership under the creating Scope. |
+| `models.effect.Queue@bxeffect` | `bounded`, `unbounded`, then `offer`, `take`, `poll`, `shutdown`, `isShutdown`, `size`. Drain accepted items after shutdown, then report `QueueShutdown`. |
+| `models.effect.PubSub@bxeffect` | `bounded`, `unbounded`, then `publish`, `subscribe`, `withSubscription`, `shutdown`, `isShutdown`, `capacity`, `subscriberCount`. Broadcast to active subscribers. Shutdown reports `PubSubShutdown`. |
+| `models.effect.PubSubSubscription@bxeffect` | `take`, `poll`, `unsubscribe`, `isShutdown`. Release independently of the hub. An unsubscribed reader sees `SubscriptionShutdown`. |
 
-`Stream::mergeAll(streams, options)` and `stream.merge(other)` fan in
-independent sources, preserving each source's order and interleaving by
-arrival. `concurrency` (positive whole, default the number of sources) limits
-active sources; running pulls plus delivered values awaiting the next demand
-stay within it. The first source failure to complete fails the merged Stream
-after every opened source closes. See [Streams](streams.md#merging-pull-based-sources).
+Ref, SynchronizedRef and FiberSet factories return Effects. The other factories
+above allocate immediately. See [coordination examples](concurrency.md#deferred).
 
-## Compatibility policy for 2.x
+## Time and diagnostics
 
-BX Effect follows semantic versioning for the supported surface above:
+| Import | Supported calls |
+| --- | --- |
+| `models.effect.Schedule@bxeffect` | Static `recurs`, `spaced`, `fixed`, `exponential`, `during`, `cron`, `coerce`. Methods `and`, `or`, `whileInput`, `untilInput`, `maxDelay`, `upTo`, `addDelay`, `jittered`, `next`. |
+| `models.effect.Clock@bxeffect` | `now`, `sleep` (native BoxFuture) |
+| `models.effect.testing.TestClock@bxeffect` | `now`, `sleep`, `advance`, `pendingCount` |
+| `models.effect.observability.LoggingObserver@bxeffect` | `make(loggerOrName, levels)`, then `onEvent`. Log [event metadata](observability.md) through an existing logger or named target. |
 
-- patch releases preserve this inventory and documented semantics;
-- minor releases add compatible capabilities;
-- breaking changes require a major release and are called out in the
-  [changelog](../CHANGELOG.md) and a migration guide; and
-- removal, renaming, changed defaults, changed error tags, new eager work, or a
-  changed ownership boundary counts as a breaking change even when BoxLang
-  types still compile.
+Durations default to milliseconds. [Schedules](schedules.md) control attempts
+within a run. `cron` uses the native CronExpression without registering a job.
+`next(recurrence, value, scheduledAt, nowMillis, startedAt)` defaults
+`startedAt` to `nowMillis`. A [budgeted decision](schedules.md#total-time-budgets)
+includes a `deadline` in Clock milliseconds. Retry and repeat check the final
+delay and the actual wake time against it. A timeout requests cooperative
+interruption and awaits cleanup. `timeout` reports
+`{ _tag: "TimeoutError", duration, unit }`. `timeoutOption` returns an empty
+Attempt on timeout or null success.
+
+## Streams
+
+Import `models.effect.Stream@bxeffect`. Each consumer returns an Effect that
+opens a fresh cursor and closes it on every exit.
+
+| Task | Supported calls |
+| --- | --- |
+| Create a source (static) | `empty`, `succeed`, `fail`, `fromArray`, `fromEffect`, `suspend`, `unfoldEffect`, `acquireRelease`, `fromQueue`, `fromPubSub`, `mergeAll` |
+| Transform and combine | `map`, `mapEffect`, `filter`, `tap`, `take`, `takeWhile`, `scan`, `grouped`, `groupedWithin`, `drop`, `concat`, `merge`, `flatMap` |
+| Recover and manage lifetimes | `catchAll`, `catchCause`, `ensuring`, `provide` |
+| Consume | `runCollect`, `runForEach`, `runFold`, `runDrain` |
+
+`mapEffect` defaults to `{ concurrency: 1, unordered: false }`. Concurrent
+mapping counts running work and completed results waiting for delivery.
+`mergeAll` defaults to all sources active and accepts a positive `concurrency`
+limit. `groupedWithin(size, duration, unit)` starts timing at the first item.
+`provide(layer)` keeps one lifetime through source close per consumption.
+See [Streams](streams.md).
+
+## Compatibility policy for 3.x
+
+Patch releases preserve this inventory and its documented behavior. Minor
+releases may add compatible capabilities. Removals, renames and changes to
+defaults, error tags, laziness or ownership require a major release and a
+[changelog](../CHANGELOG.md) entry. Unlisted methods, raw builders and
+`models.effect.internal` are implementation details.

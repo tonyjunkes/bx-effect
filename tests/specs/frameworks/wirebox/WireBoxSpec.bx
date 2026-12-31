@@ -18,10 +18,12 @@ class extends="testbox.system.BaseSpec" {
 					expect( container.getInstance( "BXEffectRuntime" ) ).toBeSameInstanceAs( managed );
 					expect( container.getScope( "singleton" ).exists( container.getBinder().getMapping( "GreetingService" ) ) ).toBeFalse();
 					var action = container.getInstance( "GreetingAction" );
-					expect( action.run( " " ).cause().error()._tag ).toBe( "InvalidName" );
+					var greeting = action.program( " Ada " );
+					expect( container.getScope( "singleton" ).exists( container.getBinder().getMapping( "GreetingService" ) ) ).toBeFalse();
+					expect( managed.runSyncExit( action.program( " " ) ).cause().error()._tag ).toBe( "InvalidName" );
 					expect( container.getScope( "singleton" ).exists( container.getBinder().getMapping( "GreetingService" ) ) ).toBeTrue();
-					expect( action.run( "Ada" ).value() ).toBe( "Hello, Ada!" );
-					expect( action.run( "Grace" ).value() ).toBe( "Hello, Grace!" );
+					expect( managed.runSync( greeting ) ).toBe( "Hello, Ada!" );
+					expect( managed.runSync( action.program( "Grace" ) ) ).toBe( "Hello, Grace!" );
 					expect( managed.runSync( Effect::service( ServiceTag::of( "example/GreetingService" ) ) ) ).toBe( container.getInstance( "GreetingService" ) );
 					for ( var valueName in [ "Effect", "Cause", "Exit", "Result", "Context", "Layer", "Schedule" ] ) {
 						expect( container.getBinder().mappingExists( valueName ) ).toBeFalse();
@@ -43,7 +45,8 @@ class extends="testbox.system.BaseSpec" {
 					container.getBinder().map( "GreetingService" ).toValue( { greet: ( name ) => {
 						throw( type: "bxeffect.testing.GreetingException", message: "broken service" );
 					} } );
-					var outcome = container.getInstance( "GreetingAction" ).run( "Ada" );
+					var greeting = container.getInstance( "GreetingAction" ).program( "Ada" );
+					var outcome = container.getInstance( "BXEffectRuntime" ).runSyncExit( greeting );
 					expect( outcome.cause().kind() ).toBe( "Die" );
 				} finally {
 					container.shutdown();

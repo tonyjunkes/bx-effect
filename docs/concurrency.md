@@ -1,182 +1,160 @@
 # BoxFutures and Fibers
 
-BX Effect runs on BoxLang BoxFutures and named executors. `fromBoxFuture` takes
-a factory so construction stays lazy:
+Use `Effect::runFuture( program )` when a caller expects a native BoxFuture.
+It returns without waiting and completes exceptionally on failure.
+`runFutureExit` resolves with an Exit instead. To call a native async API
+inside a program, defer creating the future until execution.
 
 ```boxlang
-request = Effect::fromBoxFuture(
-	() => futureNew( () => httpClient.get( url ) )
+request = Effect::tryBoxFuture(
+	try: () => http( url ).get().timeout( 10 ).sendAsync(),
+	catch: error => { _tag: "TransportError", message: error.message }
 );
 ```
 
-Ordinary future rejection is a defect. Use `Effect::tryBoxFuture(try: factory,
-catch: mapper)` when an asynchronous operation's errors belong in the expected
-failure channel, so `catchTag` and `retry` can handle them. Both constructors
-preserve native cancellation as interruption; see the [error model](error-model.md).
+Each retry creates a new future. Use `fromBoxFuture(factory)` when rejection
+should be a defect. Both constructors preserve cancellation as interruption.
+See the [HTTP recipe](native-integrations.md#http) for status handling.
 
-`runFuture` yields a native BoxFuture of the success value; `runFutureExit`
-yields a BoxFuture of `Exit`. `runFork`, `program.fork()`, `forkIn`, or
-`forkDetach` creates a `Fiber`. Fiber methods are plain calls, not Effects:
-`await()` blocks and returns the `Exit`, `join()` blocks and returns the value or
-throws `bxeffect.EffectFailureException`, `poll()` returns a native `Attempt` of
-the `Exit` without waiting, `interrupt()` requests cancellation without waiting
-for it, and `isDone()` and `id()` inspect the Fiber. After `interrupt()`,
-`await()` can return the interruption before the Fiber's finalizers finish; call
-`awaitTermination()` when the next step depends on that cleanup.
+## Work with a Fiber
 
-The default executor comes from the module's `defaultExecutor` setting, which
-defaults to BoxLang's `io-tasks`. Override that setting in your BoxLang
-configuration, or construct a runtime with a different existing executor:
+`program.fork()` describes starting a child in the current Scope. Compose its
+handle with other steps. This report starts the orders query, loads a profile
+and then waits for the orders. A failed join preserves the child's Cause.
 
 ```boxlang
+report = loadOrders( customerId ).fork().flatMap( worker =>
+	loadProfile( customerId ).flatMap( profile =>
+		worker.join().map( orders => { profile: profile, orders: orders } )
+	)
+);
+```
+
+| Inside a program | At a blocking boundary |
+| --- | --- |
+| `worker.join()` propagates the child's value or full Cause. | `joinSync()` returns the value or throws `bxeffect.EffectFailureException`. |
+| `worker.await()` succeeds with the terminal Exit for inspection. | `awaitSync()` returns the terminal Exit. |
+| `worker.interrupt()` requests interruption and yields the terminal Exit after cleanup. | `interruptSync()` requests interruption and blocks through cleanup for the Exit. |
+
+The first column returns **lazy Effects**. A standalone `worker.interrupt()`
+starts nothing. All six operations wait through finalization. Cancelling a
+waiter leaves the child and other waiters alone. If `interrupt()` already
+sent a request, the child's cleanup continues.
+
+At a boundary, `Effect::runFork( program )` starts a Fiber immediately.
+`id()` and `isDone()` inspect it. `poll()` returns a native Attempt of an Exit.
+`requestInterrupt()` signals cancellation without waiting. During cleanup
+`isDone()` may already be true and `poll()` may report interruption. Once
+the Fiber terminates, `poll()` returns its actual Exit, including any cleanup
+failures. A late request cannot change a completed success. Use `awaitSync()`
+for that final outcome or `awaitTermination()` to wait and keep the handle.
+
+## Async execution model
+
+BoxLang owns the executors. The module's `defaultExecutor` setting defaults to
+`io-tasks`, the virtual-thread executor. A bounded pool can starve if all its
+workers wait for children submitted to the same pool. For independent CPU work
+you can select a configured executor.
+
+```boxlang
+import models.effect.EffectRuntime@bxeffect;
+
 runtime = new EffectRuntime( { executor: "cpu-tasks" } );
 future = runtime.runFuture( cpuBoundProgram );
 ```
 
-## Async execution model
+Interruption reaches the outer task and the active nested BoxFuture. The
+runtime checks for cancellation between instructions. Blocking native code
+may keep running. Set native deadlines and allow time for finalizers.
 
-`io-tasks` is BoxLang's built-in virtual-thread executor for I/O-bound work. The
-runtime interprets each program on it and waits for nested BoxFutures by
-blocking that virtual thread. `runFuture` and `runFutureExit` therefore return
-immediately, and `runSync` is the explicit caller-blocking boundary.
-
-Use `io-tasks` for programs that wait for child work. A bounded executor can
-starve if all its workers wait for children submitted to the same pool. An
-explicitly selected CPU executor suits work that does not wait on that pool; it
-is not a substitute for the default executor for structured I/O workflows.
-
-`runFuture` completes its BoxFuture exceptionally when the Effect fails, as
-`runSync` throws; choose `runFutureExit` when the future should resolve to an
-`Exit` for both outcomes (see the [error model](error-model.md)).
-
-Concurrent branches of `all`, `forEach`, and the races, and Fibers started with
-`fork`, inherit the caller's Context and are owned by its Scope; `forkIn`
-targets an enclosing Scope instead (see
-[resources](resources.md#forking-into-an-outer-scope)). `forkDetach` starts a
-Fiber that no Scope of the run owns. It inherits the Context but starts with its
-own Scope and Layer memo. Under a plain `EffectRuntime`, the application must
-keep the Fiber and interrupt it. Under a ManagedRuntime, `close` interrupts and
-awaits it before releasing managed services; see
-[application-lived background work](managed-runtime.md#application-lived-background-work).
-
-Cancellation is best effort because BoxFuture executors cannot forcibly stop
-arbitrary user code. Interrupting a Fiber cancels its runtime task and the
-native BoxFuture it is currently awaiting, and the runtime checks for
-interruption between instructions, so no later step starts. A cancelled async,
-sleep, Semaphore, Queue, PubSub, or collection wait surfaces as the Fiber's
-interruption, never as a defect. A closing Scope interrupts its children and
-waits for each to finish its finalizers before releasing shared resources, so
-user code that ignores interruption delays that boundary until it returns.
+A Scope stops and awaits its ordinary children before releasing resources.
+Use [forkIn](resources.md#forking-into-an-outer-scope) to target an enclosing
+Scope and [ManagedRuntime.runFork](managed-runtime.md#application-lived-background-work)
+for an application worker. Resolve services from the worker's owner.
 
 ### Collections
 
-`Effect::all` and `Effect::forEach` run sequentially unless you pass a
-concurrency policy:
+For a known set of independent requests, `all` accepts an array or a named
+struct of Effects. It preserves shape, keys and the order observed when you
+build the program. Completion order never rearranges successful results.
 
 ```boxlang
-Effect::all( programs, { concurrency: 4, mode: "failFast" } );
+dashboard = Effect::all( {
+	profile: loadProfile( customerId ),
+	orders: loadOrders( customerId )
+}, { concurrency: 2 } );
+
+summary = dashboard.map( data => data.profile.name & ": " & data.orders.len() );
 ```
 
-`concurrency` is a positive integer (the default is 1) or `"unbounded"`. Success
-values and accumulated Causes follow input order regardless of concurrency.
-
-At concurrency 1, each branch runs to completion in the current interpreter
-before the next starts, with no child Fibers; synchronous callbacks run on the
-interpreting thread. A failure skips the remaining branches, and interruption
-stops before the next branch starts. Above 1, branches run as child Fibers. The
-default `"failFast"` mode then requests interruption of unfinished branches
-after the first failure, waits for them to terminate, and skips branches not yet
-started.
-
-Concurrency is an explicit choice per call. A handler that loads or notifies N
-related items through `all` would otherwise open N JDBC connections or HTTP
-calls at once, which can exhaust a datasource pool or trip a provider's rate
-limit:
+Use `forEach` when each input needs the same operation. Its mapper receives
+the value and a one-based index when the program runs. The
+[README import](../README.md) keeps malformed rows in their original positions.
 
 ```boxlang
-// One item at a time: the default.
-Effect::all( orders.map( ( order ) => notifyCustomer( order ) ) );
-
-// At most four notifications in flight.
-Effect::all( orders.map( ( order ) => notifyCustomer( order ) ), { concurrency: 4 } );
-
-// Every notification at once, only when the provider can take it.
-Effect::all( orders.map( ( order ) => notifyCustomer( order ) ), { concurrency: "unbounded" } );
+deliveries = Effect::forEach(
+	orders,
+	( order, index ) => notifyCustomer( order ),
+	{ concurrency: 4, mode: "result" }
+);
 ```
 
-This matches BoxLang's own `each`, which is sequential unless `parallel` is set.
-The native alternative for unbounded fan-out is `asyncAll`, which runs its
-futures on the virtual-thread executor; use `all` with `concurrency` when the
-work needs Context, cancellation, cleanup and an ordered result with accumulated
-Causes.
+Both calls default to `concurrency: 1`. Items run sequentially without child
+Fibers. Choose a larger positive integer to cap active branches, or
+`"unbounded"` when every item can run at once. Size the limit for the native
+connection pool or service quota. Choose the failure policy independently.
 
-Use `mode: "accumulate"` when every branch must be attempted, at any
-concurrency. It keeps starting work after failures, waits for all started
-branches, and fails with a parallel `Cause` of every failure in input order. One
-branch failing does not interrupt its siblings.
+| Mode | Behavior |
+| --- | --- |
+| `"failFast"` (default) | Stop starting work at the first failure. Interrupt and await unfinished siblings. |
+| `"accumulate"` | Keep running the remaining items. Combine failures into one Cause in input order. |
+| `"result"` | Return one Result per item for successes and purely expected failures. |
 
-`forEach` maps a BoxLang array to Effects with the same policy. The mapper
-receives `( value, index )` and runs lazily:
-
-```boxlang
-Effect::forEach( users, ( user, index ) => saveUser( user ), {
-	concurrency : 4
-} );
-```
-
-Pass `{ discard: true }` when the work matters but collected values do not; no
-result array is built. The input array is finite and eager; use
-[Stream](streams.md) for pull-based input.
+For a purely expected failure with multiple leaves, the item Result holds
+its first failure. Result mode is stricter than [typed recovery](error-model.md#typed-recovery).
+If a Cause contains even one interruption, defect or retained cleanup failure,
+the complete Cause stays at collection level, including any expected errors.
+Use `{ discard: true }` with `forEach` when only the work matters. For a
+large or live input use a [Stream](streams.md).
 
 ### Racing and fallbacks
 
-Each constructor rejects an empty array when the value is built, with its own
-exception type: `bxeffect.EmptyRaceException`, `bxeffect.EmptyRaceAllException`,
-`bxeffect.EmptyRaceFirstException`, and `bxeffect.EmptyFirstSuccessException`.
+| Goal | Two contenders | Nonempty array |
+| --- | --- | --- |
+| First success | `race(a, b)` | `raceAll(programs)` |
+| First completion, including a failure | `raceFirst(a, b)` | `raceAllFirst(programs)` |
+| Sequential fallback after an expected failure | `a.orElse(b)` | `firstSuccessOf(programs)` |
 
-| Constructor | Runs | Resolves with | When nothing succeeds |
-| --- | --- | --- | --- |
-| `race` / `raceAll` | Concurrently, as child Fibers | The first success | A parallel Cause of every failure in input order |
-| `raceFirst` | Concurrently, as child Fibers | The first completion, success or failure | The first completion's Cause |
-| `firstSuccessOf` | Sequentially, in the current interpreter | The first success | The last alternative's Cause |
-
-`race` and `raceAll` are the same operation. A contender that fails or dies
-before another succeeds does not win; once one succeeds, the others are
-interrupted and awaited, including their finalizers. Hedge a read across a
-primary and a replica datasource so that a replica that fails fast does not
-decide the request:
+A read can try a primary and replica concurrently. A fast failure from one
+still gives the other a chance. If neither succeeds, the parallel Cause
+contains failures in input order.
 
 ```boxlang
-rows = Effect::race( [
+rows = Effect::race(
 	queryOrders( "primary", customerId ),
 	queryOrders( "replica", customerId )
-] );
+);
 ```
 
-With `raceFirst`, the first branch to complete wins, whether it succeeds or
-fails. Race a unit of work against a client-disconnect signal so the disconnect
-stops the work and runs its finalizers:
+Use first completion when a disconnect signal should stop a report even
+though the signal produces an expected failure.
 
 ```boxlang
 disconnected = Deferred::make();
-response = Effect::raceFirst( [
+response = Effect::raceFirst(
 	buildReport( reportId ),
-	disconnected.await().flatMap( () => Effect::fail( { _tag: "ClientDisconnected" } ) )
-] );
+	disconnected.await().andThen( Effect::fail( { _tag: "ClientDisconnected" } ) )
+);
 ```
 
-`timeout` and `timeoutOption` are first-completion races of the program against
-a Clock delay; see [timeouts](schedules.md#timeouts).
+Concurrent races interrupt and await losing Fibers. Ordinary loser errors
+do not replace a success, but a failed release can turn a winning success
+into failure. See [cleanup marks](error-model.md#inspecting-a-cause).
 
-`firstSuccessOf` is a sequence of fallbacks, not a race. It runs each
-alternative to completion in the current Fiber, with no child Fibers, and stops
-at the first success without running later alternatives. Each step is an
-`orElse` and follows the typed recovery rule (see
-[error model](error-model.md#typed-recovery)): only a Cause that typed recovery
-would handle moves on to the next alternative. A defect, an interruption, or a
-retained cleanup failure stops the sequence and propagates unchanged. A
-read-through lookup tries the primary datasource, then BoxCache, then a paid
-HTTP source, and the later sources never run once an earlier one succeeds:
+`firstSuccessOf` runs alternatives one at a time under the
+[typed recovery rule](error-model.md#typed-recovery). It stops on success,
+a defect, interruption alone or a retained cleanup failure. If it exhausts
+the alternatives, it propagates the last Cause.
 
 ```boxlang
 product = Effect::firstSuccessOf( [
@@ -185,20 +163,6 @@ product = Effect::firstSuccessOf( [
 	fetchProductFromVendor( productId )
 ] );
 ```
-
-The native alternative for a first-completion race is `asyncAny`, which returns
-the first future to complete but does not interrupt or await the losers or run
-their finalizers. BoxFuture has no sequential fallback combinator; an `orElse`
-chain gives the same binary fallback that `firstSuccessOf` folds over an array.
-
-Every race and fail-fast `all` waits for interrupted losers to finish their
-finalizers before returning. A loser whose cleanup fails has that failure
-retained after the primary outcome, marked as cleanup (see
-[inspecting a Cause](error-model.md#inspecting-a-cause) and
-[resources](resources.md)), so a successful winner can still produce a failure.
-Ordinary loser errors and interruption alone never replace a successful winner.
-A `firstSuccessOf` alternative whose release fails stops the sequence with that
-cleanup failure.
 
 ## Deferred
 
@@ -214,7 +178,7 @@ signal = Deferred::make();
 waiter = Effect::runFork( signal.await() );
 
 Effect::runSync( signal.succeed( "ready" ) );
-value = waiter.join();
+value = waiter.joinSync();
 ```
 
 `succeed`, `fail`, `die`, and `interrupt( fiberId )` complete the signal with
@@ -228,16 +192,13 @@ waiters; the signal can still be completed.
 
 ## cached
 
-`program.cached()` is an in-run memo. It succeeds with an Effect that runs
-`program` at most once per run and replays the resulting `Exit` to every caller
-in that run: the same value, the same expected failure, the same defect, and a
-failure retained from cleanup keeps its cleanup mark. Each execution of
-`cached()` creates a new memo, and a separate run that uses it, even one running
-at the same time, executes the source afresh. There is no expiry, key, eviction
-or cross-run storage: caching across requests belongs to BoxCache `getOrSet`;
-see [the BoxCache recipe](native-integrations.md#boxcache).
+`program.cached()` returns an Effect that creates a shared computation.
+Use that computation several times in one run to replay the complete Exit,
+including expected errors, defects and cleanup marks. Executing `cached()`
+again creates a separate computation. Another run starts its own execution.
+For keys, expiry or sharing across runs use [BoxCache](native-integrations.md#boxcache).
 
-Several sub-programs and concurrent branches of one request often need the same
+Concurrent branches of one request often need the same
 tenant-configuration lookup. Wrapping it in `cached()` runs the JDBC query once
 for that request, and every branch sees the same value or the same failure:
 
@@ -260,15 +221,20 @@ request = loadTenant.cached().flatMap( tenant =>
 );
 ```
 
-Concurrent first callers share one in-flight execution. It belongs to the Scope
-current when `cached()` ran (in another run, to that run's root Scope), not to
-the caller that happened to start it, so interrupting any one caller, including
-the first, never cancels it for the others. If the owning Scope closes while the
-execution is in flight, that interruption is not memoized: callers still
-waiting, and later callers, start a new execution owned by the run's root Scope,
-or run the source unshared once the run itself is closing. The execution uses
-the Context of the caller that starts it; later callers replay the result
-whatever Context they provide.
+Concurrent first callers share one in-flight execution. Cancelling one caller
+leaves it running for the others. A defect is replayed like any other Exit.
+If its owning Scope interrupts it, that attempt can be retried. Ownership
+starts with the Scope where `cached()` ran and falls back to the root Scope
+in another run or after that Scope stops admitting work. Within the same
+Scope the first caller's Context is visible. When the caller is inside a
+shorter lifetime, the shared execution uses the owner's bindings. A missing
+dependency there is a defect. Avoid capturing shorter-lived handles.
+
+Every reader gets the complete Exit, including any cleanup failures. If all
+readers leave before receiving it, the owning Scope reports the unobserved
+cleanup once when it closes. A reader in an enclosing Scope may still be
+waiting at that point. If it also leaves without receiving the Exit, the
+run reports the cleanup when it ends.
 
 ## Semaphore
 
@@ -356,12 +322,7 @@ currentToken = token.modifyEffect( ( cached ) => {
 Concurrent callers of `currentToken` wait for the permit, and only the first one
 performs the refresh. A caller interrupted while waiting never runs its update.
 
-Native alternatives exist. Raw JDK atomics through interop and the `lock`
-component work, but they block, sit outside Effect composition, are not
-interruptible while waiting, and make a program non-lazy. BoxCache suits shared
-values with expiry or eviction. State that lives for the whole application
-belongs in the `application` scope or in a ManagedRuntime Layer; a Ref is for
-state shared by Fibers within one program or service.
+Use BoxCache for keyed values with expiry or eviction.
 
 ## FiberSet
 
@@ -392,19 +353,19 @@ Effect::runSync( deliveries.run( sendWebhook( delivery ) ) );
 
 // On shutdown, drain in-flight deliveries (or pass false to cancel them).
 Effect::runSync( stopping.succeed( true ) );
-dispatcher.await();
+dispatcher.joinSync();
 ```
 
 `FiberSet::make()` is an Effect that creates a set owned by the current Scope:
-the innermost `Effect::scoped` region or the run's root. Members are ordinary
+a local region, a Layer provision or the root of a run. Members are ordinary
 children of that Scope, admitted the same way as
 [`forkIn`](resources.md#forking-into-an-outer-scope).
 
-- `run( effect )` forks a member with the Context at the call site and returns
-  its Fiber. The member removes itself from the set when it terminates, and its
-  Fiber completes only after that, so `size()` never still counts a member
-  whose `await()` has returned. Interrupting the Fiber that calls `run` never
-  leaves an untracked member.
+- `run( effect )` forks a member under the set's owner and returns its
+  Fiber. A member uses the bindings of the set's owner, so provide any service
+  it needs where the set is made.
+  Each member leaves the set before its Fiber reports completion. Interrupting
+  the caller of `run` never leaves an untracked member.
 - `join()` is fail-fast. As soon as any member ends with an expected failure or
   a defect, it fails with that member's complete Cause, without waiting for or
   interrupting the other members; with no failure it succeeds once the set is

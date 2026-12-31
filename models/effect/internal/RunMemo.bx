@@ -1,6 +1,12 @@
+import bxModules.bxEffect.models.effect.Cause;
 import bxModules.bxEffect.models.effect.Effect;
+import bxModules.bxEffect.models.effect.Exit;
+import bxModules.bxEffect.models.effect.Scope;
 import bxModules.bxEffect.models.effect.context.Context;
+import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Runtime-private state behind one `cached()` execution: one memo entry per run.
@@ -15,6 +21,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * unshared once the run itself stops admitting work.
  */
 class {
+
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+		static.Exit = Exit;
+	}
 
 	variables.source = null;
 	variables.ownerScope = null;
@@ -37,35 +49,46 @@ class {
 	 * Describes reading this run's memoized outcome, electing its shared execution on first use.
 	 */
 	Effect function memoized() {
-		return Effect::scope().flatMap( ( callerScope ) => awaitRun( callerScope.runRoot() ) );
+		return static.Effect::scope().flatMap( callerScope => awaitRun( callerScope ) );
 	}
 
 	/**
 	 * Describes joining, or electing, the shared execution of one run.
 	 *
-	 * @runRoot Root Scope identifying the caller's run.
+	 * @callerScope Reader's lifetime and root target for fallback.
 	 */
-	private Effect function awaitRun( required any runRoot ) {
-		var callerRun = arguments.runRoot;
-		return Effect::suspend( () => {
-			var entry = entryFor( callerRun );
+	private Effect function awaitRun( required Scope callerScope ) {
+		var reader = arguments.callerScope;
+		var root = reader.runRoot();
+		var callerRun = root.scope;
+		return static.Effect::suspend( () => {
+			var entry = entryFor( root );
 			if ( isNull( entry ) ) {
 				// The run no longer admits work, so nothing could own a shared execution.
 				return variables.source;
 			}
-			var election = entry.claimed.get() ? Effect::succeed( null ) : elect( callerRun, entry );
-			return election.flatMap( () => entry.claimed.get()
-				? Effect::fromBoxFuture( () => entry.outcome.then( ( published ) => published ) )
-					.flatMap( ( published ) => published.memoized ? Effect::fromExit( published.exit ) : awaitRun( callerRun ) )
+			var election = entry.claimed.get() ? static.Effect::succeed( null ) : elect( callerRun, entry );
+			var read = election.flatMap( () => entry.claimed.get()
+				? static.Effect::fromBoxFuture( () => entry.outcome.then( ( published ) => published ) )
+					.flatMap( published => published.memoized ? published.replay : awaitRun( reader ) )
 				// The owner rejected the fork before anyone claimed: retry with a fresh owner.
-				: Effect::sync( () => forget( callerRun, entry ) ).flatMap( () => awaitRun( callerRun ) )
+				: static.Effect::sync( () => forget( callerRun, entry ) ).flatMap( () => awaitRun( reader ) )
+			);
+			// A reader outside a local owner can resume after that owner closes.
+			if ( entry.ownerState === callerRun || entry.ownerState === reader.internalTarget().scope ) { return read; }
+			// Once published without outstanding cleanup, replay needs no reader tracking.
+			if ( entry.outcome.isDone() && ( isNull( entry.pending ) || isNull( entry.pending.get() ) ) ) { return read; }
+			return static.Effect::acquireUseRelease(
+				static.Effect::sync( () => entry.outsideReaders.incrementAndGet() ),
+				() => read,
+				() => static.Effect::sync( () => entry.outsideReaders.decrementAndGet() )
 			);
 		} );
 	}
 
 	/**
 	 * Describes forking the shared execution, claiming it atomically with admission into its owner.
-	 * A caller that loses the claim starts only an empty child; a rejected fork claims nothing.
+	 * A caller that loses the claim starts only an empty child; a closed Scope rejects admission before the claim.
 	 *
 	 * @runRoot Root Scope identifying the run.
 	 */
@@ -73,25 +96,52 @@ class {
 		var memoRun = arguments.runRoot;
 		var memoEntry = arguments.entry;
 		var won = new AtomicBoolean( false );
-		var sharedRun = Effect::suspend( () => won.get()
-			? variables.source.exit().flatMap( ( outcome ) => Effect::sync( () => {
-				publish( memoRun, memoEntry, outcome, !interruptedByOwner( memoEntry, outcome ) );
-			} ) )
-			: Effect::succeed( null )
+		var sharedRun = static.Effect::suspend( () => won.get()
+			? variables.source.foldCause(
+				failureCause => {
+					// A retained failure must reach child termination so the owner
+					// can claim the cleanup if every reader has left.
+					if ( failureCause.hasCleanup() || !memoEntry.owner.isAdmitting() ) {
+						return static.Effect::failCause( failureCause );
+					}
+					publish( memoRun, memoEntry, static.Exit::failure( failureCause ) );
+					return static.Effect::succeed( null );
+				},
+				value => static.Effect::sync( () => publish( memoRun, memoEntry, static.Exit::success( value ) ) )
+			)
+			: static.Effect::succeed( null )
 		);
-		return Effect::forkInScopeInstruction( sharedRun, memoEntry.owner, true, ( startChild ) => {
+		return static.Effect::forkInScopeInstruction( sharedRun, memoEntry.owner, true, ( startChild ) => {
 			if ( !memoEntry.claimed.compareAndSet( false, true ) ) {
 				return startChild();
 			}
 			won.set( true );
-			var runFiber = startChild();
-			// Interruption before or during the run still releases current callers, without memoizing.
-			runFiber.terminationFuture().then( ( terminalExit ) => {
-				publish( memoRun, memoEntry, terminalExit, false );
-				return null;
+			try {
+				var runFiber = startChild();
+			} catch ( any error ) {
+				// The claim is visible, but no child exists to publish its termination.
+				publishTermination( memoRun, memoEntry, static.Exit::failure( Cause::die( error ) ) );
+				rethrow;
+			}
+			// A child may terminate before publishing, even after running user code.
+			// Replay unexpected defects too. Only owner interruption permits a retry.
+			var published = runFiber.terminationFuture().then( ( terminalExit ) => {
+				publishTermination( memoRun, memoEntry, terminalExit, runFiber );
+				return terminalExit;
 			} );
-			return runFiber;
+			return runFiber.withTerminationFuture( published );
 		} );
+	}
+
+	/** Publishes a failed submission or terminal Exit, keeping fatal throws exceptional. */
+	private void function publishTermination( required any runRoot, required struct entry, required any outcome, any worker = null ) {
+		if ( arguments.entry.outcome.isDone() ) { return; }
+		if ( arguments.outcome.isFailure() && arguments.outcome.cause().kind() == "Die"
+			&& ThrowablePolicy::isFatal( arguments.outcome.cause().defect() ) ) {
+			arguments.entry.outcome.completeExceptionally( arguments.outcome.cause().defect() );
+		} else {
+			publish( arguments.runRoot, arguments.entry, arguments.outcome, arguments.worker );
+		}
 	}
 
 	/**
@@ -113,42 +163,69 @@ class {
 	 * Completes an entry once; an unmemoized outcome also removes the entry so later callers execute again.
 	 *
 	 * @runRoot Root Scope identifying the run.
-	 * @memoized Whether the Exit is the source's outcome, replayed to every later caller in the run.
+	 * @outcome Exit of the source or the shared child's terminal fallback.
+	 * @worker Terminated shared Fiber, when publication follows termination.
 	 */
-	private void function publish( required any runRoot, required struct entry, required any outcome, required boolean memoized ) {
-		if ( arguments.entry.outcome.complete( { exit: arguments.outcome, memoized: arguments.memoized } ) && !arguments.memoized ) {
+	private void function publish( required any runRoot, required struct entry, required any outcome, any worker = null ) {
+		var memoized = !interruptedByOwner( arguments.entry, arguments.outcome );
+		var replay = static.Effect::fromExit( arguments.outcome );
+		// The owner waits for publication before claiming child cleanup. Leave
+		// interrupted attempts on the child. Only replayable failures transfer.
+		if ( memoized && !isNull( arguments.worker ) && arguments.worker.hasCleanupFailure() ) {
+			replay = retainUntilRead( arguments.runRoot, arguments.entry, arguments.worker.takeCleanupFailure(), arguments.outcome );
+		}
+		if ( arguments.entry.outcome.complete( { replay: replay, memoized: memoized } ) && !memoized ) {
 			forget( arguments.runRoot, arguments.entry );
 		}
+	}
+
+	/** Keeps the cleanup claim separate from the complete failure replayed to every reader. */
+	private Effect function retainUntilRead( required any runRoot, required struct entry, required Cause cleanup, required any outcome ) {
+		var memoEntry = arguments.entry;
+		var failure = arguments.outcome;
+		memoEntry.pending = new AtomicReference( arguments.cleanup );
+		if ( memoEntry.ownerState !== arguments.runRoot ) {
+			memoEntry.ownerState.addFinalizer( () => memoEntry.outsideReaders.get() == 0
+				? unobservedCleanup( memoEntry ) : static.Effect::succeed( null ), Context::empty() );
+		}
+		// The first reader takes the claim onto its own Fiber, so a losing or unjoined
+		// child still reports it. Adoption and the failure form a single step, leaving
+		// no gap for pending interruption to erase a claimed failure.
+		return static.Effect::adoptFiberExitInstruction(
+			{ takeCleanupFailure: () => memoEntry.pending.getAndSet( null ) }, failure
+		);
 	}
 
 	/**
 	 * Returns the run's entry, creating one owned by an admitting Scope; null when the run admits no work.
 	 * The run's root Scope removes the entry when it closes.
 	 *
-	 * @runRoot Root Scope identifying the run.
+	 * @runRoot Root target of the calling branch.
 	 */
-	private any function entryFor( required any runRoot ) {
-		var memoRun = arguments.runRoot;
+	private any function entryFor( required struct runRoot ) {
+		var memoRun = arguments.runRoot.scope;
 		variables.lock.lock();
 		try {
 			var entry = variables.runs.get( memoRun );
 			if ( !isNull( entry ) ) {
 				return entry;
 			}
-			var owner = memoRun === variables.ownerScope.runRoot() && variables.ownerScope.isAdmitting()
+			var owner = memoRun === variables.ownerScope.runRoot().scope && variables.ownerScope.isAdmitting()
 				? variables.ownerScope
-				: memoRun;
+				: new Scope( memoRun, arguments.runRoot.context, arguments.runRoot.layerMemo );
 			if ( !owner.isAdmitting() ) {
 				return null;
 			}
 			try {
-				memoRun.addFinalizer( () => Effect::sync( () => forgetRun( memoRun ) ), Context::empty() );
+				memoRun.addFinalizer( () => forgetRun( memoRun ), Context::empty() );
 			} catch ( bxeffect.ScopeClosedException closed ) {
 				return null;
 			}
 			entry = {
 				id : createUUID(),
 				owner : owner,
+				ownerState : owner.internalTarget().scope,
+				outsideReaders : new AtomicInteger(),
 				claimed : new AtomicBoolean( false ),
 				outcome : futureNew()
 			};
@@ -181,13 +258,22 @@ class {
 	 *
 	 * @runRoot Root Scope of the closing run.
 	 */
-	private void function forgetRun( required any runRoot ) {
+	private Effect function forgetRun( required any runRoot ) {
 		variables.lock.lock();
 		try {
-			variables.runs.remove( arguments.runRoot );
+			var entry = variables.runs.remove( arguments.runRoot );
 		} finally {
 			variables.lock.unlock();
 		}
+		// If an outer reader was still waiting at local close but then left,
+		// the run is the last owner of any unobserved cleanup.
+		return isNull( entry ) ? static.Effect::succeed( null ) : unobservedCleanup( entry );
+	}
+
+	/** Claims only the failed cleanup, never the source's primary failure. */
+	private Effect function unobservedCleanup( required struct entry ) {
+		var retained = isNull( arguments.entry.pending ) ? null : arguments.entry.pending.getAndSet( null );
+		return isNull( retained ) ? static.Effect::succeed( null ) : static.Effect::failCause( retained );
 	}
 
 }

@@ -21,7 +21,7 @@ Streams use native arrays as pull batches and native `Attempt` for
 end-of-stream. An empty Attempt means normal completion; expected errors,
 defects, and interruption remain in the Effect Cause.
 
-Demand propagates through operators and resource/Context/recovery wrappers.
+Sequential operators request only the values they need.
 `fromArray(users).mapEffect(fetchProfile).take(1)` maps only the first value;
 `filter` examines only enough inputs to find the next match. `takeWhile` must
 inspect its first rejected value, then stops. `grouped(10).take(1)` requests
@@ -53,6 +53,28 @@ Completion, early `take`, consumer failure, and Fiber interruption, including
 interruption while the cursor is still opening, release exactly once, before
 following work or outer recovery runs. A release failure remains in the
 consumer's Cause.
+
+## Provide services for one consumption
+
+Put `provide` after the operators that need the service. Each consumption
+keeps one Layer lifetime from open through every pull and source cleanup,
+including an early stop. Two consumers get separate local builds. A service
+inherited from an enclosing owner stays with that owner.
+
+```boxlang
+enriched = Stream::fromArray( ids )
+	.mapEffect( id => Effect::service( Catalog ).flatMap( client =>
+		Effect::sync( () => client.find( id ) )
+	) )
+	.provide( catalogLive );
+
+report = enriched.runForEach( item => writeItem( item ) );
+```
+
+Here `writeItem` runs outside the supplied Stream's bindings. If the consumer
+also needs the client, put the Layer around the entire consumer Effect,
+for example `rows.runForEach( writeItem ).provide( catalogLive )`. A supplied
+Context changes visibility only.
 
 ## Transforming and consuming
 
@@ -108,8 +130,10 @@ outcomes = Stream::fromArray( userIds ).mapEffect(
 
 Each element is a `Result`: `isSuccess()` carries the profile and `isFailure()`
 carries that row's expected error. `result()` follows the
-[typed recovery rule](error-model.md#typed-recovery), so a row that defects, is
-interrupted, or holds a retained cleanup failure still stops the batch.
+[typed recovery rule](error-model.md#typed-recovery). A defect, interruption
+alone or retained cleanup failure still stops the batch. For the stricter
+handling of mixed Causes in finite collections, see
+[result mode](concurrency.md#collections).
 
 Early termination and cancellation await mapper cleanup before source release.
 Resources acquired during upstream pulls also remain available until admitted
@@ -199,6 +223,32 @@ Stream propagates, and opens the replacement only after the failed source has
 closed; if that release fails, the original Cause propagates with the cleanup
 failure instead. `provide` keeps services visible during source acquisition,
 every pull, and release.
+
+## Batch by size or time
+
+A Queue may stay open all day. With `grouped(100)` a single record can wait
+for 99 more. Use `groupedWithin` to deliver a partial batch while the
+producer is quiet.
+
+```boxlang
+writes = Stream::fromQueue( inbox )
+	.groupedWithin( 100, 5, "seconds" )
+	.runForEach( batch => saveBatch( batch ) );
+```
+
+The first item starts the timer. The batch becomes ready when it reaches
+100 items or five seconds pass, whichever comes first. Idle time before the
+first item produces no batches. A slow consumer can delay delivery. If an
+outstanding pull supplies the next batch's first item during that delay,
+its wait counts toward the new deadline. An expired batch is delivered on
+the next request before pulling another item. A pull that completes alongside
+the timer contributes its item exactly once.
+
+Normal completion flushes a nonempty partial batch. Source failure propagates
+without delivering pending items as a successful batch. Pending pulls stay
+bounded, and closing stops and awaits outstanding work and timers before
+releasing the source. For JDBC, keep each batch's
+[transaction](native-integrations.md#jdbc-and-transactions) synchronous.
 
 ## Queue and PubSub bridges
 

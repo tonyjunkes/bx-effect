@@ -27,13 +27,13 @@ class extends="testbox.system.BaseSpec" {
 					.ensuring( Effect::sync( () => releases.incrementAndGet() ) ) );
 				try {
 					expect( entered.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					expect( AsyncTestSupport::awaitTermination( fiber ).cause().kind() ).toBe( "Interrupt" );
 					expect( nativeRequest.get().isCancelled() ).toBeTrue();
 					expect( releases.get() ).toBe( 1 );
 				} finally {
 					release.countDown();
-					fiber.interrupt();
+					fiber.requestInterrupt();
 					fiber.awaitTermination();
 					cache().clear( "bxeffect/http-delayed/" & key );
 				}

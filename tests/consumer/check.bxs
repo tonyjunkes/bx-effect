@@ -1,0 +1,68 @@
+import java.io.File;
+import java.lang.System;
+import java.nio.file.Files;
+
+// A clean install exercises CommandBox exclusions and module discovery outside the checkout.
+checkout = new File( getDirectoryFromPath( getCurrentTemplatePath() ) & "../.." ).getCanonicalPath();
+if ( directoryExists( checkout & "/.boxlang/modules/bxeffect" ) ) {
+	throw( type: "bxeffect.testing.ConsumerException", message: "Check the production install in a clean checkout before test:prepare creates the module link" );
+}
+consumer = Files::createTempDirectory( "bx effect consumer " ).toString();
+println( "Checking installation in #consumer#" );
+
+/** Run a bounded command in the consumer and surface its diagnostics on failure. */
+function runCommand( required string executable, required array parameters ) {
+	var result = systemExecute(
+		name: executable, arguments: parameters, directory: consumer, timeout: 120, terminateOnTimeout: true
+	);
+	if ( result.timeout || result.exitCode != 0 ) {
+		throw( type: "bxeffect.testing.ConsumerException", message: "#executable# failed. #result.error# #result.output#" );
+	}
+	return result.output;
+}
+
+runCommand( "box", [ "install", "ID=" & checkout, "directory=boxlang_modules", "production=true", "save=false" ] );
+installed = consumer & "/boxlang_modules/bx-effect";
+expected = [ "box.json", "ModuleConfig.bx", "LICENSE", "README.md", "SKILL.md", "CHANGELOG.md" ];
+for ( path in directoryList( checkout & "/models", true, "path", "*.bx", "", "file" ) ) {
+	expected.append( replace( path.mid( checkout.len() + 2 ), "\", "/", "all" ) );
+}
+for ( guide in directoryList( checkout & "/docs", false, "name", "*.md", "", "file" ) ) {
+	expected.append( "docs/" & guide );
+}
+for ( path in directoryList( installed, true, "path", "*", "", "file" ) ) {
+	relative = replace( path.mid( installed.len() + 2 ), "\", "/", "all" );
+	position = expected.find( relative );
+	if ( !position ) {
+		throw( type: "bxeffect.testing.ConsumerException", message: "Unexpected file #relative#" );
+	}
+	expected.deleteAt( position );
+}
+if ( !expected.isEmpty() ) {
+	throw( type: "bxeffect.testing.ConsumerException", message: "Missing #expected.toList()#" );
+}
+
+// Each documented script must stand alone, use the installed module and print its advertised output.
+readme = fileRead( installed & "/README.md" ).replace( char( 13 ), "", "all" );
+examples = reFindNoCase( "(?ms)^```boxlang[^\n]*\n(.*?)^```\s+^```text\n(.*?)^```$", readme, 1, true, "all" );
+count = reMatchNoCase( "(?m)^```boxlang\b", readme ).len();
+if ( !count || !examples[ 1 ].pos[ 1 ] || examples.len() != count ) {
+	throw( type: "bxeffect.testing.ConsumerException", message: "Each README example needs a text output block" );
+}
+for ( index = 1; index <= count; index++ ) {
+	script = "example#index#.bxs";
+	source = examples[ index ].match[ 2 ];
+	// Report the resolved path from the same process that actually imported the example.
+	fileWrite( consumer & "/" & script, source &
+		'println( getBoxRuntime().getModuleService().getModuleRecord( "bxEffect" ).physicalPath.toRealPath().toString() );' );
+	actual = runCommand( System::getProperty( "java.home" ) & "/bin/java", [
+		"-cp", System::getProperty( "java.class.path" ), "ortus.boxlang.runtime.BoxRunner",
+		"--bx-home", ".boxlang", "--bx-config", checkout & "/tests/consumer/boxlang.json", script
+	] );
+	expectedOutput = examples[ index ].match[ 3 ] & new File( installed ).toPath().toRealPath().toString();
+	if ( compare( actual, expectedOutput ) != 0 ) {
+		throw( type: "bxeffect.testing.ConsumerException", message: "Unexpected output from #script# [#actual#]" );
+	}
+}
+directoryDelete( consumer, true );
+println( "Passed #count# installed README examples" );

@@ -1,34 +1,22 @@
 import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.context.Context;
 import bxModules.bxEffect.models.effect.context.ServiceTag;
+import bxModules.bxEffect.models.effect.internal.LayerRecipe;
 
 /**
- * A composable recipe for building Context services.
- *
- * `scoped()` is a semantic alias for a resource-producing Layer. The supplied
- * Effect registers its release action with the enclosing runtime Scope.
- * Recipes are ordered builder closures, not a declared dependency graph.
- * Runtime provisioning shares builds by Layer instance identity: each provide
- * reuses builds owned by enclosing provides, local Scopes, or the runtime, and
- * releases its own builds when the provided program exits. Direct build calls
- * invoke the recipe without that memo boundary.
+ * A composable recipe for building Context services in declaration order.
+ * Each program.provide(layer) reuses enclosing builds and owns the workflow
+ * that uses its new services, including ordinary children and resources.
  */
 class {
 
-	variables.builder = null;
-	variables.layerId = "";
-	variables.fresh = false;
+	static {
+		static.EffectModule = Effect;
+	}
 
-	/**
-	 * Stores a service-building recipe and assigns its runtime-local memoization identity.
-	 *
-	 * @builder Callback receiving a base Context and returning an Effect that produces a Context.
-	 * @fresh Whether runtime provisioning always rebuilds this recipe and its subtree instead of reusing builds.
-	 */
-	Layer function init( required function builder, boolean fresh = false ) {
-		variables.builder = arguments.builder;
-		variables.fresh = arguments.fresh;
-		variables.layerId = createUUID();
+	/** Internal: wraps a recipe created by the Layer constructors. */
+	Layer function init( required LayerRecipe recipe ) {
+		variables.recipe = arguments.recipe;
 		return this;
 	}
 
@@ -40,8 +28,8 @@ class {
 	static Layer function succeed( required ServiceTag tag, any service ) {
 		var providedTag = arguments.tag;
 		var providedService = arguments.service;
-		return new Layer( ( baseContext ) =>
-			Effect::succeed( baseContext.add( providedTag, providedService ) )
+		return LayerRecipe::make( ( baseContext ) =>
+			static.EffectModule::succeed( baseContext.add( providedTag, providedService ) )
 		);
 	}
 
@@ -53,19 +41,10 @@ class {
 	static Layer function effect( required ServiceTag tag, required Effect effectProducingService ) {
 		var providedTag = arguments.tag;
 		var serviceProgram = arguments.effectProducingService;
-		return new Layer( ( baseContext ) => serviceProgram
+		return LayerRecipe::make( ( baseContext ) => serviceProgram
 			.provide( baseContext )
 			.map( ( service ) => baseContext.add( providedTag, service ) )
 		);
-	}
-
-	/**
-	 * Aliases effect for a resource-producing Effect; acquisition must register its own release.
-	 *
-	 * @effectProducingService Effect yielding the service; resource Effects register release with the runtime Scope.
-	 */
-	static Layer function scoped( required ServiceTag tag, required Effect effectProducingService ) {
-		return Layer::effect( arguments.tag, arguments.effectProducingService );
 	}
 
 	/**
@@ -78,7 +57,7 @@ class {
 		for ( var suppliedLayer in arguments.layers ) {
 			layersToMerge.append( suppliedLayer );
 		}
-		return new Layer( ( baseContext ) => Layer::buildMerged( baseContext, layersToMerge ) );
+		return LayerRecipe::make( ( baseContext ) => Layer::buildMerged( baseContext, layersToMerge ) );
 	}
 
 	/**
@@ -87,40 +66,18 @@ class {
 	 * @layer Layer recipe to rebuild on every provision.
 	 */
 	static Layer function fresh( required Layer layer ) {
-		var sourceLayer = arguments.layer;
-		return new Layer( ( baseContext ) => sourceLayer.build( baseContext ), true );
+		var sourceRecipe = arguments.layer.internalRecipe();
+		return LayerRecipe::make( ( baseContext ) => sourceRecipe.build( baseContext ), true );
 	}
 
-	/**
-	 * Invokes the stored builder with the supplied Context; runtime provisioning supplies memoization.
-	 *
-	 * @baseContext Input service bindings available to the Layer build.
-	 */
-	any function build( required Context baseContext ) {
-		return variables.builder( arguments.baseContext );
-	}
-
-	/**
-	 * Builds this Layer during program execution, releases its own builds when the program exits, and restores outer bindings.
-	 *
-	 * @options local: true builds the whole subtree without reusing enclosing builds.
-	 */
-	Effect function provide( required Effect program, struct options = {} ) {
-		return Effect::provideLayerInstruction( arguments.program, this, arguments.options );
-	}
-
-	/**
-	 * Reads the stable identity used by runtime-private build sharing.
-	 */
+	/** Internal: identifies a Layer at the Stream boundary. */
 	string function identity() {
-		return variables.layerId;
+		return variables.recipe.identity();
 	}
 
-	/**
-	 * Reports whether runtime provisioning bypasses memoization for this recipe.
-	 */
-	boolean function isFresh() {
-		return variables.fresh;
+	/** Internal: obtains the recipe for a runtime build instruction. */
+	LayerRecipe function internalRecipe() {
+		return variables.recipe;
 	}
 
 	/**
@@ -130,9 +87,9 @@ class {
 	 * @layers Ordered Layer recipes; later builders receive earlier outputs.
 	 */
 	private static Effect function buildMerged( required Context baseContext, required array layers ) {
-		var buildProgram = Effect::succeed( arguments.baseContext );
+		var buildProgram = static.EffectModule::succeed( arguments.baseContext );
 		for ( var layerValue in arguments.layers ) {
-			buildProgram = appendLayer( buildProgram, layerValue );
+			buildProgram = static.appendLayer( buildProgram, layerValue );
 		}
 		return buildProgram;
 	}
@@ -146,7 +103,7 @@ class {
 	private static Effect function appendLayer( required Effect accumulated, required Layer nextLayer ) {
 		var layerToBuild = arguments.nextLayer;
 		return arguments.accumulated.flatMap(
-			( buildContext ) => Effect::buildLayerInstruction( layerToBuild, buildContext )
+			( buildContext ) => static.EffectModule::buildLayerInstruction( layerToBuild, buildContext )
 		);
 	}
 

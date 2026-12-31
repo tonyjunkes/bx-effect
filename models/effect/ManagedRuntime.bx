@@ -4,8 +4,10 @@ import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.EffectRuntime;
 import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Fiber;
-import bxModules.bxEffect.models.effect.Scope;
+import bxModules.bxEffect.models.effect.internal.ScopeState;
+import bxModules.bxEffect.models.effect.internal.ChildCleanup;
 import bxModules.bxEffect.models.effect.context.Context;
+import bxModules.bxEffect.models.effect.internal.LayerRecipe;
 import bxModules.bxEffect.models.effect.internal.LayerMemo;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 
@@ -17,10 +19,14 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
  * own root Scope for local resources and child Fibers. Each run forks the
  * private application memo, so its Layer provides reuse application builds
  * and release only their own. Failed initial builds clean partial resources
- * before a later run may retry. Fibers started with `forkDetach` register as
- * active runs, so close interrupts and awaits them before releasing services.
+ * before a later run may retry.
  */
 class {
+
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
 
 	variables.applicationLayer = null;
 	variables.runtime = null;
@@ -41,18 +47,14 @@ class {
 	 * @options Optional executor name, Clock object, and diagnostic observer callback/object.
 	 */
 	ManagedRuntime function init( required any applicationLayer, struct options = {} ) {
-		if (
-			!isObject( arguments.applicationLayer )
-			|| !structKeyExists( arguments.applicationLayer, "build" )
-			|| !structKeyExists( arguments.applicationLayer, "identity" )
-		) {
+		if ( !LayerRecipe::isLayer( arguments.applicationLayer ) ) {
 			throw(
 				type: "bxeffect.InvalidManagedLayerException",
 				message: "ManagedRuntime requires a Layer"
 			);
 		}
 		variables.applicationLayer = arguments.applicationLayer;
-		variables.runtime = new EffectRuntime( arguments.options ).ownDetachedFibers( this );
+		variables.runtime = new EffectRuntime( arguments.options );
 		return this;
 	}
 
@@ -74,10 +76,10 @@ class {
 	}
 
 	/**
-	 * Starts a managed run and blocks on its public Fiber completion.
+	 * Waits for the run's terminal Exit, including cleanup if shutdown interrupts it.
 	 */
 	any function runSyncExit( required Effect program ) {
-		return runFork( arguments.program ).await();
+		return runFork( arguments.program ).awaitSync();
 	}
 
 	/**
@@ -95,41 +97,23 @@ class {
 	}
 
 	/**
-	 * Atomically admits a run while open; closing or closed runtimes produce ManagedRuntimeClosed
-	 * failure.
+	 * Starts an independent run with application bindings, even when submitted from another
+	 * run or a finalizer. Once shutdown begins, the Fiber fails with ManagedRuntimeClosed.
 	 */
 	Fiber function runFork( required Effect program ) {
 		variables.lock.lock();
 		try {
 			if ( variables.state != "Open" ) {
-				return variables.runtime.runForkWithContext( Effect::fail( closedError() ), Context::empty() );
+				return variables.runtime.runFork( static.Effect::fail( closedError() ) );
 			}
-			return admitActiveRun( withManagedContext( arguments.program ), Context::empty() );
-		} finally {
-			variables.lock.unlock();
-		}
-	}
-
-	/**
-	 * Internal: admits a Fiber started by `forkDetach` as an active run while open, so `close`
-	 * interrupts and awaits it before releasing managed services. Returns null when closing or
-	 * closed. The Fiber reuses application builds through its own memo fork, never a build
-	 * owned by the run or provide that forked it.
-	 *
-	 * @program Detached Effect to start.
-	 * @inheritedContext Context of the forking Fiber, including application services.
-	 */
-	any function admitDetached( required Effect program, required Context inheritedContext ) {
-		variables.lock.lock();
-		try {
-			if ( variables.state != "Open" ) {
+			var runFiber = variables.runtime.runFork( withManagedContext( arguments.program ) );
+			var runId = runFiber.id();
+			variables.activeRuns.put( runId, runFiber );
+			runFiber.terminationFuture().then( ( ignored ) => {
+				variables.activeRuns.remove( runId );
 				return null;
-			}
-			return admitActiveRun(
-				arguments.program,
-				arguments.inheritedContext,
-				isNull( variables.managedMemo ) ? null : variables.managedMemo.fork()
-			);
+			} );
+			return runFiber;
 		} finally {
 			variables.lock.unlock();
 		}
@@ -163,15 +147,19 @@ class {
 			// either already finalized or included in the shutdown wait.
 			var runsToStop = [];
 			for ( var activeFiber in variables.activeRuns.values() ) {
-				runsToStop.append( activeFiber );
+				// Terminal waits can return before the registry removal callback runs.
+				// A cancelled run still belongs here until its cleanup actually finishes.
+				if ( !activeFiber.isTerminated() ) {
+					runsToStop.append( activeFiber );
+				}
 			}
 			var buildToStop = variables.buildFiber;
 			var buildToAwait = variables.buildOutcomeFuture;
 			for ( var runFiber in runsToStop ) {
-				runFiber.interrupt();
+				runFiber.requestInterrupt();
 			}
 			if ( !isNull( buildToStop ) ) {
-				buildToStop.interrupt();
+				buildToStop.requestInterrupt();
 			}
 			variables.closeOutcomeFuture = futureNew(
 				() => completeClose( runsToStop, buildToStop, buildToAwait ),
@@ -196,42 +184,14 @@ class {
 	}
 
 	/**
-	 * Starts and registers one active run; the caller holds the lock and has checked the runtime is open.
-	 * Runs from `runFork` and Fibers from `forkDetach` share this registry and close path.
-	 *
-	 * @programToRun Effect to start with its own root Scope.
-	 * @initialContext Service bindings at the start of interpretation.
-	 * @runMemo Optional memo fork the run starts with; null creates a fresh one.
-	 */
-	private Fiber function admitActiveRun(
-		required Effect programToRun,
-		required Context initialContext,
-		any runMemo = null
-	) {
-		var runFiber = variables.runtime.runForkWithContext(
-			arguments.programToRun,
-			arguments.initialContext,
-			null,
-			arguments.runMemo
-		);
-		variables.activeRuns.put( runFiber.id(), runFiber );
-		var runId = runFiber.id();
-		runFiber.terminationFuture().then( ( ignored ) => {
-			variables.activeRuns.remove( runId );
-			return null;
-		} );
-		return runFiber;
-	}
-
-	/**
 	 * Lazily obtains shared services through a cancellation-isolated build waiter.
 	 */
 	private Effect function withManagedContext( required Effect program ) {
 		var programToRun = arguments.program;
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			var buildAccess = contextBuildAccess();
 			if ( buildAccess.closed ) {
-				return Effect::fail( closedError() );
+				return static.Effect::fail( closedError() );
 			}
 			// One interrupted run must not cancel the build shared by other runs.
 			var dependentBuild = buildAccess.outcomeFuture.then(
@@ -239,10 +199,10 @@ class {
 			);
 			// A per-run fork reuses application builds without publishing run-owned builds.
 			var runMemo = buildAccess.layerMemo.fork();
-			return Effect::fromBoxFuture( () => dependentBuild ).flatMap(
+			return static.Effect::fromBoxFuture( () => dependentBuild ).flatMap(
 				( buildExit ) => buildExit.isSuccess()
-					? Effect::useLayerMemoInstruction( programToRun.provide( buildExit.value() ), runMemo )
-					: Effect::haltInstruction( buildExit.cause() )
+					? static.Effect::useLayerMemoInstruction( programToRun.provide( buildExit.value() ), runMemo )
+					: static.Effect::haltInstruction( buildExit.cause() )
 			);
 		} );
 	}
@@ -260,11 +220,11 @@ class {
 				return { closed: false, outcomeFuture: variables.buildOutcomeFuture, layerMemo: variables.managedMemo };
 			}
 
-			var buildScope = new Scope();
+			var buildScope = new ScopeState();
 			var buildMemo = new LayerMemo();
 			var layerToBuild = variables.applicationLayer;
 			var buildFiber = variables.runtime.runForkWithContext(
-				Effect::buildLayerInstruction( layerToBuild, Context::empty() ),
+				static.Effect::buildLayerInstruction( layerToBuild, Context::empty() ),
 				Context::empty(),
 				buildScope,
 				buildMemo
@@ -274,21 +234,22 @@ class {
 			variables.managedMemo = buildMemo;
 			variables.buildFiber = buildFiber;
 			variables.buildOutcomeFuture = buildOutcome;
-			// Publish the attempt before attaching a callback that may run inline.
-			// A successful future also serves later runs without per-run Context futures.
-			buildFiber.terminationFuture().handle( ( buildExit, error ) => {
-				try {
-					if ( !isNull( error ) ) { buildOutcome.completeExceptionally( error ); }
-					else { buildOutcome.complete( finishBuildAttempt( buildExit, buildScope ) ); }
-				} catch ( any completionError ) {
-					buildOutcome.completeExceptionally( completionError );
-				}
-				return null;
-			} );
-			return { closed: false, outcomeFuture: buildOutcome, layerMemo: buildMemo };
 		} finally {
 			variables.lock.unlock();
 		}
+		// Publish the attempt first and attach outside the lock: a build that already
+		// failed runs its finalizers inline here.
+		// A successful future also serves later runs without per-run Context futures.
+		buildFiber.terminationFuture().handle( ( buildExit, error ) => {
+			try {
+				if ( !isNull( error ) ) { buildOutcome.completeExceptionally( error ); }
+				else { buildOutcome.complete( finishBuildAttempt( buildExit, buildScope ) ); }
+			} catch ( any completionError ) {
+				buildOutcome.completeExceptionally( completionError );
+			}
+			return null;
+		} );
+		return { closed: false, outcomeFuture: buildOutcome, layerMemo: buildMemo };
 	}
 
 	/**
@@ -300,14 +261,14 @@ class {
 	 */
 	private any function finishBuildAttempt(
 		required any completedExit,
-		required Scope buildScope
+		required ScopeState buildScope
 	) {
 		var buildExit = arguments.completedExit;
 		var buildCleanup = null;
 		if ( buildExit.isFailure() ) {
 			// Cleanup precedes clearing buildOutcomeFuture so retry cannot overlap
 			// release of resources from the failed attempt.
-			var cleanupExit = variables.runtime.closeScopeWithExit( Exit::success( null ), arguments.buildScope );
+			var cleanupExit = variables.runtime.closeScopeWithExit( Exit::success( null ), arguments.buildScope, false );
 			if ( cleanupExit.isFailure() ) {
 				buildCleanup = cleanupExit.cause().asCleanup();
 				buildExit = Exit::failure( Cause::sequential( buildExit.cause(), buildCleanup ) );
@@ -347,16 +308,16 @@ class {
 			var runCleanup = null;
 			for ( var runFiber in arguments.runsToStop ) {
 				runFiber.awaitTermination();
-				var childCleanup = runFiber.takeCleanupFailure();
-				if ( !isNull( childCleanup ) ) {
-					runCleanup = isNull( runCleanup ) ? childCleanup : Cause::sequential( runCleanup, childCleanup );
+				var workerCleanup = runFiber.takeCleanupFailure();
+				if ( !isNull( workerCleanup ) ) {
+					runCleanup = ChildCleanup::append( runCleanup, workerCleanup );
 				}
 			}
 			if ( !isNull( arguments.buildToStop ) ) {
 				arguments.buildToStop.awaitTermination();
 				var buildCleanup = arguments.buildToStop.takeCleanupFailure();
 				if ( !isNull( buildCleanup ) ) {
-					runCleanup = isNull( runCleanup ) ? buildCleanup : Cause::sequential( runCleanup, buildCleanup );
+					runCleanup = ChildCleanup::append( runCleanup, buildCleanup );
 				}
 			}
 			if ( !isNull( arguments.buildToAwait ) ) {
@@ -369,7 +330,7 @@ class {
 				var scopeToClose = variables.managedScope;
 				var memoToClose = variables.managedMemo;
 				if ( !isNull( variables.failedBuildCleanup ) ) {
-					runCleanup = isNull( runCleanup ) ? variables.failedBuildCleanup : Cause::sequential( runCleanup, variables.failedBuildCleanup );
+					runCleanup = ChildCleanup::append( runCleanup, variables.failedBuildCleanup );
 				}
 			} finally {
 				variables.lock.unlock();

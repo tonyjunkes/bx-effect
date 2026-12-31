@@ -1,24 +1,31 @@
 import models.effect.Effect@bxeffect;
 import benchmarks.BenchmarkSupport;
 
-delayMs = 20;
-sizes = [ 1, 8, 64, 256 ];
-
-for ( size in sizes ) {
-	programs = [];
-	for ( index = 1; index <= size; index++ ) {
-		programs.append( Effect::sleep( delayMs ).as( index ) );
+joinsPerSample = 128;
+joined = Effect::succeed( "ready" ).fork().flatMap( child => child.join().as( child ) );
+joins = BenchmarkSupport::measure( () => {
+	for ( var index = 1; index <= joinsPerSample; index++ ) {
+		var child = Effect::runSync( joined );
+		if ( !child.isDone() || child.joinSync() != "ready" ) {
+			throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Joined child lost its terminal value" );
+		}
 	}
+} );
+println( "executor=#BenchmarkSupport::executor()# joins=#joinsPerSample# samples=#joins.sampleCount# minimumMs=#joins.minimumMs# medianMs=#joins.medianMs# " );
 
-	measurement = BenchmarkSupport::measure(
-		() => Effect::runSync( Effect::all( programs, { concurrency: "unbounded" } ) )
-	);
-	result = measurement.value;
-	if ( result.len() != size || measurement.minimumMs < delayMs - 1 ) {
-		throw(
-			type: "bxeffect.benchmarks.BenchmarkFailureException",
-			message: "Expected #size# results after at least #delayMs# ms; received #result.len()# in #measurement.minimumMs# ms"
-		);
+// Measure completion selection without depending on a historical interpreter.
+for ( winner in [ 1, 128, 0 ] ) {
+	branches = [];
+	expected = [];
+	for ( index = 1; index <= 128; index++ ) {
+		branches.append( index == winner ? Effect::succeed( index ) : Effect::fail( index ) );
+		expected.append( index );
 	}
-	writeOutput( "executor=#BenchmarkSupport::executor()# size=#size# delayMs=#delayMs# samples=#measurement.sampleCount# minimumMs=#measurement.minimumMs# medianMs=#measurement.medianMs# " );
+	racing = Effect::raceAll( branches );
+	measurement = BenchmarkSupport::measure( () => Effect::runSyncExit( racing ), 3 );
+	outcome = measurement.value;
+	if ( winner ? outcome.value() != winner : outcome.cause().failures() != expected ) {
+		throw( type: "bxeffect.benchmarks.BenchmarkFailureException", message: "Wrong race outcome for winner #winner#" );
+	}
+	println( "contenders=128 winner=#winner# medianMs=#measurement.medianMs# samplesMs=#jsonSerialize( measurement.samples )#" );
 }

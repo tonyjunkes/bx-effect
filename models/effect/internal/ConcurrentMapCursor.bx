@@ -2,7 +2,7 @@ import bxModules.bxEffect.models.effect.Effect;
 import bxModules.bxEffect.models.effect.Exit;
 import bxModules.bxEffect.models.effect.Queue;
 import bxModules.bxEffect.models.effect.Semaphore;
-import bxModules.bxEffect.models.effect.Scope;
+import bxModules.bxEffect.models.effect.internal.ScopeState;
 import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
 
 /**
@@ -10,6 +10,12 @@ import bxModules.bxEffect.models.effect.internal.ThrowablePolicy;
  * permits remain held until delivery, including completed out-of-order results.
  */
 class {
+
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+		static.Exit = Exit;
+	}
 
 	variables.source = null;
 	variables.mapper = null;
@@ -35,7 +41,7 @@ class {
 	 * @mapper Effect-producing transformation.
 	 * @concurrency Maximum started-but-not-delivered mappings.
 	 * @unordered Whether to emit in completion order instead of input order.
-	 * @runRoot Root Scope of the consuming run, so mappers belong to that run; null starts a separate run.
+	 * @runRoot Root target of the consuming run (Scope, Context and Layer memo). Omit for a separate run.
 	 */
 	ConcurrentMapCursor function init(
 		required any source,
@@ -44,7 +50,7 @@ class {
 		required boolean unordered,
 		any runRoot = null
 	) {
-		variables.mapperScope = new Scope( isNull( arguments.runRoot ) ? null : arguments.runRoot );
+		variables.mapperScope = new ScopeState( arguments.runRoot );
 		variables.source = arguments.source;
 		variables.mapper = arguments.mapper;
 		variables.permits = Semaphore::make( arguments.concurrency );
@@ -61,21 +67,21 @@ class {
 	 */
 	Effect function pull( numeric demand = 2147483647 ) {
 		var requested = arguments.demand;
-		return Effect::suspend( () => {
-			if ( variables.closed.get() || requested <= 0 ) { return Effect::succeed( attempt() ); }
+		return static.Effect::suspend( () => {
+			if ( variables.closed.get() || requested <= 0 ) { return static.Effect::succeed( attempt() ); }
 			// Refill only on the next demand: take(1) must not start a replacement.
-			var refill = variables.owePermit ? variables.permits.release() : Effect::succeed( null );
+			var refill = variables.owePermit ? variables.permits.release() : static.Effect::succeed( null );
 			variables.owePermit = false;
-			return Effect::startStreamMapInstruction( this ).flatMap( () => refill ).flatMap( () => nextValue() );
+			return static.Effect::startStreamMapInstruction( this ).flatMap( () => refill ).flatMap( () => nextValue() );
 		} );
 	}
 
 	/** Keeps the source producer alive after exhaustion until the cursor closes. */
 	Effect function producerProgram() {
-		return Effect::scoped( produce().flatMap( () => Effect::fromBoxFuture( () => variables.holdOpen ) )
+		return static.Effect::scoped( produce().flatMap( () => static.Effect::fromBoxFuture( () => variables.holdOpen ) )
 			// Pulls may acquire resources in this Scope. Finish their users before release,
 			// leaving mapper cleanup claims with the consumer to avoid duplicate Causes.
-			.ensuring( Effect::sync( () => variables.mapperScope.stopChildren() ).asVoid() ) );
+			.ensuring( static.Effect::sync( () => variables.mapperScope.stopChildren() ).asVoid() ) );
 	}
 
 	/** Reports whether the interpreter has installed the producer handle. */
@@ -89,7 +95,11 @@ class {
 	 */
 	void function attachProducer( required any fiber ) {
 		variables.producer = arguments.fiber;
-		publishOnCompletion( arguments.fiber, "producer", 0 );
+		var owner = arguments.fiber;
+		owner.completionFuture().handle( ( outcome, error ) => {
+			variables.events.offerNative( { kind: "producer", fiber: owner, outcome: outcome, error: error } );
+			return null;
+		} );
 	}
 
 	/** Acquires admission before each sequential source pull and forks one scoped mapper. */
@@ -100,35 +110,40 @@ class {
 			}
 			var value = batch.get()[ 1 ];
 			var index = variables.nextInput++;
-			return Effect::forkInScopeInstruction(
-				Effect::scoped( Effect::suspend( () => variables.mapper( value ) ) ), variables.mapperScope
-			).flatMap( fiber => {
-				publishOnCompletion( fiber, "mapped", index );
-				return Effect::suspend( () => produce() );
-			} );
+			return static.Effect::forkInScopeInstruction(
+				static.Effect::scoped( static.Effect::suspend( () => variables.mapper( value ) ) ),
+				variables.mapperScope, false, start => trackMapper( start(), index )
+			).flatMap( () => produce() );
 		} );
 	}
 
 	/**
-	 * Publishes native outcomes without creating another task or replacing throwable identity.
-	 * @fiber Child whose public completion includes its local Scope cleanup.
-	 * @kind Producer or mapped-value event discriminator.
-	 * @index Mapping input position; unused for producer completion.
+	 * Makes publication part of the lifetime awaited by the producer. A source
+	 * failure can cancel public completion after a mapper has already failed,
+	 * so publish the terminal Exit before shutdown can report the source failure.
+	 * @fiber Mapper admitted under the mapper Scope lock.
+	 * @index Mapping input position.
 	 */
-	private void function publishOnCompletion( required any fiber, required string kind, required numeric index ) {
+	private any function trackMapper( required any fiber, required numeric index ) {
 		var owner = arguments.fiber;
-		var eventKind = arguments.kind;
 		var inputIndex = arguments.index;
-		var notifications = variables.events;
-		owner.completionFuture().handle( ( outcome, error ) => {
-			notifications.offerNative( { kind: eventKind, index: inputIndex, fiber: owner, outcome: outcome, error: error } );
-			return null;
+		var published = owner.terminationFuture().then( outcome => {
+			// Only suppress the interruption sent to this mapper during shutdown.
+			// Close still claims its cleanup. Other interruptions belong to the mapper's Cause.
+			if ( !variables.mapperScope.isAdmitting() && outcome.isFailure() && outcome.cause().reasons().some(
+				reason => reason.kind() == "Interrupt" && !reason.isCleanup() && reason.fiberId() == owner.id()
+			) ) {
+				return outcome;
+			}
+			variables.events.offerNative( { kind: "mapped", index: inputIndex, fiber: owner, outcome: outcome } );
+			return outcome;
 		} );
+		return owner.withTerminationFuture( published );
 	}
 
 	/** Drains observed failures before delivering a ready value or awaiting another event. */
 	private Effect function nextValue() {
-		return Effect::suspend( () => {
+		return static.Effect::suspend( () => {
 			var notification = variables.events.poll();
 			if ( notification.isPresent() ) {
 				return acceptEvent( notification.get() ).flatMap( () => nextValue() );
@@ -143,10 +158,10 @@ class {
 				else { variables.nextOutput++; }
 				variables.delivered++;
 				variables.owePermit = true;
-				return Effect::succeed( attempt( [ value ] ) );
+				return static.Effect::succeed( attempt( [ value ] ) );
 			}
 			return variables.sourceDone && variables.delivered == variables.total
-				? Effect::succeed( attempt() )
+				? static.Effect::succeed( attempt() )
 				: variables.events.take().flatMap( event => acceptEvent( event ) ).flatMap( () => nextValue() );
 		} );
 	}
@@ -160,14 +175,14 @@ class {
 		if ( notification.kind == "end" ) {
 			variables.sourceDone = true;
 			variables.total = notification.total;
-			return Effect::succeed( null );
+			return static.Effect::succeed( null );
 		}
 		if ( !isNull( notification.error ) ) {
 			// Canceled public completion has no Exit; close collects terminal cleanup.
-			if ( ThrowablePolicy::isCancellation( notification.error ) ) { return Effect::succeed( null ); }
-			return Effect::sync( () => throw( object: notification.error ) );
+			if ( ThrowablePolicy::isCancellation( notification.error ) ) { return static.Effect::succeed( null ); }
+			return static.Effect::sync( () => throw( object: notification.error ) );
 		}
-		return Effect::adoptFiberExitInstruction( notification.fiber, notification.outcome ).map( value => {
+		return static.Effect::adoptFiberExitInstruction( notification.fiber, notification.outcome ).map( value => {
 			if ( notification.kind == "mapped" ) {
 				variables.ready[ notification.index ] = value;
 				if ( variables.unordered ) { variables.deliveryOrder.addLast( notification.index ); }
@@ -178,17 +193,17 @@ class {
 
 	/** Stops admission, awaits producer and mapper cleanup, then closes the upstream cursor. */
 	Effect function close() {
-		return Effect::suspend( () => {
-			if ( !variables.closed.compareAndSet( false, true ) ) { return Effect::succeed( null ); }
-			return Effect::sync( () => {
-				if ( isNull( variables.producer ) ) { return Exit::success( null ); }
-				variables.producer.interrupt();
+		return static.Effect::suspend( () => {
+			if ( !variables.closed.compareAndSet( false, true ) ) { return static.Effect::succeed( null ); }
+			return static.Effect::sync( () => {
+				if ( isNull( variables.producer ) ) { return static.Exit::success( null ); }
+				variables.producer.requestInterrupt();
 				variables.producer.awaitTermination();
 				var cleanup = variables.producer.takeCleanupFailure();
-				return isNull( cleanup ) ? Exit::success( null ) : Exit::failure( cleanup );
-			} ).flatMap( outcome => Effect::fromExit( outcome ) )
-				.ensuring( Effect::sync( () => variables.mapperScope.shutdownChildren() ).flatMap( failureCause =>
-					isNull( failureCause ) ? Effect::succeed( null ) : Effect::failCause( failureCause ) ) )
+				return isNull( cleanup ) ? static.Exit::success( null ) : static.Exit::failure( cleanup );
+			} ).flatMap( outcome => static.Effect::fromExit( outcome ) )
+				.ensuring( static.Effect::sync( () => variables.mapperScope.shutdownChildren() ).flatMap( failureCause =>
+					isNull( failureCause ) ? static.Effect::succeed( null ) : static.Effect::failCause( failureCause ) ) )
 				.ensuring( variables.source.close() ).ensuring( variables.events.shutdown() );
 		} );
 	}

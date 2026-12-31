@@ -11,6 +11,11 @@ import bxModules.bxEffect.models.effect.Exit;
  */
 class {
 
+	// Resolving a class costs more than most Effect steps, so hold the ones used on every operation.
+	static {
+		static.Effect = Effect;
+	}
+
 	variables.outcomeFuture = null;
 
 	/**
@@ -35,9 +40,9 @@ class {
 		var sourceFuture = variables.outcomeFuture;
 		// Allocate a new dependent wait on every execution, including reruns of
 		// the same await Effect. Cancellation must not poison future awaiters.
-		return Effect::fromBoxFuture(
+		return static.Effect::fromBoxFuture(
 			() => sourceFuture.then( ( outcome ) => outcome )
-		).flatMap( ( outcome ) => exitToEffect( outcome ) );
+		).flatMap( ( outcome ) => static.exitToEffect( outcome ) );
 	}
 
 	/**
@@ -47,8 +52,8 @@ class {
 	 */
 	Effect function complete( required any outcome ) {
 		var outcomeToComplete = arguments.outcome;
-		return Effect::sync( () => {
-			validateExit( outcomeToComplete );
+		return static.Effect::sync( () => {
+			static.validateExit( outcomeToComplete );
 			return variables.outcomeFuture.complete( outcomeToComplete );
 		} );
 	}
@@ -109,10 +114,10 @@ class {
 	 * @outcome Exit containing the shared success value or complete Cause.
 	 */
 	private static Effect function exitToEffect( required any outcome ) {
-		validateExit( arguments.outcome );
+		static.validateExit( arguments.outcome );
 		return arguments.outcome.isSuccess()
-			? Effect::succeed( arguments.outcome.value() )
-			: Effect::haltInstruction( arguments.outcome.cause() );
+			? static.Effect::succeed( arguments.outcome.value() )
+			: static.Effect::haltInstruction( arguments.outcome.cause() );
 	}
 
 	/**

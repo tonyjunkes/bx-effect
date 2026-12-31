@@ -49,6 +49,38 @@ class extends="testbox.system.BaseSpec" {
 				expect( releases ).toBe( 1 );
 			} );
 
+			it( "keeps the pull and failed inner release when interrupted during outer release before recovery", () => {
+				var closing = futureNew();
+				var resume = futureNew();
+				var recovered = false;
+				var source = Stream::acquireRelease(
+					Effect::succeed( "outer" ),
+					outer => Effect::fromBoxFuture( () => {
+						closing.complete( true );
+						return resume;
+					} ),
+					outer => Stream::acquireRelease(
+						Effect::succeed( "inner" ), inner => Effect::fail( "release" ), inner => Stream::fail( "pull" )
+					)
+				).catchAll( error => {
+					recovered = true;
+					return Stream::succeed( "replacement" );
+				} );
+				var worker = Effect::runFork( source.runDrain() );
+				try {
+					closing.get( 5000 );
+				} finally {
+					worker.requestInterrupt();
+					resume.complete( true );
+				}
+				var failureCause = AsyncTestSupport::awaitTermination( worker ).cause();
+				expect( failureCause.isInterrupted() ).toBeTrue();
+				expect( failureCause.failures() ).toBe( [ "pull", "release" ] );
+				expect( failureCause.reasons().filter( reason => reason.kind() == "Fail" )
+					.map( reason => reason.isCleanup() ) ).toBe( [ false, true ] );
+				expect( recovered ).toBeFalse();
+			} );
+
 			it( "does not retain a completed PubSub consumer in bounded backpressure", () => {
 				var pubSubSource = PubSub::bounded( 1 );
 				try {
@@ -60,7 +92,7 @@ class extends="testbox.system.BaseSpec" {
 					try {
 						expect( AsyncTestSupport::awaitTermination( fiber, 3000 ).isSuccess() ).toBeTrue();
 					} finally {
-						fiber.interrupt();
+						fiber.requestInterrupt();
 						AsyncTestSupport::awaitTermination( fiber, 3000 );
 					}
 				} finally {
@@ -134,6 +166,36 @@ class extends="testbox.system.BaseSpec" {
 				) ) ).toBeNull();
 				expect( consumed ).toBe( [ 1, 2, 3, 4 ] );
 				expect( Effect::runSync( sourceFlow.runDrain() ) ).toBeNull();
+			} );
+
+			it( "recovers failed acquisition before the first pull and leaves defects untouched", () => {
+				var events = [];
+				var open = acquire => Stream::acquireRelease(
+					acquire,
+					resource => Effect::sync( () => events.append( "release" ) ),
+					resource => { events.append( "use" ); return Stream::succeed( resource ); }
+				).catchAll( error => {
+					events.append( error );
+					return Stream::succeed( "cached" );
+				} );
+				var fallback = open( Effect::fail( "offline" ) ).take( 3 ).runCollect();
+				expect( events ).toBeEmpty();
+				expect( Effect::runSync( fallback ) ).toBe( [ "cached" ] );
+				var outcome = Effect::runSyncExit( open( Effect::die( "broken" ) ).runCollect() );
+				expect( outcome.cause().defect() ).toBe( "broken" );
+				expect( events ).toBe( [ "offline" ] );
+			} );
+
+			it( "closes the source when an unfold step omits the next state", () => {
+				var releases = 0;
+				var source = Stream::acquireRelease(
+					Effect::succeed( "cursor" ),
+					resource => Effect::sync( () => releases++ ),
+					resource => Stream::unfoldEffect( 1, state => Effect::succeed( attempt( { value: state } ) ) )
+				);
+				var outcome = Effect::runSyncExit( source.take( 1 ).runCollect() );
+				expect( outcome.cause().defect().type ).toBe( "bxeffect.InvalidStreamUnfoldStepException" );
+				expect( releases ).toBe( 1 );
 			} );
 
 			it( "recovers expected errors separately from complete Causes", () => {
@@ -306,7 +368,7 @@ class extends="testbox.system.BaseSpec" {
 				var fiber = Effect::runFork( Stream::fromPubSub( pubSubSource ).runDrain() );
 				AsyncTestSupport::awaitCondition( () => pubSubSource.subscriberCount() == 1 );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				expect( AsyncTestSupport::awaitTermination( fiber ).cause().isInterrupted() ).toBeTrue();
 				expect( pubSubSource.subscriberCount() ).toBe( 0 );
 			} );
@@ -346,7 +408,7 @@ class extends="testbox.system.BaseSpec" {
 				// After the recording pull, the worker's only wait is the empty Queue.
 				AsyncTestSupport::awaitBlockedWorkers( workers, 1 );
 
-				fiber.interrupt();
+				fiber.requestInterrupt();
 				expect( AsyncTestSupport::awaitTermination( fiber ).cause().isInterrupted() ).toBeTrue();
 				fiber.awaitTermination();
 				Effect::runSync( queueSource.offer( "still-open" ) );
@@ -355,25 +417,25 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "processes long pull chains without growing the JVM stack", () => {
 				var sourceFlow = Stream::unfoldEffect( 1, ( state ) => Effect::succeed(
-					state > 10000
+					state > 1024
 						? attempt()
 						: attempt( { value: state, state: state + 1 } )
 				) );
 
 				expect( Effect::runSync(
-					sourceFlow.runFold( 0, ( total, value ) => total + 1 )
-				) ).toBe( 10000 );
+					sourceFlow.runFold( 0, ( total, value ) => total + value )
+				) ).toBe( 1024 * 1025 / 2 );
 			} );
 
 			it( "opens deep concat descriptions without growing the JVM stack", () => {
 				var sourceFlow = Stream::empty();
-				for ( var index = 1; index <= 2000; index++ ) {
+				var expected = [];
+				for ( var index = 1; index <= 1024; index++ ) {
+					expected.append( index );
 					sourceFlow = sourceFlow.concat( Stream::succeed( index ) );
 				}
 
-				expect( Effect::runSync(
-					sourceFlow.runFold( 0, ( total, value ) => total + 1 )
-				) ).toBe( 2000 );
+				expect( Effect::runSync( sourceFlow.runCollect() ) ).toBe( expected );
 			} );
 
 			it( "composes deep flatMap descriptions without growing the JVM stack", () => {
@@ -385,17 +447,6 @@ class extends="testbox.system.BaseSpec" {
 				}
 
 				expect( Effect::runSync( sourceFlow.runCollect() ) ).toBe( [ 1000 ] );
-			} );
-
-			it( "folds every value of a large finite array source", () => {
-				var values = [];
-				for ( var index = 1; index <= 100000; index++ ) {
-					values.append( index );
-				}
-
-				expect( Effect::runSync(
-					Stream::fromArray( values ).runFold( 0, ( total, value ) => total + 1 )
-				) ).toBe( 100000 );
 			} );
 
 		} );

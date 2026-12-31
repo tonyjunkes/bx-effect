@@ -1,8 +1,8 @@
 # Resource Safety
 
 `acquireRelease` registers an acquired resource in the running Scope. Releases
-run exactly once in LIFO order after success, expected failure, defects, or a
-timeout/fiber interruption request.
+run exactly once in LIFO order after success, expected failure, defects, or interruption.
+A timeout requests interruption. Cleanup can finish after the deadline.
 
 A successful acquisition installs its release before the runtime observes a
 pending interruption. Acquisition waits remain interruptible. Wrap the actual
@@ -90,55 +90,52 @@ saved = Effect::acquireUseRelease(
 `Effect::scoped` stops when that region closes. When work must outlive a
 shorter region, capture an enclosing lifetime with `Effect::scope()` and fork
 into it with `forkIn( targetScope )`. `Effect::scope()` succeeds with the Scope
-of the innermost `scoped` region, or with the run's root Scope outside one.
+of the current region, including a Layer provision, or the run's root Scope.
 
-For example, a request handler opens a local region for its connection and
-starts a cache-refresh worker. The worker must keep running after the
-connection is released, then stop before the run releases the cache client:
+A request can read a page and start a cache refresh before it closes the
+database connection. The refresh needs the page keys and the outer cache
+service. It can keep working while the inner Scope releases the connection.
 
 ```boxlang
-handler = Effect::acquireRelease(
-	Effect::sync( () => cacheClient.connect() ),
-	client => Effect::sync( () => client.close() )
-).flatMap( client => Effect::scope().flatMap( runScope => Effect::scoped(
-	Effect::acquireRelease(
-		Effect::sync( () => datasource.getConnection() ),
-		db => Effect::sync( () => db.close() )
-	).flatMap( db => loadPage( db ) )
-		.tap( page => refreshEntries( client, page.keys ).forkIn( runScope ) )
-) ) );
+refresh = keys => Effect::service( CacheClient ).flatMap( client =>
+	Effect::sync( () => client.refresh( keys ) )
+);
+
+handler = Effect::scope().flatMap( owner =>
+	Effect::scoped(
+		Effect::acquireRelease(
+			Effect::sync( () => datasource.getConnection() ),
+			db => Effect::sync( () => db.close() )
+		).flatMap( db => loadPage( db ) )
+			.flatMap( page => refresh( page.keys ).forkIn( owner ) )
+	).flatMap( worker => worker.join() )
+).provide( cacheLive );
 ```
 
-When the region ends, its connection is released and the worker keeps running.
-When the run ends, its root Scope stops admission, then interrupts and awaits
-the worker. Only after that does it close the cache client. The worker's
-cleanup failures are retained in the run's Cause, as for any owned child.
+Here `cacheLive` supplies `CacheClient`. The outer program joins the worker
+after the connection closes and before releasing the cache service. If a
+failure prevents the join, the owner still interrupts and awaits the worker.
 
 Admission is atomic. `forkIn` either admits the child to the target Scope or,
 if that Scope is already closing or closed, returns an interrupted Fiber
 without running the child. Interrupting the forking Fiber after `forkIn` starts
 never leaves a child outside its Scope; the target still interrupts and awaits
-it. The child inherits the forking Context. Services provided inside the
-shorter region are released with it, so provide what the worker needs outside
-that region. The child shares only the Layer builds owned at the target
-Scope's own level, never those of a provide or nested region inside it, since
-the child can outlive them; a later provide in the child builds its own copy.
-A target Scope from another run shares no builds.
+it. A worker targeting an enclosing Scope sees services available to that
+owner. If a temporary Layer replaced a client, the worker gets the outer
+binding or a missing-service defect. Capture the target where the
+worker's services are visible. A worker submitted by another Fiber still
+uses that target's bindings. The same rule applies to members of an
+outer FiberSet and shared cached work. A closure can still capture a handle directly. Pass durable
+data such as page keys and resolve the client inside the worker.
 
-Work started with native `futureNew` or `runAsync` has no owner: no Scope
-interrupts or awaits it before running finalizers, so use `fork` or `forkIn`
-for background work that uses a scoped resource. Recurring background jobs
+Starting a native future directly does not register it as a child. Use
+`fork` or `forkIn` for background work that uses a scoped resource. Recurring background jobs
 belong in the BoxLang Scheduler; see
 [scheduled tasks](native-integrations.md#scheduled-tasks).
 
 ## The Scope class
 
-`Scope` is an advanced primitive. The runtime creates a root Scope for each
-run, `Effect::scoped` creates local ones, and `ManagedRuntime` builds its
-services in its own. Application code obtains the current one with
-`Effect::scope()` and passes it to `forkIn`. Register cleanup with
-`acquireRelease`, `acquireUseRelease`, `ensuring`, or `Layer::scoped` rather
-than with Scope methods. Create a Scope directly with `new Scope()` only in
-custom integrations that must own a lifetime, and in tests of those
-integrations. Its methods are `addFinalizer`, `addRelease`, `addChild`,
-`interruptChildren`, `close`, and `isClosed`.
+Use the Scope returned by `Effect::scope()` as a target for `forkIn`.
+The runtime manages admission and shutdown. For application workers
+that should survive a request, start an independent run with
+[ManagedRuntime.runFork](managed-runtime.md#application-lived-background-work).

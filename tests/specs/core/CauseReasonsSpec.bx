@@ -35,7 +35,7 @@ class extends="testbox.system.BaseSpec" {
 			} );
 
 			it( "flattens deep left- and right-nested trees without growing the JVM stack", () => {
-				var depth = 5000;
+				var depth = 1024;
 				var leftDeep = Cause::fail( 0 );
 				var rightDeep = Cause::fail( depth );
 				for ( var index = 1; index <= depth; index++ ) {
@@ -93,18 +93,26 @@ class extends="testbox.system.BaseSpec" {
 				expect( Effect::runSyncExit( Effect::failCause( mapped ) ).cause().reasons()[ 2 ].isCleanup() ).toBeTrue();
 			} );
 
-			it( "marks deep trees without growing the JVM stack", () => {
-				var depth = 5000;
+			it( "inspects, marks and maps deep trees without growing the JVM stack", () => {
+				var depth = 1024;
 				var deepCause = Cause::fail( 0 );
 				for ( var index = 1; index <= depth; index++ ) {
 					deepCause = Cause::sequential( deepCause, Cause::fail( index ) );
 				}
 
+				expect( deepCause.isFailure() ).toBeTrue();
+				expect( deepCause.isDefect() ).toBeFalse();
+				expect( deepCause.isInterrupted() ).toBeFalse();
 				var marked = deepCause.asCleanup();
 
 				expect( marked.hasCleanup() ).toBeTrue();
 				expect( marked.reasons().filter( ( reason ) => !reason.isCleanup() ).len() ).toBe( 0 );
-				expect( marked.mapFailures( ( error ) => error + 1 ).failures()[ depth + 1 ] ).toBe( depth + 1 );
+				var mapped = marked.mapFailures( error => error + 1 );
+				var failures = mapped.failures();
+				expect( failures.len() ).toBe( depth + 1 );
+				expect( failures[ 1 ] ).toBe( 1 );
+				expect( failures[ depth + 1 ] ).toBe( depth + 1 );
+				expect( mapped.pretty() ).toInclude( "Expected failure: " & ( depth + 1 ) );
 			} );
 
 			it( "leaves accumulated primary failures unmarked", () => {

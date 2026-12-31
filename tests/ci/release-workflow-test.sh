@@ -127,31 +127,40 @@ framework_preparation() {
 }
 verification_matrix() {
   local version
-  for version in "          - '1.18.0'" '          - latest' '          - snapshot'; do
+  grep -Fxq "          version: '1.20.1'" "$windows"
+  jq -e '.boxlang.minimumVersion == "1.20.1" and .devDependencies.testbox == "7.3.1" and ((.dependencies // {}) | length) == 0' "$root/box.json"
+  for version in "          - '1.20.1'" '          - latest' '          - snapshot'; do
     grep -Fxq "$version" "$verify"
   done
   grep -Fxq '      fail-fast: false' "$verify"
 }
 # Latest-only checks, including packaging, so PRs surface packaging regressions before merge.
 latest_leg_checks() {
-  local name
-  for name in 'Verify release automation' 'Verify ColdBox HTTP integration' 'Inspect package metadata' 'Verify installed consumer'; do
+  local name file
+  for name in 'Verify release automation' 'Verify ColdBox HTTP integration' 'Verify module setting override' 'Verify installed consumer' 'Verify coverage parity' 'Upload coverage reports'; do
     step "$name" "$verify" | grep -Fxq "        if: matrix.boxlang-version == 'latest'"
   done
   step 'Verify release automation' "$verify" | grep -Fq 'bash tests/ci/release-workflow-test.sh'
-  step 'Inspect package metadata' "$verify" | grep -Fxq '        run: box package show'
-  step 'Verify installed consumer' "$verify" | grep -Fq 'smoke.bxs'
-  [[ "$(grep -c 'box package show' "$verify")" == 1 ]]
-  expect_failure grep -q 'box package show' "$pr" "$workflow"
+  step 'Verify coverage parity' "$verify" | grep -Fq 'tests/Coverage.bx --baseline="$RUNNER_TEMP/tests/report.json"'
+  step 'Verify coverage parity' "$verify" | grep -Fq 'summary.md >> "$GITHUB_STEP_SUMMARY"'
+  step 'Upload coverage reports' "$verify" | grep -Fq 'uses: actions/upload-artifact@'
+  step 'Upload coverage reports' "$verify" | grep -Fq 'if-no-files-found: error'
+  jq -e '.scripts.coverage | contains("tests/Coverage.bx")' "$root/box.json"
+  for file in "$verify" "$windows"; do
+    grep -Fq 'tests/consumer/check.bxs' "$file"
+    [[ "$(grep -n 'tests/consumer/check.bxs' "$file" | cut -d: -f1)" -lt "$(grep -n 'name: Install development dependencies' "$file" | cut -d: -f1)" ]]
+  done
 }
 # Every leg gates on TestBox JSON totals because the runner can exit zero on failures.
 testbox_gates() {
   local name
+  [[ -z "$(step 'Run TestBox' "$verify" | grep '^        if:')" ]]
   for name in 'Run TestBox' 'Verify module setting override'; do
-    [[ -z "$(step "$name" "$verify" | grep '^        if:')" ]]
     step "$name" "$verify" | grep -Fq "jq -e '.totalFail == 0 and .totalError == 0 and .totalPass > 0'"
   done
   step 'Run TestBox' "$verify" | grep -Fq -- '--directory=tests.specs '
+  step 'Run TestBox' "$verify" | grep -Fq 'tests.specs.frameworks.coldbox.ColdBoxSpec'
+  step 'Verify module setting override' "$verify" | grep -Fq '.totalSkipped == 0'
   step 'Verify module setting override' "$verify" | grep -Fq 'tests/boxlang.executor-override.json'
 }
 pinned_actions() {
@@ -230,11 +239,19 @@ malformed_forgebox() { export TEST_FORGEBOX_ENTRY='{"error":"unavailable"}'; exp
 
 count=0
 failures=0
-for test in main_trigger shared_verification framework_preparation verification_matrix latest_leg_checks testbox_gates pinned_actions publication_guards new_version unchanged_version completed_release incomplete_release draft_release tag_push_and_retry immutable_tag unrelated_tag missing_changelog metadata_mismatch non_main github_failure new_package published_package_retry forgebox_failure malformed_forgebox; do
+workflow_checks=(main_trigger shared_verification framework_preparation verification_matrix
+  latest_leg_checks testbox_gates pinned_actions publication_guards)
+repository_checks=(new_version unchanged_version completed_release incomplete_release draft_release
+  tag_push_and_retry immutable_tag unrelated_tag missing_changelog metadata_mismatch non_main
+  github_failure new_package published_package_retry forgebox_failure malformed_forgebox)
+for test in "${workflow_checks[@]}" "${repository_checks[@]}"; do
   ((count+=1))
   # Run outside an `if` so errexit remains active inside every test assertion.
   set +e
-  (set -e; fixture; "$test") > "$test_root/result.log" 2>&1
+  (set -e
+    if (( count > ${#workflow_checks[@]} )); then fixture; fi
+    "$test"
+  ) > "$test_root/result.log" 2>&1
   status=$?
   set -e
   if [[ "$status" == 0 ]]; then

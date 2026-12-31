@@ -17,6 +17,7 @@ class {
 	variables.deliveredInterrupt = false;
 	variables.cleanupTokens = new java.util.IdentityHashMap();
 	variables.terminalCleanup = new java.util.concurrent.atomic.AtomicReference();
+	variables.claimListener = new java.util.concurrent.atomic.AtomicReference();
 	variables.fiberId = "";
 	variables.interrupted = new java.util.concurrent.atomic.AtomicBoolean( false );
 
@@ -232,7 +233,27 @@ class {
 	 * Lets a concurrency operator or owning Scope claim this failure exactly once.
 	 */
 	any function takeCleanupFailure() {
-		return variables.terminalCleanup.getAndSet( null );
+		var claimed = variables.terminalCleanup.getAndSet( null );
+		if ( !isNull( claimed ) ) { notifyClaimed(); }
+		return claimed;
+	}
+
+	/**
+	 * Calls the owner once the terminal cleanup failure is claimed, immediately if a claim already won.
+	 *
+	 * @listener Zero-argument callback that lets the owner forget this Fiber.
+	 */
+	void function onCleanupClaimed( required function listener ) {
+		variables.claimListener.set( arguments.listener );
+		if ( !hasCleanupFailure() ) { notifyClaimed(); }
+	}
+
+	/**
+	 * Runs the registered listener at most once.
+	 */
+	private void function notifyClaimed() {
+		var listener = variables.claimListener.getAndSet( null );
+		if ( !isNull( listener ) ) { listener(); }
 	}
 
 }

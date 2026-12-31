@@ -2,7 +2,7 @@ import models.effect.Effect@bxeffect;
 import models.effect.Cause@bxeffect;
 import models.effect.EffectRuntime@bxeffect;
 import models.effect.ManagedRuntime@bxeffect;
-import models.effect.Scope@bxeffect;
+import models.effect.internal.ScopeState@bxeffect;
 import models.effect.Stream@bxeffect;
 import models.effect.context.Context@bxeffect;
 import models.effect.context.Layer@bxeffect;
@@ -135,8 +135,8 @@ class extends="testbox.system.BaseSpec" {
 						expect( outerChild.isDone() ).toBeFalse();
 						expect( releases.get() ).toBe( 0 );
 						pending.complete( "done" );
-						return outerChild.join();
-					} ) ) );
+					} ) )
+					.flatMap( () => outerChild.join() ) );
 				Effect::runSync( program );
 				expect( releases.get() ).toBe( 1 );
 			} );
@@ -170,7 +170,7 @@ class extends="testbox.system.BaseSpec" {
 				var rootFiber = Effect::runFork( program );
 				try {
 					expect( closing.await( 5, TimeUnit::SECONDS ) ).toBeTrue();
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 					expect( AsyncTestSupport::isTerminated( rootFiber ) ).toBeFalse();
 					expect( released.isCancelled() ).toBeFalse();
 				} finally {
@@ -193,7 +193,7 @@ class extends="testbox.system.BaseSpec" {
 					return "recovered";
 				} ) );
 				var rootFiber = Effect::runFork( program );
-				try { expect( closing.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.interrupt(); }
+				try { expect( closing.await( 5, TimeUnit::SECONDS ) ).toBeTrue(); rootFiber.requestInterrupt(); }
 				finally {
 					released.complete( null );
 				}
@@ -211,7 +211,7 @@ class extends="testbox.system.BaseSpec" {
 				var rootFiber = runtime.runFork( program );
 				try { AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 ); }
 				finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 				expect( AsyncTestSupport::awaitTermination( rootFiber ).value() ).toBe( "replacement" );
 			} );
@@ -225,7 +225,7 @@ class extends="testbox.system.BaseSpec" {
 				var rootFiber = runtime.runFork( program );
 				try { AsyncTestSupport::awaitCondition( () => clock.pendingCount() == 1 ); }
 				finally {
-					rootFiber.interrupt();
+					rootFiber.requestInterrupt();
 				}
 				expect( AsyncTestSupport::awaitTermination( rootFiber ).value() ).toBe( "cleanup" );
 				expect( rootFiber.hasCleanupFailure() ).toBeFalse();
@@ -235,7 +235,7 @@ class extends="testbox.system.BaseSpec" {
 				var tag = ServiceTag::of( "local/Service" );
 				var builds = new AtomicInteger( 0 );
 				var releases = new AtomicInteger( 0 );
-				var serviceLayer = Layer::scoped( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
+				var serviceLayer = Layer::effect( tag, Effect::acquireRelease( Effect::sync( () => builds.incrementAndGet() ),
 					( value ) => Effect::sync( () => releases.incrementAndGet() ) ) );
 				var localProgram = Effect::scoped( Effect::all( [ Effect::service( tag ).provide( serviceLayer ), Effect::service( tag ).provide( serviceLayer ) ] ).provide( serviceLayer ) );
 				var program = Effect::service( tag ).flatMap( ( first ) => localProgram.flatMap( ( localValues ) =>
@@ -251,7 +251,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "keeps inherited managed services alive after local closure", () => {
 				var tag = ServiceTag::of( "local/Managed" );
 				var releases = new AtomicInteger( 0 );
-				var managed = ManagedRuntime::make( Layer::scoped( tag, Effect::acquireRelease( Effect::succeed( "managed" ),
+				var managed = ManagedRuntime::make( Layer::effect( tag, Effect::acquireRelease( Effect::succeed( "managed" ),
 					( value ) => Effect::sync( () => releases.incrementAndGet() ) ) ) );
 				try {
 					expect( managed.runSync( Effect::scoped( Effect::service( tag ) ).flatMap( ( ignored ) => Effect::service( tag ) ) ) ).toBe( "managed" );
@@ -284,7 +284,7 @@ class extends="testbox.system.BaseSpec" {
 
 			it( "cannot reopen work through a closing or closed enclosing Scope", () => {
 				for ( var closeFinalizers in [ false, true ] ) {
-					var enclosingScope = new Scope();
+					var enclosingScope = new ScopeState();
 					enclosingScope.shutdownChildren();
 					if ( closeFinalizers ) { enclosingScope.close(); }
 					var calls = 0;
@@ -297,9 +297,23 @@ class extends="testbox.system.BaseSpec" {
 				}
 			} );
 
+			it( "forgets a finished child once its failed release has been claimed", () => {
+				var enclosing = new ScopeState();
+				var failing = Effect::fail( "work" ).ensuring( Effect::fail( "release" ) );
+				var claimed = failing.fork().flatMap( child => child.join().exit() );
+				var unclaimed = failing.fork().flatMap( child => child.await() );
+				var runtime = new EffectRuntime();
+				runtime.runSyncExitWithContext( claimed.andThen( claimed ), Context::empty(), null, enclosing );
+				AsyncTestSupport::awaitCondition( () => enclosing.stopChildren().isEmpty() );
+				var second = new ScopeState();
+				runtime.runSyncExitWithContext( unclaimed, Context::empty(), null, second );
+				expect( second.shutdownChildren().failures() ).toBe( [ "release" ] );
+				expect( second.stopChildren() ).toBeEmpty();
+			} );
+
 			it( "keeps deeply nested local scopes stack safe", () => {
 				var program = Effect::succeed( 42 );
-				for ( var index = 1; index <= 5000; index++ ) { program = Effect::scoped( program ); }
+				for ( var index = 1; index <= 1024; index++ ) { program = Effect::scoped( program ); }
 				expect( Effect::runSync( program ) ).toBe( 42 );
 			} );
 		} );

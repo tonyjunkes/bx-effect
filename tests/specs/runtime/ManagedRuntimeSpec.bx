@@ -14,9 +14,52 @@ class extends="testbox.system.BaseSpec" {
 	function run() {
 		describe( "ManagedRuntime", () => {
 
+			it( "retains the body and cleanup failures at the throwing boundary and stays usable", () => {
+				var tag = ServiceTag::of( "managed/Client" );
+				var managed = ManagedRuntime::make( Layer::succeed( tag, "ready" ) );
+				try {
+					var boundaryError = null;
+					try {
+						managed.runSync( Effect::fail( "write" ).ensuring( Effect::fail( "rollback" ) ) );
+					} catch ( any error ) {
+						boundaryError = error;
+					}
+					expect( boundaryError.type ).toBe( "bxeffect.EffectFailureException" );
+					expect( boundaryError.extendedInfo.failures() ).toBe( [ "write", "rollback" ] );
+					expect( boundaryError.extendedInfo.right().isCleanup() ).toBeTrue();
+					expect( managed.runSync( Effect::service( tag ) ) ).toBe( "ready" );
+				} finally {
+					managed.close();
+				}
+			} );
+
+			it( "reports a failed release once when shutdown interrupts a successful run during cleanup", () => {
+				var entered = new java.util.concurrent.CountDownLatch( 1 );
+				var resume = new java.util.concurrent.CountDownLatch( 1 );
+				var managed = ManagedRuntime::make( Layer::succeed( ServiceTag::of( "managed/Closing" ), true ) );
+				var release = Effect::sync( () => {
+					entered.countDown();
+					return resume.await( 5, java.util.concurrent.TimeUnit::SECONDS );
+				} ).flatMap( resumed => Effect::fail( resumed ? "release" : "timeout" ) );
+				var worker = managed.runFork( Effect::succeed( true ).ensuring( release ) );
+				try {
+					expect( entered.await( 5, java.util.concurrent.TimeUnit::SECONDS ) ).toBeTrue();
+				} finally {
+					var closing = managed.closeFuture();
+					resume.countDown();
+				}
+				var outcome = closing.get( 5000 );
+				expect( outcome.isFailure() ).toBeTrue();
+				expect( outcome.cause().failures() ).toBe( [ "release" ] );
+				expect( outcome.cause().isCleanup() ).toBeTrue();
+				var stopped = AsyncTestSupport::awaitTermination( worker );
+				expect( stopped.cause().isInterrupted() ).toBeTrue();
+				expect( stopped.cause().failures() ).toBe( [ "release" ] );
+			} );
+
 			it( "retains interrupted active-run cleanup before managed-service cleanup", () => {
 				var entered = new java.util.concurrent.CountDownLatch( 1 );
-				var managed = ManagedRuntime::make( Layer::scoped( ServiceTag::of( "managed/FailedRelease" ),
+				var managed = ManagedRuntime::make( Layer::effect( ServiceTag::of( "managed/FailedRelease" ),
 					Effect::acquireRelease( Effect::succeed( true ), resource => Effect::fail( "service-release" ) ) ) );
 				var fiber = managed.runFork( Effect::sync( () => entered.countDown() )
 					.flatMap( () => Effect::sleep( 10000 ) ).ensuring( Effect::fail( "run-release" ) ) );
@@ -31,7 +74,7 @@ class extends="testbox.system.BaseSpec" {
 				var builds = 0;
 				var releases = [];
 				var tagToUse = ServiceTag::of( "managed/Service" );
-				var applicationLayer = Layer::scoped(
+				var applicationLayer = Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::sync( () => {
@@ -59,7 +102,7 @@ class extends="testbox.system.BaseSpec" {
 				var repository = ServiceTag::of( "managed/ForkedRepository" );
 				var builds = new AtomicInteger( 0 );
 				var releases = new AtomicInteger( 0 );
-				var applicationLayer = Layer::scoped( repository, Effect::acquireRelease(
+				var applicationLayer = Layer::effect( repository, Effect::acquireRelease(
 					Effect::sync( () => "repository-#builds.incrementAndGet()#" ),
 					( ignored ) => Effect::sync( () => releases.incrementAndGet() )
 				) );
@@ -85,11 +128,11 @@ class extends="testbox.system.BaseSpec" {
 				var entered = new java.util.concurrent.CountDownLatch( 1 );
 				var pending = futureNew();
 				var tagToUse = ServiceTag::of( "managed/Concurrent" );
-				var applicationLayer = new Layer( ( baseContext ) =>
+				var applicationLayer = Layer::effect( tagToUse,
 					Effect::fromBoxFuture( () => {
 						builds.incrementAndGet();
 						entered.countDown();
-						return pending.then( ignored => baseContext.add( tagToUse, "shared" ) );
+						return pending.then( ignored => "shared" );
 					} )
 				);
 				var runtime = ManagedRuntime::make( applicationLayer );
@@ -112,7 +155,7 @@ class extends="testbox.system.BaseSpec" {
 				var attempts = 0;
 				var released = [];
 				var tagToUse = ServiceTag::of( "managed/Retry" );
-				var applicationLayer = new Layer( ( baseContext ) =>
+				var applicationLayer = Layer::effect( tagToUse,
 					Effect::acquireRelease(
 						Effect::sync( () => {
 							attempts++;
@@ -121,7 +164,7 @@ class extends="testbox.system.BaseSpec" {
 						( acquiredAttempt ) => Effect::sync( () => released.append( acquiredAttempt ) )
 					).flatMap( ( acquiredAttempt ) => acquiredAttempt == 1
 						? Effect::fail( "build-failed" )
-						: Effect::succeed( baseContext.add( tagToUse, acquiredAttempt ) )
+						: Effect::succeed( acquiredAttempt )
 					)
 				);
 				var runtime = ManagedRuntime::make( applicationLayer );
@@ -139,7 +182,7 @@ class extends="testbox.system.BaseSpec" {
 				var attempts = 0;
 				var releases = [];
 				var tagToUse = ServiceTag::of( "managed/DefectRetry" );
-				var applicationLayer = new Layer( ( baseContext ) =>
+				var applicationLayer = Layer::effect( tagToUse,
 					Effect::acquireRelease(
 						Effect::sync( () => {
 							attempts++;
@@ -152,7 +195,7 @@ class extends="testbox.system.BaseSpec" {
 								throw( type: "bxeffect.testing.ManagedBuildDefectException", message: "broken build" );
 							} );
 						}
-						return Effect::succeed( baseContext.add( tagToUse, acquiredAttempt ) );
+						return Effect::succeed( acquiredAttempt );
 					} )
 				);
 				var runtime = ManagedRuntime::make( applicationLayer );
@@ -169,7 +212,7 @@ class extends="testbox.system.BaseSpec" {
 				var managedReleases = 0;
 				var runReleases = [];
 				var tagToUse = ServiceTag::of( "managed/Scoped" );
-				var applicationLayer = Layer::scoped(
+				var applicationLayer = Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "service" ),
@@ -193,7 +236,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "isolates per-run Context and keeps managed services through failed runs", () => {
 				var releases = 0;
 				var tagToUse = ServiceTag::of( "managed/Isolation" );
-				var runtime = ManagedRuntime::make( Layer::scoped(
+				var runtime = ManagedRuntime::make( Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "managed" ),
@@ -241,7 +284,7 @@ class extends="testbox.system.BaseSpec" {
 				var events = [];
 				var clock = new TestClock();
 				var tagToUse = ServiceTag::of( "managed/Interrupt" );
-				var applicationLayer = Layer::scoped(
+				var applicationLayer = Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "service" ),
@@ -259,7 +302,7 @@ class extends="testbox.system.BaseSpec" {
 				var closeExit = runtime.close();
 				expect( closeExit.isSuccess() ).toBeTrue();
 				expect( events ).toBe( [ "run", "managed" ] );
-				expect( activeFiber.await().cause().isInterrupted() ).toBeTrue();
+				expect( activeFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
 				expect( clock.pendingCount() ).toBe( 0 );
 			} );
 
@@ -269,7 +312,7 @@ class extends="testbox.system.BaseSpec" {
 				var queueSource = Queue::unbounded();
 				var permitSource = Semaphore::make( 0 );
 				var tagToUse = ServiceTag::of( "managed/Blocking" );
-				var applicationLayer = Layer::scoped(
+				var applicationLayer = Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "service" ),
@@ -292,8 +335,8 @@ class extends="testbox.system.BaseSpec" {
 				var closeExit = runtime.close();
 
 				expect( closeExit.isSuccess() ).toBeTrue();
-				expect( queueFiber.await().cause().isInterrupted() ).toBeTrue();
-				expect( semaphoreFiber.await().cause().isInterrupted() ).toBeTrue();
+				expect( queueFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
+				expect( semaphoreFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
 				expect( events.len() ).toBe( 3 );
 				expect( events.last() ).toBe( "managed" );
 				expect( listFind( events.toList(), "queue" ) > 0 ).toBeTrue();
@@ -306,7 +349,7 @@ class extends="testbox.system.BaseSpec" {
 				var queueSource = Queue::unbounded();
 				var permitSource = Semaphore::make( 0 );
 				var tagToUse = ServiceTag::of( "managed/ConcurrentClose" );
-				var runtime = ManagedRuntime::make( Layer::scoped(
+				var runtime = ManagedRuntime::make( Layer::effect(
 					tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "service" ),
@@ -328,8 +371,8 @@ class extends="testbox.system.BaseSpec" {
 				AsyncTestSupport::awaitCondition( () => started.get() == 3 );
 
 				expect( runtime.close().isSuccess() ).toBeTrue();
-				expect( asyncFiber.await().cause().isInterrupted() ).toBeTrue();
-				expect( allFiber.await().cause().isInterrupted() ).toBeTrue();
+				expect( asyncFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
+				expect( allFiber.awaitSync().cause().isInterrupted() ).toBeTrue();
 				expect( events.last() ).toBe( "managed" );
 				expect( listFind( events.toList(), "async" ) > 0 ).toBeTrue();
 				expect( listFind( events.toList(), "all" ) > 0 ).toBeTrue();
@@ -338,7 +381,7 @@ class extends="testbox.system.BaseSpec" {
 			it( "runs managed finalizers in LIFO order and retains cleanup failures", () => {
 				var events = [];
 				var tagToUse = ServiceTag::of( "managed/CleanupFailure" );
-				var applicationLayer = new Layer( ( baseContext ) =>
+				var applicationLayer = Layer::effect( tagToUse,
 					Effect::acquireRelease(
 						Effect::succeed( "first" ),
 						( ignored ) => Effect::sync( () => events.append( "first" ) )
@@ -349,7 +392,7 @@ class extends="testbox.system.BaseSpec" {
 							( ignored ) => Effect::sync( () => events.append( "second" ) )
 								.flatMap( () => Effect::fail( "second-release" ) )
 						)
-					).as( baseContext.add( tagToUse, "ready" ) )
+					).as( "ready" )
 				);
 				var runtime = ManagedRuntime::make( applicationLayer );
 
@@ -373,7 +416,7 @@ class extends="testbox.system.BaseSpec" {
 				expect( futureExit.get().value() ).toBe( 9 );
 				expect( failedExit.get().cause().error() ).toBe( "expected" );
 				expect( futureValue.get() ).toBe( 9 );
-				expect( fiber.join() ).toBe( 9 );
+				expect( fiber.joinSync() ).toBe( 9 );
 				runtime.close();
 			} );
 
@@ -381,7 +424,7 @@ class extends="testbox.system.BaseSpec" {
 				var releases = 0;
 				var tagToUse = ServiceTag::of( "managed/Observer" );
 				var runtime = ManagedRuntime::make(
-					Layer::scoped(
+					Layer::effect(
 						tagToUse,
 						Effect::acquireRelease(
 							Effect::succeed( "observed" ),
@@ -402,7 +445,7 @@ class extends="testbox.system.BaseSpec" {
 				var events = [];
 				var tagToUse = ServiceTag::of( "managed/ObserverOrder" );
 				var runtime = ManagedRuntime::make(
-					Layer::scoped(
+					Layer::effect(
 						tagToUse,
 						Effect::acquireRelease(
 							Effect::succeed( "observed" ),
